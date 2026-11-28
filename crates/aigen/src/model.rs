@@ -88,7 +88,7 @@ pub enum Family {
     QwenImage,
     /// Qwen Image 2.1: a different text encoder, VAE and prompt node from Qwen Image.
     QwenImage21,
-    /// Ming Image (0.1 Design): a model for layouts with text (pages, posters, UI). It generates
+    /// Ming Image (0.2 Design): a model for layouts with text (pages, posters, UI). It generates
     /// and edits with the same weights, and can render a transparent background.
     MingImage,
     /// MOSS Image (SFT, Base): text to image from a layout prompt, JSON that places what it
@@ -527,9 +527,9 @@ impl Family {
                 ..base
             },
             Family::MingImage => Model {
-                name: "Ming Image 0.1 Design".into(),
-                unet: "ming_image_0.1_design_int8_convrot.safetensors".into(),
-                clip: "ming_image_0.1_ling_mini_2.0_int8_convrot.safetensors".into(),
+                name: "Ming Image 0.2 Design".into(),
+                unet: "ming_image_0.2_design_int8_convrot.safetensors".into(),
+                clip: "ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors".into(),
                 vae: "ming_image_vae_bf16.safetensors".into(),
                 steps: 12,
                 cfg: 1.0,
@@ -921,7 +921,7 @@ impl Model {
                 ..local(Family::HidreamO1, "HiDream O1")
             }),
             Some(Model { unet: "ernie-image-turbo.safetensors".into(), steps: 8, cfg: 1.0, megapixels: 2.0, ..local(Family::Ernie, "Ernie Image Turbo") }),
-            Some(local(Family::MingImage, "Ming Image 0.1 Design")),
+            Some(local(Family::MingImage, "Ming Image 0.2 Design")),
         ];
         let mut settings = Settings::default_without_models();
         for mut model in models.into_iter().flatten() {
@@ -1276,7 +1276,7 @@ mod tests {
                 "ideogram-4",
                 "hidream-o1",
                 "ernie-image-turbo",
-                "ming-image-0-1-design",
+                "ming-image-0-2-design",
             ]
         );
         // That is the recommended order: cloud first, each kind best and newest first.
@@ -1291,7 +1291,7 @@ mod tests {
         // An edit without a model is Qwen Image 2.1's, though the cloud models are listed first;
         // without it, the first that edits (a cloud model; FLUX.3 Klein doesn't).
         assert_eq!(s.edit_model("").map(|m| m.id.as_str()), Some("qwen-image-2-1"));
-        assert_eq!(s.edit_model("ming-image-0-1-design").map(|m| m.id.as_str()), Some("ming-image-0-1-design"));
+        assert_eq!(s.edit_model("ming-image-0-2-design").map(|m| m.id.as_str()), Some("ming-image-0-2-design"));
         let mut without = s.clone();
         without.models.iter_mut().filter(|m| m.family == Family::QwenImage21).for_each(|m| m.enabled = false);
         assert_eq!(without.edit_model("").map(|m| m.id.as_str()), Some("gpt-image-2-6-sunburst"));
@@ -1315,7 +1315,7 @@ mod tests {
         assert_eq!((by("flux-3-klein").steps, by("flux-3-klein").cfg), (50, 3.5));
         assert_eq!((by("ernie-image-turbo").steps, by("ernie-image-turbo").cfg, by("ernie-image-turbo").megapixels), (8, 1.0, 2.0));
         assert_eq!((by("hidream-o1").steps, by("hidream-o1").refiner.as_str()), (40, "z_image_turbo_bf16.safetensors"));
-        assert_eq!((by("ming-image-0-1-design").megapixels, by("ming-image-0-1-design").alpha), (2.0, true));
+        assert_eq!((by("ming-image-0-2-design").megapixels, by("ming-image-0-2-design").alpha), (2.0, true));
         assert!(s.models.iter().filter(|m| !m.provider.is_local()).all(|m| m.quality == "auto" && m.image_size == "1K"));
         assert_eq!(by("hidream-o1").main_file(), "hidream_o1_image_bf16.safetensors");
         assert_eq!(by("krea-2-turbo").main_file(), "krea2_turbo_int8_convrot.safetensors");

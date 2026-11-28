@@ -595,8 +595,18 @@ pub fn thumb_image(frame: photocraft_geom::Rect, side: usize, mut f: impl FnMut(
     egui::ColorImage::new([side, side], px)
 }
 
-/// A progress bar in `rect`: `frac` of it filled, or a band sweeping across while the amount is
-/// unknown (`None`).
+/// Where the sweeping band of an unknown amount is at `time` (seconds): 0 at the left end to 1 at
+/// the right, there and back, slowing at each end.
+fn sweep_at(time: f64) -> f32 {
+    // One way takes this long, in seconds.
+    const ONE_WAY: f64 = 1.1;
+    let leg = (time / ONE_WAY).rem_euclid(2.0) as f32;
+    let x = if leg <= 1.0 { leg } else { 2.0 - leg };
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// A progress bar in `rect`: `frac` of it filled, or a band gliding left and right while the
+/// amount is unknown (`None`).
 pub fn progress_bar(ui: &Ui, rect: Rect, frac: Option<f32>, t: &Tokens) {
     let p = ui.painter();
     let r = rect.height() / 2.0;
@@ -605,10 +615,9 @@ pub fn progress_bar(ui: &Ui, rect: Rect, frac: Option<f32>, t: &Tokens) {
     let fill = match frac {
         Some(f) => Rect::from_min_size(rect.min, vec2((rect.width() * f.clamp(0.0, 1.0)).max(rect.height()), rect.height())),
         None => {
-            let time = ui.input(|i| i.time) as f32;
-            let w = rect.width() * 0.3;
-            let x = rect.left() + ((time * 0.8).fract() * (rect.width() + w)) - w;
-            Rect::from_min_max(pos2(x.max(rect.left()), rect.top()), pos2((x + w).min(rect.right()), rect.bottom()))
+            let w = (rect.width() * 0.3).max(rect.height());
+            let x = rect.left() + sweep_at(ui.input(|i| i.time)) * (rect.width() - w).max(0.0);
+            Rect::from_min_max(pos2(x, rect.top()), pos2((x + w).min(rect.right()), rect.bottom()))
         }
     };
     if fill.width() > 0.0 {
@@ -617,6 +626,37 @@ pub fn progress_bar(ui: &Ui, rect: Rect, frac: Option<f32>, t: &Tokens) {
     if frac.is_none() {
         ui.ctx().request_repaint();
     }
+}
+
+/// Does `message` count its way through the work ("step 3 of 20", "tile 2 of 6", "45%")? Starting
+/// the engine, loading a model and waiting on a server say how long or what, not how far.
+fn counts(message: &str) -> bool {
+    let whole = |w: &str| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u32>().ok();
+    let words: Vec<&str> = message.split_whitespace().collect();
+    message.contains('%') || words.windows(3).any(|w| w[1] == "of" && whole(w[0]).is_some() && whole(w[2]).is_some_and(|total| total > 1))
+}
+
+/// How far a job is, for its bar: `None` (a band gliding left and right) while an AI job is in a
+/// phase that can't say how far it is (starting the engine, loading a model, waiting on a server)
+/// or nothing has been reported yet; else the fraction.
+pub fn job_fraction(command: &str, progress: f32, message: &str) -> Option<f32> {
+    if progress <= 0.0 || (command.starts_with("ai.") && !counts(message)) { None } else { Some(progress.clamp(0.0, 1.0)) }
+}
+
+/// A running job's bar, `width` wide: its fraction, or a gliding band while it can't say
+/// ([`job_fraction`]). Named for assistive technology by the job.
+pub fn job_bar(ui: &mut Ui, job: &photocraft_engine::jobs::JobInfo, width: f32) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(width.max(24.0), 6.0), Sense::hover());
+    let frac = job_fraction(&job.command, job.progress, &job.message);
+    progress_bar(ui, rect, frac, &t);
+    let name = tl!(&job.label).to_owned();
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &name);
+        info.value = frac.map(|f| f64::from(f) * 100.0);
+        info
+    });
+    response
 }
 
 /// The app's mark (its icon) painted into the square `r`.
@@ -628,4 +668,82 @@ pub fn paint_mark(ui: &Ui, r: Rect) {
         texture
     });
     ui.painter().image(texture.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+}
+
+/// Keeps the wheel over `rect` from reaching the canvas under a plain egui window: the craft framework hands the wheel
+/// to the smallest wheel taker under the pointer, and an egui window registers none, so the canvas behind it would
+/// scroll along with the window's own lists. egui's scroll areas read the wheel from egui's input and still scroll.
+pub fn wheel_shield(ui: &mut Ui, rect: Rect) {
+    use craft::ui::contract::Show as _;
+    WheelShield { common: craft::ui::contract::Common::new() }.show_at(ui, rect);
+}
+
+#[derive(Clone, Debug, PartialEq, craft::ui::style::ComponentStyle)]
+#[non_exhaustive]
+struct WheelShieldStyle {
+    #[style(metrics)]
+    metrics: craft::behavior::Metrics,
+}
+
+/// Takes the whole wheel over its rect and drops it; it paints nothing, takes no press and is no stop.
+#[derive(craft::ui::contract::Component)]
+#[component(unregistered)]
+struct WheelShield {
+    #[common]
+    common: craft::ui::contract::Common,
+}
+
+impl craft::ui::contract::Component for WheelShield {
+    const ROLE: craft::ui::contract::Role = craft::ui::contract::Role::GROUP;
+    const ALT_ROLES: &'static [craft::ui::contract::Role] = &[craft::ui::contract::Role::None];
+    const INPUT: craft::behavior::Input = craft::behavior::Input::Display;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = WheelShieldStyle;
+    type Output = Response;
+
+    fn style(_: &craft::ui::style::StyleCx<'_>, _: WheelShieldStyleKey) -> WheelShieldStyle {
+        WheelShieldStyle { metrics: craft::behavior::Metrics::new() }
+    }
+
+    fn sense(&self) -> craft::behavior::Sense {
+        craft::behavior::Sense::WHEEL
+    }
+
+    fn update(&mut self, cx: &mut craft::ui::contract::Cx<'_, Self>) {
+        use craft::ui::contract::Pointer as _;
+        let _ = cx.take_wheel();
+    }
+
+    fn finish(self, cx: craft::ui::contract::Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ai_job_glides_while_it_cant_say_how_far_it_is() {
+        // Starting the engine and loading a model report a creeping fraction: the bar glides.
+        assert_eq!(job_fraction("ai.upscale", 0.02, "Starting ComfyUI: loading PyTorch \u{b7} 0:12"), None);
+        assert_eq!(job_fraction("ai.generate", 0.12, "Loading Qwen Image\u{2026}"), None);
+        assert_eq!(job_fraction("ai.upscale", 0.05, "Upscaling Layer 1 with SeedVR2\u{2026} tile 1 of 1"), None);
+        // Counted work fills it.
+        assert!(job_fraction("ai.generate", 0.4, "Rendering with Qwen Image: step 6 of 20").is_some());
+        assert!(job_fraction("ai.upscale", 0.5, "Upscaling Layer 1 with SeedVR2\u{2026} tile 3 of 6").is_some());
+        // Other jobs fill by their fraction as before.
+        assert!(job_fraction("filter.gaussianBlur", 0.3, "Blurring").is_some());
+        assert_eq!(job_fraction("filter.gaussianBlur", 0.0, "Blurring"), None);
+    }
+
+    #[test]
+    fn the_gliding_band_goes_there_and_back() {
+        let at: Vec<f32> = (0..=44).map(|n| sweep_at(f64::from(n) * 0.05)).collect();
+        assert!(at.iter().all(|x| (0.0..=1.0).contains(x)));
+        let right = at.iter().position(|x| *x > 0.99).expect("it reaches the right end");
+        assert!(at[right..].iter().any(|x| *x < 0.5), "and comes back");
+    }
 }

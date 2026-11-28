@@ -123,15 +123,15 @@
       "size": 9280741293,
       "sha256": "9b359007dae162cca7591d00868feea733eb7c56e56e3a214a4d5a9a2a07cd60"
     },
-    "diffusion_models/ming_image_0.1_design_int8_convrot.safetensors": {
-      "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/diffusion_models/ming_image_0.1_design_int8_convrot.safetensors",
+    "diffusion_models/ming_image_0.2_design_int8_convrot.safetensors": {
+      "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/diffusion_models/ming_image_0.2_design_int8_convrot.safetensors",
       "size": 6175239953,
-      "sha256": "0d3f5bcc6d2cb830578ea6d0925b30b9fb66058bcb651cc8633e60760dceb1d0"
+      "sha256": "40732a86d99e47df8decc99acdee45ee42fd5d7ea6d3c70d5b6d40ec999a55a1"
     },
-    "text_encoders/ming_image_0.1_ling_mini_2.0_int8_convrot.safetensors": {
-      "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/text_encoders/ming_image_0.1_ling_mini_2.0_int8_convrot.safetensors",
+    "text_encoders/ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors": {
+      "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/text_encoders/ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors",
       "size": 19507670525,
-      "sha256": "9d9f31cfce37c24ae1589287f5c33bd9dda80e14ddf773b5e17a0bb69c8cc4b1"
+      "sha256": "ea4403f8b20a46585273e277ea3ce505e0b96469e0b6ff3e9884654691fd9310"
     },
     "vae/ming_image_vae_bf16.safetensors": {
       "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/vae/ming_image_vae_bf16.safetensors",
@@ -462,17 +462,17 @@
       "minComfy": "0.19.0"
     },
     {
-      "id": "ming-image-0-1-design",
-      "name": "Ming Image 0.1 Design",
+      "id": "ming-image-0-2-design",
+      "name": "Ming Image 0.2 Design",
       "about": "Layouts with text: pages, posters, interfaces. Can render a transparent background.",
       "family": "mingImage",
       "files": [
-        "diffusion_models/ming_image_0.1_design_int8_convrot.safetensors",
-        "text_encoders/ming_image_0.1_ling_mini_2.0_int8_convrot.safetensors",
+        "diffusion_models/ming_image_0.2_design_int8_convrot.safetensors",
+        "text_encoders/ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors",
         "vae/ming_image_vae_bf16.safetensors"
       ],
       "does": ["create", "edit"],
-      "licence": { "name": "MIT", "url": "https://huggingface.co/inclusionAI/Ming-Image-0.1-Design", "commercial": true },
+      "licence": { "name": "MIT", "url": "https://huggingface.co/inclusionAI/Ming-Image-0.2-Design", "commercial": true },
       "page": "https://huggingface.co/Comfy-Org/Ming-Image",
       "gated": false,
       "minVramGb": null,
@@ -493,7 +493,7 @@
       "ideogram-4",
       "hidream-o1",
       "ernie-image-turbo",
-      "ming-image-0-1-design",
+      "ming-image-0-2-design",
       "fibo-2-dev",
       "minimax-h3-image"
     ]

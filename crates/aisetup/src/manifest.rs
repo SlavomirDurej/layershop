@@ -414,7 +414,7 @@ mod tests {
             ("flux-3-klein", 11.0),
             ("moss-image", 13.0),
             ("krea-2-turbo", 19.0),
-            ("ming-image-0-1-design", 25.9),
+            ("ming-image-0-2-design", 25.9),
             ("ernie-image-turbo", 24.1),
             ("hidream-o1", 46.1),
             ("fibo-2-dev", 13.6),
@@ -563,7 +563,7 @@ mod tests {
         assert_eq!(names("0.42.5"), ["fibo-2-dev", "minimax-h3-image"]);
         assert_eq!(names("0.41.0"), ["moss-image", "fibo-2-dev", "minimax-h3-image"]);
         assert_eq!(names("0.40.0"), ["flux-3-klein", "moss-image", "fibo-2-dev", "minimax-h3-image"]);
-        assert_eq!(names("0.36"), ["qwen-image-2-1", "flux-3-klein", "moss-image", "fibo-2-dev", "minimax-h3-image", "ming-image-0-1-design"]);
+        assert_eq!(names("0.36"), ["qwen-image-2-1", "flux-3-klein", "moss-image", "fibo-2-dev", "minimax-h3-image", "ming-image-0-2-design"]);
         assert_eq!(names("0.1.0").len(), m.models.len());
         // A version that was not read claims nothing.
         assert!(m.too_new_for("").is_empty() && m.too_new_for("unknown").is_empty());

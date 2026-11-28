@@ -805,14 +805,15 @@ pub(crate) fn after_open(
 
 // ------------------------------------------------------------------------------------- drawing
 
-/// Progress that has been reported, or `None` (indeterminate) while it's still 0.
+/// Progress that has been reported, or `None` (indeterminate) while it's still 0, or while an AI
+/// job is in a phase that can't say how far it is (starting the engine, loading a model).
 fn shown_fraction(j: &JobInfo) -> Option<f32> {
-    (j.progress > 0.0).then_some(j.progress)
+    crate::ai_widgets::job_fraction(&j.command, j.progress, &j.message)
 }
 
 fn percent(j: &JobInfo) -> String {
-    // Nothing yet reported: the bar is indeterminate, so no number.
-    if j.progress > 0.0 { whole_percent(j.progress) } else { String::new() }
+    // The bar is indeterminate, so no number.
+    shown_fraction(j).map(whole_percent).unwrap_or_default()
 }
 
 /// "45%": rounded down, so a job reads 100% only once it's done.

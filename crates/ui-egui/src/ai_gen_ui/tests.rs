@@ -1887,7 +1887,7 @@ fn a_new_installation_lists_the_recommended_models_and_a_scan_points_them_at_the
             "ideogram-4",
             "hidream-o1",
             "ernie-image-turbo",
-            "ming-image-0-1-design"
+            "ming-image-0-2-design"
         ]
     );
     for x in Filter::ALL {

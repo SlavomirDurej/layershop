@@ -520,7 +520,13 @@ Under the model menu, a card says what the chosen model is for; a non-commercial
 line with its licence. Errors on the AI pages and in the setup show on a dark red card with an
 alert mark (white text, at least 7:1 contrast), selectable to copy.
 
-**Upscale** chooses the target. For one layer, **Result** says what grows:
+A running AI job's bar fills only while its message counts the work ("step 6 of 20", "tile 3 of
+6"). Starting the engine, loading a model and waiting on a server can't say how far they are: the
+bar shows a band gliding left and right instead, in the panels and in the job's progress card
+(which then shows no percentage).
+
+**Upscale** chooses the target: **Layer: <the active layer's name>** or **Whole image**. For one
+layer, **Result** says what grows:
 
 - **Grow the image** (the default): the canvas and every layer scale as Image › Image Size does
   (Lanczos), and this layer then takes the model's colours. What a user of other editors expects
@@ -528,11 +534,14 @@ alert mark (white text, at least 7:1 contrast), selectable to copy.
 - **Layer only**: the layer alone gets larger on the same canvas, around its centre, as Free
   Transform would scale it. A position-locked layer is refused before the model runs.
 - **Free scale**: a scale-only box opens on the layer (Content-Aware Scale's box: handles, X, Y, W
-  and H in the options bar, no rotate, skew, warp or task bar). Drag it to any size, to another
+  and H in the options bar, no rotate, skew or warp). Drag it to any size, to another
   aspect ratio too, and press Enter (or Upscale in the panel; Esc or Cancel closes it). The model
   runs at the smallest of its scales that reaches the box along the side that grows most (its
   largest past that), and Lanczos takes the result onto the box. A box no larger than the layer
   runs nothing and says so. The options bar and the panel say which scale the model will run at.
+  Closed (Esc, another tool), **Show Scale Transform** under Result brings it back. While the model
+  runs, the resampled preview stays where the box put it, without the box, until the result lands;
+  a refused run opens the box again.
   For agents: `ai.upscale {"result":"free","x","y","width","height"}` (with `from`, the frame
   mapped onto the box; without, what the layer shows). The box frames what the layer shows: its
   pixels at least 2 % opaque, so a faint haze a cut-out left over the canvas doesn't stretch it.
@@ -543,7 +552,10 @@ alert mark (white text, at least 7:1 contrast), selectable to copy.
   until AI is off. The **⋯** beside it picks the model from the installed ones, or opens
   Preferences › Generative AI › Upscale, whose radio buttons choose the same model
   (`integrations.ai.upscale.transformModel`); the toggle is kept (`transformAi`). The panel's
-  Free scale opens the box with AI on and its own model and creativity.
+  Free scale opens the box with AI on and its own model and creativity. With Free scale chosen,
+  the panel's model and Free Transform's are one choice: picking it in the panel sets the
+  preferences', picking it in the preferences or the ⋯ menu sets the panel's (an installed model
+  only; one not installed yet stays the panel's, for its install prompt).
 
 **Whole image** upscales every pixel layer, hidden ones and those in groups too. Type, shapes and
 smart objects grow with Image Size's rules and lose no detail, since they are drawn again at the
@@ -902,7 +914,7 @@ ones follow as that comparison left them (our own judgement: the board ranks one
 | Ideogram 4 | local | 28 steps, CFG 5, shift 5, 1 MP |
 | HiDream O1 | local | 40 steps, CFG 5, `dpmpp_2m_sde_gpu`, noise scale 8, its trained sizes; prompt written by Gemma 4, result refined by Z-Image Turbo at 0.35 |
 | Ernie Image Turbo | local | 8 steps, CFG 1, 2 MP |
-| Ming Image 0.1 Design | local | 12 steps, CFG 1, 2 MP |
+| Ming Image 0.2 Design | local | 12 steps, CFG 1, 2 MP |
 
 **In the panel** the model list is in two sections, headed **Cloud API** and **Local Models**;
 the names are the models' own, and so is the tag in the name of the layer a generation lands on.
@@ -958,7 +970,7 @@ loads. The workflows follow ComfyUI's own text-to-image templates and use only b
 | Ideogram 4 | diffusion model + unconditional model, text encoder (`ideogram4`), VAE | AuraFlow shift, dual-model guider |
 | Qwen Image | diffusion model, text encoder (`qwen_image`, Qwen 2.5 VL), VAE | AuraFlow shift, KSampler |
 | Qwen Image 2.1 | diffusion model, text encoder (`qwen_image`, Qwen 3 VL 8B), the 2.1 VAE | its own prompt node, KSampler; edges in multiples of 32 |
-| Ming Image (0.1 Design) | diffusion model, text encoder (`qwen_image`, Ling mini 2.0), its own VAE | FLUX shift by size, a guider without CFG, 12 steps; see below |
+| Ming Image (0.2 Design) | diffusion model, text encoder (`qwen_image`, Ling mini 2.0), its own VAE | FLUX shift by size, a guider without CFG, 12 steps; see below |
 | MOSS Image (SFT, Base) | diffusion model, text encoder (`moss_image`, Qwen 3.5 9B), the small FLUX.2 VAE | skip layer guidance (layer 22), KSampler; a layout prompt; see below |
 | FIBO 2 (Dev, Edit Turbo) | diffusion model, text encoder (`fibo2`, Qwen 3 VL 4B), the FLUX.2 VAE | its own prompt node, KSampler; see below |
 | MiniMax H3 Image | diffusion model, text encoder (`minimax`, Qwen 3 VL 32B), its own VAE | its own conditioning node, KSampler; edges in multiples of 32; see below |
@@ -1016,7 +1028,7 @@ error that says so and the document is untouched. Rewording the prompt is the on
   the timeout in Preferences › Generative AI if yours is lower. Neither is used when the model
   is given a picture.
 
-**Ming Image** (0.1 Design, from inclusionAI) is made for layouts with text: pages, posters,
+**Ming Image** (0.2 Design, from inclusionAI) is made for layouts with text: pages, posters,
 UI screens, logos. Put the copy you want rendered in quotes. It follows ComfyUI's two Ming
 templates, and differs from the other models in four ways:
 
@@ -1050,7 +1062,11 @@ Tried against ComfyUI 0.39 (RTX 4090, models loaded): text to image in 3 s at 10
 14 s at 2048 × 2048; an edit that recolours two buttons and replaces a headline in 17 s, with
 the rest of the page unchanged; a restyle at 60% in 22 s. Ticked **Supports inpainting**, it
 replaced a cup with a teapot inside a selection, in the scene's light, at 80% and 100% strength
-(two tries, one picture).
+(two tries, one picture). These figures, and the transparency counts above, are from 0.1 Design.
+0.2 Design (November 2026) has the same architecture, configuration and VAE, so it is driven the
+same way; inclusionAI's own code shows it only for text to image, and its edits and transparent
+backgrounds have not been tried here yet. A 0.1 Design file already on the server is still found
+by Scan Server and runs as before.
 
 **MOSS Image** (from OpenMOSS, Apache 2.0) renders text to image from a *layout prompt*: JSON
 that describes the whole picture and places what it describes in boxes on the canvas. That suits

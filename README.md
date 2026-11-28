@@ -55,7 +55,7 @@ LayerShop does not ship its own model. It drives [ComfyUI](https://github.com/co
 
 - **Setup wizard.** The first time you open AI Gen, a five-step wizard checks your PC and sets up local AI: it installs a private ComfyUI with its own Python and downloads the models you pick. It uses built-in ComfyUI nodes only, so there are no custom nodes to maintain.
 - **Already run ComfyUI?** Point LayerShop at your server and your models. A server it did not start is never stopped.
-- **Local models** (run on your GPU, work offline once installed): Qwen Image 2.1 (the default for editing), FLUX.3 Klein, FLUX.2 Klein 9B, Z-Image Turbo, MOSS Image (small, suited to weaker cards), Krea 2 Turbo, Ideogram 4, FIBO 2 Dev (creates and edits), HiDream O1, Ernie Image Turbo and Ming Image 0.1 Design.
+- **Local models** (run on your GPU, work offline once installed): Qwen Image 2.1 (the default for editing), FLUX.3 Klein, FLUX.2 Klein 9B, Z-Image Turbo, MOSS Image (small, suited to weaker cards), Krea 2 Turbo, Ideogram 4, FIBO 2 Dev (creates and edits), HiDream O1, Ernie Image Turbo and Ming Image 0.2 Design.
 - **Cloud models** (optional, with your own API key, billed by the provider): OpenAI GPT Image, Google Nano Banana, Black Forest Labs FLUX 3, xAI Grok Imagine and Meta Muse Image.
 - **Model manager.** Preferences › Generative AI scans your server, takes your own model files, tunes the sampler, and takes custom ComfyUI workflows in API format.
 

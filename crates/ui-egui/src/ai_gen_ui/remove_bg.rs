@@ -549,7 +549,7 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     let (mut clicked, mut cancel) = (false, None);
     ui.horizontal(|ui| {
         if let Some(job) = job {
-            ui.add(egui::ProgressBar::new(job.progress.clamp(0.0, 1.0)).desired_width((ui.available_width() - 84.0).max(40.0)).desired_height(6.0).fill(t.accent));
+            widgets::job_bar(ui, job, (ui.available_width() - 84.0).max(40.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::secondary_button(ui, tr("Cancel"), 70.0).clicked() {
                     cancel = Some(job.id);

@@ -1953,14 +1953,13 @@ struct ButtonRow {
 /// row of its own above. A running generation shows its progress and Cancel instead. Returns
 /// whether Generate was pressed.
 fn button_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&JobInfo>, current: &Model, row: ButtonRow) -> bool {
-    let t = Tokens::get(ui.ctx());
     let (mut clicked, mut cancel) = (false, None);
     if row.option_row {
         ui.horizontal(|ui| option_of(app, ui, row.kind, current));
     }
     ui.horizontal(|ui| {
         if let Some(job) = job {
-            ui.add(egui::ProgressBar::new(job.progress.clamp(0.0, 1.0)).desired_width((row.width - 84.0).max(40.0)).desired_height(6.0).fill(t.accent));
+            widgets::job_bar(ui, job, (row.width - 84.0).max(40.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::secondary_button(ui, tr("Cancel"), 70.0).clicked() {
                     cancel = Some(job.id);

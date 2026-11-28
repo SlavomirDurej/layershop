@@ -1058,3 +1058,42 @@ fn the_model_folders_page_says_whose_each_folder_is_and_lists_what_it_has() {
     f.remove("__aiAction");
     frames(&mut app, &mut f);
 }
+
+/// The wheel over the model list scrolls the list and leaves the document under the wizard where it was.
+#[test]
+fn the_wheel_over_the_wizard_scrolls_its_list_and_not_the_canvas() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let (mut app, _dir) = app(demo::Scale::Real);
+    // Larger than the canvas shows, so a wheel that reached it would scroll it.
+    app.run("file.new", json!({"width": 4000, "height": 3000})).unwrap();
+    open(&mut app);
+    app.ui.ai_setup.page = Page::Models;
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 1000.0)).with_max_steps(64).with_context(ctx).build_eframe(move |_| app);
+    h.run_steps(8);
+    let canvas = h.state().last_canvas_rect;
+    let view = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let v = &h.state().ui.views[0];
+        (v.center, v.zoom)
+    };
+    let first = h.query_all_by_label("Ming Image 0.2 Design").next().expect("its row").rect().top();
+    // Into the model list, under the heading.
+    let at = h.get_by_label("Choose your models").rect().center() + egui::vec2(0.0, 200.0);
+    assert!(canvas.contains(at), "the wizard lies over the canvas: {at:?} in {canvas:?}");
+    let shown = view(&h);
+    h.hover_at(at);
+    h.run_steps(1);
+    for _ in 0..3 {
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    let after = h.query_all_by_label("Ming Image 0.2 Design").next().expect("its row").rect().top();
+    assert!(after < first - 20.0, "the model list scrolls: {first} to {after}");
+    assert_eq!(view(&h), shown, "the canvas under the wizard stays where it was");
+}

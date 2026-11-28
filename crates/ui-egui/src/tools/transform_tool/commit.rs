@@ -46,11 +46,25 @@ pub fn commit(app: &mut PhotocraftApp) {
     }
     let Some(result) = result else { return };
     // AI on: a box that makes the layer larger runs AI Upscale onto it; a smaller one is an
-    // ordinary transform.
+    // ordinary transform. The resampled preview stays, without the box, until the job lands.
     if let Some(ai) = t.ai_scale.clone() {
         match crate::ai_gen_ui::upscale::free_params(t.layer, result.rect, result.state.quad, &ai) {
             Ok(Some(p)) => {
-                crate::ai_gen_ui::upscale::run_free(app, p);
+                match crate::ai_gen_ui::upscale::run_free(app, p) {
+                    Ok(v) => {
+                        if let Some(job) = pending_job(&v)
+                            && let Some(pv) = preview.as_mut()
+                        {
+                            pv.committing = Some(JobId(job));
+                            app.ui.transform = Some(t);
+                            app.transform_preview = preview;
+                        }
+                    }
+                    Err(e) => {
+                        keep_open(app, t, preview, e.clone());
+                        crate::notices::error(app, e);
+                    }
+                }
                 return;
             }
             Ok(None) => {}
@@ -111,7 +125,7 @@ pub fn commit(app: &mut PhotocraftApp) {
     };
     // A large layer's warp runs in the background: the session stays until the job ends.
     if let Ok(v) = &r
-        && let Some(job) = v.get("pending").and_then(serde_json::Value::as_bool).filter(|p| *p).and(v.get("job")).and_then(serde_json::Value::as_u64)
+        && let Some(job) = pending_job(v)
         && let Some(pv) = preview.as_mut()
     {
         pv.committing = Some(JobId(job));
@@ -126,6 +140,11 @@ pub fn commit(app: &mut PhotocraftApp) {
         Ok(_) => finish(app, document, LayerId(t.layer), made, true),
         Err(e) => keep_open(app, t, preview, e),
     }
+}
+
+/// The job a command left running in the background (`{"job": id, "pending": true}`).
+fn pending_job(v: &serde_json::Value) -> Option<u64> {
+    v.get("pending").and_then(serde_json::Value::as_bool).filter(|p| *p).and(v.get("job")).and_then(serde_json::Value::as_u64)
 }
 
 /// How far from a whole pixel a box corner may be and still count as on it. The box turns by

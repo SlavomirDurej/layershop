@@ -2753,6 +2753,8 @@ pub fn window(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }))
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+            // The wheel over the wizard scrolls its lists, never the canvas under it.
+            crate::ai_widgets::wheel_shield(ui, rect);
             // The title row.
             let title = Rect::from_min_size(rect.min, vec2(w, 40.0));
             crate::ai_widgets::paint_mark(ui, Rect::from_min_size(title.min + vec2(14.0, 10.0), vec2(20.0, 20.0)));
