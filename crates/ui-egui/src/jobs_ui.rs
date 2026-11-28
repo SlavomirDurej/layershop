@@ -918,6 +918,11 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut open = true;
     let percent_text = percent(&j);
     let out = BlockingOverlay::new(tl!(&j.label).to_owned()).opened(Bind::bound(&mut open)).card(true).cancel(tl!("Cancel").to_owned()).show(ui, |ui, _| {
+        // One width while the job runs, a dialog's paragraph width: a longer status wraps rather than widening the
+        // card, which would jump as the messages change.
+        let width = craft::ui::style::StyleCx::with_root(ui.ctx(), |cx| cx.tokens.size.dialog.wrap);
+        ui.set_min_width(width);
+        ui.set_max_width(width);
         Text::new(tl!(&j.label).to_owned()).role(TypeRole::BodyStrong).show(ui);
         let message = if j.message.is_empty() || j.message == j.label { tl!("Working…").to_owned() } else { j.message.clone() };
         Text::new(message).shade(Shade::Muted).show(ui);

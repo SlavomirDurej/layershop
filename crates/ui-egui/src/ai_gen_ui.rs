@@ -1836,11 +1836,10 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
             Some(left) => (left - if option_row { ROW + line_gap } else { 0.0 }).clamp(MIN_PROMPT_HEIGHT, 1200.0),
             None => PROMPT_HEIGHT,
         };
-        // The box starts two lines tall and grows with the prompt, up to the room `height` leaves it; a
-        // longer prompt scrolls inside it instead of pushing Generate away. (The framework's field
-        // centres its text on its height, so a box held taller than its text would show a short
-        // prompt in its middle.) An instruction calls its references `@Name`: typing `@` offers the
-        // names.
+        // The box fills the room `height` leaves it from the start, so it doesn't jump as the prompt
+        // grows; a longer prompt scrolls inside it instead of pushing Generate away. Its text starts
+        // at the top (craft-libs' `layershop` patch: the framework centred a multi-line field's text).
+        // An instruction calls its references `@Name`: typing `@` offers the names.
         let line = ui.text_style_height(&egui::TextStyle::Body).max(1.0);
         // The field adds its padding to its lines: a little is kept for it, so the box never runs past `height`.
         let most = ((height - 16.0) / line).floor().max(2.0) as usize;
@@ -1854,7 +1853,7 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
             GenerationMode::Txt2img => "Describe what to generate…",
         });
         // Ctrl+Enter generates; Enter starts a new line.
-        let mut field = widgets::plain("Prompt", &mut app.ui.ai_gen.prompt).placeholder(hint).lines(2).max_lines(most).submits();
+        let mut field = widgets::plain("Prompt", &mut app.ui.ai_gen.prompt).placeholder(hint).lines(most).max_lines(most).submits();
         if !names.is_empty() {
             field = field.complete(refs::Names(names));
         }

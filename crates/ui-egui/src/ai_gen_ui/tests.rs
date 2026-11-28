@@ -1561,10 +1561,10 @@ mod clicks {
         assert!(h.state().session.active().unwrap().doc.selection.is_some(), "and the selection");
     }
 
-    /// The prompt box is as tall as its text: it grows with a longer prompt and stops at the room the panel leaves it,
-    /// where the prompt scrolls inside.
+    /// The prompt box fills the room the panel leaves it from the start and keeps that height: a longer prompt
+    /// scrolls inside instead of growing the box.
     #[test]
-    fn the_prompt_box_grows_with_its_text_up_to_its_room() {
+    fn the_prompt_box_fills_its_room_and_keeps_its_height_as_the_text_grows() {
         let mut app = app();
         add_model(&mut app, z_image("z"));
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -1578,8 +1578,11 @@ mod clicks {
         let empty = height_with(&mut h, String::new());
         let six = height_with(&mut h, "a line\n".repeat(6));
         let long = height_with(&mut h, "a line\n".repeat(400));
-        assert!(six > empty, "six lines {six} grow past the empty box {empty}");
-        assert!(long >= six && long < 1300.0, "a long prompt stops at the room: {long}");
+        // Filling its room from the start, the box is taller than the two lines it once started at, and does not
+        // jump as the prompt grows: a long prompt scrolls inside it.
+        let line = h.ctx.global_style().text_styles[&egui::TextStyle::Body].size;
+        assert!(empty > line * 4.0, "the empty box {empty} fills its room");
+        assert!((six - empty).abs() < 0.5 && (long - empty).abs() < 0.5, "one height: {empty}, {six}, {long}");
     }
 
     /// #16: a long dropdown's search field, in the list's popup, keeps what is typed into it (L is the Lasso's key)
