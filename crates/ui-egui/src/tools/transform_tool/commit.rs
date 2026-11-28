@@ -44,11 +44,22 @@ pub fn commit(app: &mut PhotocraftApp) {
         crate::cas_transform::commit(app, &t, options);
         return;
     }
-    if let Some(ai) = &t.ai_scale {
-        crate::ai_gen_ui::upscale::commit_box(app, &t, ai);
-        return;
-    }
     let Some(result) = result else { return };
+    // AI on: a box that makes the layer larger runs AI Upscale onto it; a smaller one is an
+    // ordinary transform.
+    if let Some(ai) = t.ai_scale.clone() {
+        match crate::ai_gen_ui::upscale::free_params(t.layer, result.rect, result.state.quad, &ai) {
+            Ok(Some(p)) => {
+                crate::ai_gen_ui::upscale::run_free(app, p);
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                keep_open(app, t, preview, e);
+                return;
+            }
+        }
+    }
     let rect = [result.rect.x0, result.rect.y0, result.rect.x1, result.rect.y1];
     let quad = result.state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
     let interpolation = result.interpolation.id();

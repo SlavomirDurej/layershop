@@ -276,7 +276,7 @@ pub const LOCKED: &str = "Could not complete the Free Transform command because 
 
 /// Why Edit › Transform's modes and Warp refuse while Content-Aware Scale's box is open.
 pub const CAS_ONLY_SCALES: &str = "Content-Aware Scale only scales: commit or cancel it first";
-pub const AI_ONLY_SCALES: &str = "The AI Upscale box only scales: press Enter to upscale, or Esc to cancel it";
+pub const AI_ONLY_SCALES: &str = "AI upscaling only scales: turn AI off in the task bar to rotate, skew or warp";
 
 /// Why the scale-only box `t` refuses another transform.
 pub(crate) fn only_scales(t: &FreeTransform) -> &'static str {

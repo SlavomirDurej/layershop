@@ -25,6 +25,7 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bg_removal::Shared;
@@ -87,6 +88,23 @@ pub enum Kind {
     Supir,
     /// Kandinsky ImageSR 2.0 on the KSR-Unofficial nodes: one step, 2× or 4×, with a creativity.
     Kandinsky,
+}
+
+/// `integrations.ai.upscale` in the preferences: AI upscaling in Free Transform.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UpscaleSettings {
+    /// The model Free Transform's AI toggle runs (the radio buttons of Preferences › Generative AI
+    /// › Upscale, and the toggle's menu).
+    pub transform_model: String,
+    /// Free Transform opens with AI on: a box that makes a pixel layer larger runs AI Upscale.
+    pub transform_ai: bool,
+}
+
+impl Default for UpscaleSettings {
+    fn default() -> Self {
+        Self { transform_model: DEFAULT.to_string(), transform_ai: false }
+    }
 }
 
 /// One file of a node pack, as its commit has it.

@@ -5,9 +5,12 @@
 use craft::behavior::IconId;
 use craft::draw::ui::transform::TransformPhase;
 use craft::theme::Variant;
-use craft::ui::buttons::{Button, IconButton};
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::canvas_controls::TaskBar;
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, Trigger};
+use craft::ui::display::Divider;
+use craft::ui::menu::Menu;
+use craft::ui::runtime::access::PopupKind;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -17,6 +20,17 @@ enum Action {
     Preset(&'static str),
     Cancel,
     Done,
+    /// The AI toggle, turned on or off.
+    Ai(bool),
+    /// A row of the AI menu: a model, or Upscale Models….
+    AiMenu(AiPick),
+}
+
+/// A row of the AI toggle's menu.
+#[derive(Clone, Debug, PartialEq)]
+enum AiPick {
+    Model(&'static str),
+    Settings,
 }
 
 #[derive(Clone, Copy)]
@@ -44,8 +58,7 @@ fn open_box(app: &PhotocraftApp) -> Option<&FreeTransform> {
     app.ui.transform.as_ref().filter(|t| {
         t.session.phase() == TransformPhase::Box
             && !t.selection
-            // A scale-only box (Content-Aware Scale, AI Upscale) has nothing here to offer: no turns or flips.
-            && !t.scale_only()
+            && t.content_aware.is_none()
             // Main's Frame tool has its own task bar and must keep it.
             && !crate::frame_tool::frame_transform(t)
     })
@@ -64,26 +77,60 @@ pub(crate) fn shown_rect(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f3
 
 /// Called on the document's primary canvas, where the framework shows its transform.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
-    let Some(transform) = open_box(app) else { return };
+    let Some(transform) = open_box(app).cloned() else { return };
     let (session, corners) = (transform.id, transform.session.quad());
     let ctx = ui.ctx().clone();
+    // AI upscaling: whether it can run on this box, and the models it can run.
+    let ai = crate::ai_gen_ui::upscale::bar_ai(app, ui.input(|i| i.time), &transform);
+    let ai_on = transform.ai_scale.is_some();
     let mut place = app.ui.panels.task_bar;
     let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).show(ui, area, |ui, cx| {
         let mut action = None;
+        // With AI on the box only scales: no turns or flips.
+        let only_scales = tl!(crate::transform_tool::AI_ONLY_SCALES);
         for (icon, label, id) in [
             ("rotate_ccw", tl!("Rotate 90° Counter Clockwise"), "edit.transform.rotate90Ccw"),
             ("rotate_cw", tl!("Rotate 90° Clockwise"), "edit.transform.rotate90Cw"),
         ] {
-            if IconButton::new(IconId::new(icon)).label(label).show(ui).clicked() {
+            let mut button = IconButton::new(IconId::new(icon)).label(label).enabled(!ai_on);
+            if ai_on {
+                button = button.tooltip(only_scales);
+            }
+            if button.show(ui).clicked() {
                 action = Some(Action::Preset(id));
             }
         }
         for (label, id) in [(tl!("Flip Horizontal"), "edit.transform.flipHorizontal"), (tl!("Flip Vertical"), "edit.transform.flipVertical")] {
-            if Button::new(label).show(ui).clicked() {
+            let mut button = Button::new(label).enabled(!ai_on);
+            if ai_on {
+                button = button.tooltip(only_scales);
+            }
+            if button.show(ui).clicked() {
                 action = Some(Action::Preset(id));
             }
         }
         cx.more_menu(ui);
+        // AI and its menu, set apart: Done upscales the layer onto the box with a model; the menu picks the model.
+        Divider::vertical().show(ui);
+        let tip = match &ai.why_not {
+            Some(why) => why.clone(),
+            None => tl!("AI upscaling: Done makes the layer larger with the model, then resizes it onto the box").to_string(),
+        };
+        let toggle = ToggleButton::new(tl!("AI"), Bind::given(ai_on)).enabled(ai.why_not.is_none()).tooltip(tip).show(ui);
+        if let Some(on) = toggle.events.committed() {
+            action = Some(Action::Ai(*on));
+        }
+        let menu_label = tl!("AI upscale model").to_string();
+        let dots = IconButton::new(IconId::new("ellipsis")).label(menu_label.clone()).tooltip(menu_label.clone()).popup(PopupKind::Menu).show(ui);
+        let mut entries: Vec<Entry<AiPick>> = ai.models.iter().map(|(id, name)| Entry::new(AiPick::Model(id), name.to_string()).checked(ai.model.as_deref() == Some(*id))).collect();
+        if !entries.is_empty() {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(AiPick::Settings, tl!("Upscale Models…").to_string()));
+        if let Some(pick) = Menu::new(menu_label).opened_by(&dots, Trigger::Press).pick(ui, &entries).picked {
+            action = Some(Action::AiMenu(pick));
+        }
+        Divider::vertical().show(ui);
         if Button::new(tl!("Cancel")).show(ui).clicked() {
             action = Some(Action::Cancel);
         }
@@ -94,6 +141,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     });
     app.ui.panels.task_bar = place;
     match shown.inner.flatten() {
+        Some(Action::Ai(on)) => crate::ai_gen_ui::upscale::set_bar_ai(app, on),
+        Some(Action::AiMenu(AiPick::Model(id))) => crate::ai_gen_ui::upscale::set_bar_model(app, id),
+        Some(Action::AiMenu(AiPick::Settings)) => crate::ai_gen_ui::upscale::open_settings(app),
         Some(Action::Preset(id)) => {
             if let Err(error) = crate::menus::invoke(app, &ctx, id, json!({})) {
                 app.ui.status = error;

@@ -1026,6 +1026,8 @@ pub struct Settings {
     pub enhance: crate::enhance::EnhanceSettings,
     /// Generative Fill: the model Edit › Fill's AI Gen contents runs, and how.
     pub fill: crate::fill::FillSettings,
+    /// AI upscaling in Free Transform: its model, and whether it is on.
+    pub upscale: crate::upscale::UpscaleSettings,
 }
 
 impl Default for Settings {
@@ -1048,6 +1050,7 @@ impl Settings {
             models: Vec::new(),
             enhance: Default::default(),
             fill: Default::default(),
+            upscale: Default::default(),
         }
     }
 

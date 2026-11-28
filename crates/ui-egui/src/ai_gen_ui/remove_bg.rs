@@ -707,7 +707,11 @@ fn model_card(ui: &mut egui::Ui, f: &mut Map<String, Value>, m: &BgModel, width:
             if let Some(p) = progress {
                 ui.add(egui::ProgressBar::new(p.clamp(0.0, 1.0) as f32).desired_height(4.0).desired_width(ui.available_width()));
             }
-            ui.add(egui::Label::new(RichText::new(text).color(if error { t.danger } else { t.text_faint }).size(11.0)).wrap().selectable(true));
+            if error {
+                crate::ai_widgets::error_card(ui, &text);
+            } else {
+                ui.add(egui::Label::new(RichText::new(text).color(t.text_faint).size(11.0)).wrap().selectable(true));
+            }
         }
     });
     if let Some(url) = open {

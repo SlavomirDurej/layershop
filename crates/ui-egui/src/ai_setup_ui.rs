@@ -1371,14 +1371,12 @@ fn heading(ui: &mut egui::Ui, title: &str, sub: &str) {
     ui.add_space(12.0);
 }
 
-/// A note in the danger colour, wrapped and selectable: something to act on, or to copy.
+/// Something to act on, or to copy, on the error card: wrapped and selectable.
 fn problem(ui: &mut egui::Ui, message: &str) {
     if message.is_empty() {
         return;
     }
-    let t = Tokens::get(ui.ctx());
-    ui.add(egui::Label::new(RichText::new(message).color(t.danger).size(12.0)).wrap().selectable(true));
-    ui.add_space(4.0);
+    crate::ai_widgets::error_card(ui, message);
 }
 
 /// A link that reads as one: opens `url` in the browser.

@@ -2886,7 +2886,7 @@ pub fn prefs_section(ui: &mut egui::Ui, obj: &mut Map<String, Value>, f: &mut Ma
                 "enhance" => enhance::page(ui, &mut ai, f),
                 fill::PAGE => fill::page(ui, &mut ai, f),
                 remove_bg::PAGE => remove_bg::page(ui, f),
-                upscale::PAGE => upscale::page(ui, f),
+                upscale::PAGE => upscale::page(ui, &mut ai, f),
                 "folders" => folders::page(ui, f, busy),
                 _ => server_page(ui, &mut ai, f),
             });
@@ -2905,8 +2905,15 @@ fn status_line(ui: &mut egui::Ui, f: &Map<String, Value>, hint: &str, width: f32
     let t = Tokens::get(ui.ctx());
     let (text, color, size) = match f.get(STATUS).and_then(Value::as_object) {
         Some(status) => {
-            let error = status.get("error").and_then(Value::as_bool).unwrap_or(false);
-            (status.get("text").and_then(Value::as_str).unwrap_or("").to_string(), if error { t.danger } else { t.text_faint }, 11.5)
+            let text = status.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+            if status.get("error").and_then(Value::as_bool).unwrap_or(false) {
+                ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    widgets::error_card(ui, &text);
+                });
+                return;
+            }
+            (text, t.text_faint, 11.5)
         }
         None => (tr(hint).to_string(), t.text_faint, 11.0),
     };
@@ -3097,7 +3104,11 @@ fn server_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
         ui.add_space(2.0);
         ui.scope(|ui| {
             ui.set_max_width(520.0);
-            ui.add(egui::Label::new(RichText::new(text).color(if error { t.danger } else { t.text_dim }).size(11.5)).wrap().selectable(true));
+            if error {
+                widgets::error_card(ui, text);
+            } else {
+                ui.add(egui::Label::new(RichText::new(text).color(t.text_dim).size(11.5)).wrap().selectable(true));
+            }
         });
     }
     // What the server offers, once it has been read.
@@ -3485,12 +3496,6 @@ fn models_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
     });
     // What needs doing before a model can run is said in the open, not in a tooltip: a provider
     // without its key, a server that could not be read.
-    let problem = |ui: &mut egui::Ui, text: &str, color: egui::Color32| {
-        ui.scope(|ui| {
-            ui.set_max_width(page);
-            ui.add(egui::Label::new(RichText::new(text).color(color).size(11.5)).wrap().selectable(true));
-        });
-    };
     if let Some(first) = missing.first().copied() {
         let names: Vec<&str> = missing.iter().map(|p| p.label()).collect();
         let mut add = false;
@@ -3508,7 +3513,10 @@ fn models_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
         }
     }
     if let Some((text, true)) = &status {
-        problem(ui, text, t.danger);
+        ui.scope(|ui| {
+            ui.set_max_width(page);
+            widgets::error_card(ui, text);
+        });
     }
     ui.add_space(8.0);
 

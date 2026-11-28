@@ -53,6 +53,49 @@ pub fn icon(ui: &mut Ui, name: &str, size: f32, tint: Color32) -> Response {
     resp
 }
 
+/// WCAG relative luminance of `c`.
+fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// The card an error sits on: the theme's danger colour, darkened until white text on it has at
+/// least 7:1 contrast.
+pub fn error_fill(danger: Color32) -> Color32 {
+    let mut k = 0.6f32;
+    let shade = |k: f32| Color32::from_rgb((f32::from(danger.r()) * k) as u8, (f32::from(danger.g()) * k) as u8, (f32::from(danger.b()) * k) as u8);
+    while k > 0.1 && (1.05 / (luminance(shade(k)) + 0.05)) < 7.0 {
+        k -= 0.05;
+    }
+    shade(k)
+}
+
+/// An error to read and act on: white text on a dark red card with an error mark, wrapped to the
+/// room it has and selectable, so it can be copied.
+pub fn error_card(ui: &mut Ui, text: &str) {
+    let t = Tokens::get(ui.ctx());
+    let fill = error_fill(t.danger);
+    ui.add_space(4.0);
+    egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.0, t.danger)).corner_radius(t.radius).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            icon(ui, error_icon(), 15.0, Color32::WHITE);
+            ui.add(egui::Label::new(egui::RichText::new(text).color(Color32::WHITE).size(11.5)).wrap().selectable(true));
+        });
+    });
+    ui.add_space(4.0);
+}
+
+/// The error mark: the framework's circled alert where the catalog has it, else the app's triangle.
+fn error_icon() -> &'static str {
+    use craft::ui::primitives::has_icon;
+    ["circle-alert", "alert-circle", "error--outline"].into_iter().find(|n| has_icon(&icon_id(n))).unwrap_or("triangle-alert")
+}
+
 /// Square icon button, `box_size` points: transparent until hovered; `selected` gets the accent
 /// treatment. `tooltip` names it for screen readers and tests, and shows on hover.
 pub fn icon_button(ui: &mut Ui, name: &str, box_size: f32, selected: bool, tooltip: &str) -> Response {

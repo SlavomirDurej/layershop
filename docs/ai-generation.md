@@ -517,7 +517,8 @@ with ComfyUI (Kandinsky ImageSR on a pinned node pack, below); nothing is upload
 it away. Image › AI Upscale… opens the tab on the whole image.
 
 Under the model menu, a card says what the chosen model is for; a non-commercial one adds a warning
-line with its licence.
+line with its licence. Errors on the AI pages and in the setup show on a dark red card with an
+alert mark (white text, at least 7:1 contrast), selectable to copy.
 
 **Upscale** chooses the target. For one layer, **Result** says what grows:
 
@@ -532,7 +533,17 @@ line with its licence.
   runs at the smallest of its scales that reaches the box along the side that grows most (its
   largest past that), and Lanczos takes the result onto the box. A box no larger than the layer
   runs nothing and says so. The options bar and the panel say which scale the model will run at.
-  For agents: `ai.upscale {"result":"free","x","y","width","height"}`.
+  For agents: `ai.upscale {"result":"free","x","y","width","height"}` (with `from`, the frame
+  mapped onto the box; without, what the layer shows). The box frames what the layer shows: its
+  pixels at least 2 % opaque, so a faint haze a cut-out left over the canvas doesn't stretch it.
+- **AI in Free Transform**: Free Transform's task bar has an **AI** toggle, greyed out until an
+  upscale model is installed or when the box isn't one whole pixel layer without a selection. With
+  AI on, Done on a box that makes the layer larger runs the same free scale onto the box (a smaller
+  box is an ordinary transform), and the box only scales: turns, flips, skew and warp are refused
+  until AI is off. The **⋯** beside it picks the model from the installed ones, or opens
+  Preferences › Generative AI › Upscale, whose radio buttons choose the same model
+  (`integrations.ai.upscale.transformModel`); the toggle is kept (`transformAi`). The panel's
+  Free scale opens the box with AI on and its own model and creativity.
 
 **Whole image** upscales every pixel layer, hidden ones and those in groups too. Type, shapes and
 smart objects grow with Image Size's rules and lose no detail, since they are drawn again at the
@@ -568,7 +579,8 @@ and `KandinskySRUpscale`, on ComfyUI's own memory management, no Python packages
 weights are hmdlsk's single-file merge of the official release, byte for byte, and the VAE is the
 FLUX.1 one Z-Image already pins.
 
-This is the one install that adds code to the engine. The fork owner chose it (2026-11-28) over a
+This is the one install that adds code to the engine. Its files come from `raw.githubusercontent.com`,
+which the downloader allows beside Hugging Face and GitHub releases; each is checked against its pin. The fork owner chose it (2026-11-28) over a
 GPL-3.0 pack, which the clean-room rule keeps us from reading. The pack is pinned in
 `photocraft_aigen::upscale::KSR_NODES`: one commit, and each of its ten runtime files with its size
 and SHA-256 (pictures, workflows and tools are not installed). It was read before it was pinned: it

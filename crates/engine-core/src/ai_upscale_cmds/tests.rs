@@ -208,3 +208,38 @@ fn kandinsky_makes_two_or_four_at_the_creativity_asked() {
     let r = s.execute("ai.upscale", json!({"model": "kandinsky", "result": "free", "x": 15, "y": 7, "width": 50, "height": 25})).unwrap();
     assert_eq!(r["scale"].as_u64(), Some(4));
 }
+
+#[test]
+fn a_faint_haze_over_the_canvas_is_not_what_the_layer_shows() {
+    // A cut-out that left 1 % opacity everywhere: the model is sent the object, not the canvas.
+    let fake = FakeEngine::new(2, &[[0, 255, 0]]);
+    let mut s = session(&fake, 80, 40, Rect::new(30, 15, 50, 25), json!({}));
+    s.edit("haze", |doc, _| {
+        let layer = doc.layers[0].surface_mut().unwrap();
+        let faint = photocraft_raster::from_rgba(&layer.format(), [0.5, 0.5, 0.5, 0.01]);
+        let row: Vec<f32> = (0..80).flat_map(|_| faint.iter().copied()).collect();
+        layer.write_region(Rect::new(0, 0, 80, 1), &row);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(super::shown_area(s.active().unwrap().doc.layers[0].surface().unwrap()), Rect::new(30, 15, 50, 25));
+    let r = s.execute("ai.upscale", json!({"result": "free", "x": 20, "y": 10, "width": 40, "height": 20, "model": "nomos-span"})).unwrap();
+    assert_eq!(r["scale"].as_u64(), Some(2), "the object grows 2×, not the canvas");
+    assert_eq!(fake.sizes.lock().unwrap().as_slice(), [(32, 16)], "the object's pixels in whole steps");
+}
+
+#[test]
+fn a_free_transform_frame_maps_onto_the_box_and_the_object_lands_where_it_maps() {
+    // Free Transform framed the whole canvas (a faint haze): the frame doubles, so the object at
+    // 30..50 × 15..25 lands at 60..100 × 30..50, and the model is still sent the object alone.
+    let fake = FakeEngine::new(2, &[[0, 0, 255]]);
+    let mut s = session(&fake, 120, 60, Rect::new(30, 15, 50, 25), json!({}));
+    let r = s.execute("ai.upscale", json!({"result": "free", "from": [0, 0, 60, 30], "x": 0, "y": 0, "width": 120, "height": 60, "model": "nomos-span"})).unwrap();
+    assert_eq!(r["scale"].as_u64(), Some(2));
+    let b = layer_bounds(&s);
+    assert!((b.x0 - 60).abs() <= 1 && (b.y0 - 30).abs() <= 1 && (b.x1 - 100).abs() <= 1 && (b.y1 - 50).abs() <= 1, "{b:?}");
+    let px = rgba_at(&s, 80, 40);
+    assert!(px[2] > 0.95 && px[3] > 0.99, "the model's blue where the object landed: {px:?}");
+    assert_eq!(fake.sizes.lock().unwrap().as_slice(), [(32, 16)]);
+    assert!(s.execute("ai.upscale", json!({"result": "free", "from": [5, 5, 5, 9], "x": 0, "y": 0, "width": 10, "height": 10})).is_err(), "an empty frame");
+}

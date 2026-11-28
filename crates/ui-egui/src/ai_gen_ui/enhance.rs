@@ -622,7 +622,11 @@ fn local_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
                         if let Some(p) = progress {
                             ui.add(egui::ProgressBar::new(p.clamp(0.0, 1.0) as f32).desired_height(4.0).desired_width(ui.available_width()));
                         }
-                        ui.add(egui::Label::new(RichText::new(text).color(if error { t.danger } else { t.text_faint }).size(11.0)).wrap().selectable(true));
+                        if error {
+                crate::ai_widgets::error_card(ui, &text);
+            } else {
+                ui.add(egui::Label::new(RichText::new(text).color(t.text_faint).size(11.0)).wrap().selectable(true));
+            }
                     });
                 });
             }
@@ -712,7 +716,11 @@ fn cloud_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
                     ui.add_space(NAME_WIDTH + 8.0);
                     ui.scope(|ui| {
                         ui.set_max_width((width - NAME_WIDTH - 40.0).max(120.0));
-                        ui.add(egui::Label::new(RichText::new(text).color(if error { t.danger } else { t.text_faint }).size(11.0)).wrap().selectable(true));
+                        if error {
+                crate::ai_widgets::error_card(ui, text);
+            } else {
+                ui.add(egui::Label::new(RichText::new(text).color(t.text_faint).size(11.0)).wrap().selectable(true));
+            }
                     });
                 });
             }

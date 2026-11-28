@@ -87,10 +87,15 @@ impl Policy {
         self.also.iter().any(|h| h == host)
     }
 
-    /// Hugging Face and its CDN (`*.hf.co`), GitHub and where its release assets are served from.
+    /// Hugging Face and its CDN (`*.hf.co`), GitHub, where its release assets are served from, and
+    /// its files at a commit (`raw.githubusercontent.com`: a node pack's files, each pinned with
+    /// its checksum like every other download).
     pub fn allows_host(&self, host: &str) -> bool {
         let host = host.to_ascii_lowercase();
-        matches!(host.as_str(), "huggingface.co" | "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com")
+        matches!(
+            host.as_str(),
+            "huggingface.co" | "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com" | "raw.githubusercontent.com"
+        )
             || host.ends_with(".hf.co")
             || host.ends_with(".huggingface.co")
             || self.extra(&host)
@@ -393,6 +398,7 @@ mod tests {
             "https://github.com/Comfy-Org/ComfyUI/releases/download/v1/a.7z",
             "https://release-assets.githubusercontent.com/github-production-release-asset/1?sp=r",
             "https://objects.githubusercontent.com/x",
+            "https://raw.githubusercontent.com/the-aSak/ComfyUI-KSR-Unofficial/d4d6038c91edf41ce6785ab36b848fe557d4c55e/nodes.py",
             "https://HuggingFace.co:443/x",
         ] {
             assert!(p.check(ok).is_ok(), "{ok}");
@@ -402,6 +408,7 @@ mod tests {
             "https://evil.example/x",
             "https://huggingface.co.evil.example/x",
             "https://evilhf.co/x",
+            "https://raw.githubusercontent.com.evil.example/x",
             "https://huggingface.co@evil.example/x",
             "https://evil.example/huggingface.co/x",
             "ftp://huggingface.co/x",

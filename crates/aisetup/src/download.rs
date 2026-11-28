@@ -550,4 +550,22 @@ mod tests {
         assert!(free_space(run.dir.path()).is_some_and(|free| free > 0));
         assert!(free_space(&run.dir.path().join("not").join("yet").join("there")).is_some());
     }
+
+    /// Kandinsky's node pack from GitHub at its pinned commit, through the real downloader and
+    /// policy: every file arrives at its pinned size and checksum. Needs the network (about 40 KB):
+    /// `cargo test -p photocraft-aisetup --lib node_pack -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the network"]
+    fn the_node_pack_downloads_at_its_pinned_checksums() {
+        let pack = photocraft_aigen::upscale::KSR_NODES;
+        let fetch = crate::fetch::UreqFetch::default();
+        let ctx = Ctx { fetch: &fetch, cancelled: &|| false, sleep: &|_| {}, free_space: &free_space };
+        let dir = tempfile::tempdir().unwrap();
+        for file in pack.files.iter().filter(|f| f.size > 0) {
+            let url = pack.url(file);
+            let dest = dir.path().join(file.path);
+            download(&ctx, &Spec { url: &url, size: file.size, sha256: file.sha256, token: None }, &dest, &|_| {}).unwrap_or_else(|e| panic!("{}: {e}", file.path));
+            assert_eq!(std::fs::metadata(&dest).unwrap().len(), file.size, "{}", file.path);
+        }
+    }
 }

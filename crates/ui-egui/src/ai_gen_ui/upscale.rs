@@ -9,6 +9,7 @@
 //! Enter runs `ai.upscale` onto it. The model runs at the smallest of its scales that reaches the
 //! box, and resampling takes it the rest of the way, to another aspect ratio too.
 
+use craft::behavior::kurbo::{Point, Rect};
 use egui::{Color32, RichText, Stroke, vec2};
 use photocraft_aigen::upscale::{self, UpscaleModel};
 use serde::{Deserialize, Serialize};
@@ -161,7 +162,7 @@ impl UpscaleUi {
 
     /// The model and creativity a free scale's box runs with.
     fn ai_scale(&self) -> AiScale {
-        AiScale { model: self.chosen().id.to_string(), creativity: self.creativity }
+        AiScale { model: self.chosen().id.to_string(), creativity: self.creativity, panel: true }
     }
 }
 
@@ -194,12 +195,12 @@ fn params(st: &UpscaleUi) -> Value {
 
 /// Has the active layer pixels to put a box around?
 fn active_has_pixels(app: &PhotocraftApp) -> bool {
-    app.session.active().and_then(|d| d.active_layer.and_then(|id| d.doc.layer(id))).and_then(|l| l.surface()).is_some_and(|s| !s.content_bounds().is_empty())
+    app.session.active().and_then(|d| d.active_layer.and_then(|id| d.doc.layer(id))).and_then(|l| l.surface()).is_some_and(|s| !photocraft_engine::ai_upscale_cmds::shown_area(s).is_empty())
 }
 
-/// Is AI Upscale's box open on the canvas?
+/// Is the panel's Free scale box open on the canvas?
 fn box_open(app: &PhotocraftApp) -> bool {
-    app.ui.transform.as_ref().is_some_and(|t| t.ai_scale.is_some())
+    app.ui.transform.as_ref().is_some_and(|t| t.ai_scale.as_ref().is_some_and(|a| a.panel))
 }
 
 /// The box `t`'s bounds in document px: x0, y0, x1, y1 (it only scales and moves).
@@ -214,33 +215,123 @@ fn box_need(t: &FreeTransform) -> f64 {
     ((x1 - x0) / r.width().max(1.0)).max((y1 - y0) / r.height().max(1.0))
 }
 
-/// `ai.upscale`'s params for the box `t` with `ai`'s model. `None` for a box no larger than the
-/// layer.
-pub(crate) fn box_params(t: &FreeTransform, ai: &AiScale) -> Option<Value> {
-    if box_need(t) <= 1.0 + 1e-3 {
-        return None;
+/// `ai.upscale`'s params for a box with AI on: the frame `rect` mapped onto the box `quad` of
+/// layer `layer`, with `ai`'s model. `Ok(None)` for a box no larger than the frame (an ordinary
+/// transform makes it smaller); `Err` for a box that turns, skews or flips, which AI can't.
+pub(crate) fn free_params(layer: u64, rect: Rect, quad: [Point; 4], ai: &AiScale) -> Result<Option<Value>, String> {
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    let [a, b, c, d] = quad;
+    let upright = near(a.y, b.y) && near(d.y, c.y) && near(a.x, d.x) && near(b.x, c.x) && b.x > a.x && d.y > a.y;
+    if !upright {
+        return Err(tr(crate::transform_tool::AI_ONLY_SCALES).to_string());
     }
-    let (x0, y0, x1, y1) = box_bounds(t);
+    let (w, h) = (c.x - a.x, c.y - a.y);
+    if (w / rect.width().max(1.0)).max(h / rect.height().max(1.0)) <= 1.0 + 1e-3 {
+        return Ok(None);
+    }
     let mut p = json!({
-        "target": "layer", "layer": t.layer, "result": "free", "model": ai.model,
-        "x": x0.round(), "y": y0.round(), "width": (x1 - x0).round().max(1.0), "height": (y1 - y0).round().max(1.0),
+        "target": "layer", "layer": layer, "result": "free", "model": ai.model,
+        "from": [rect.x0.round(), rect.y0.round(), rect.x1.round(), rect.y1.round()],
+        "x": a.x.round(), "y": a.y.round(), "width": w.round().max(1.0), "height": h.round().max(1.0),
     });
     if upscale::find(&ai.model).is_some_and(|m| m.has_creativity()) {
         p["creativity"] = json!(ai.creativity);
     }
-    Some(p)
+    Ok(Some(p))
 }
 
-/// Enter, ✓ or Upscale on AI Upscale's box: the model, onto the box, as one background job and
-/// History step. A box no larger than the layer says so and changes nothing.
-pub(crate) fn commit_box(app: &mut PhotocraftApp, t: &FreeTransform, ai: &AiScale) {
-    let Some(p) = box_params(t, ai) else {
-        app.ui.status = tr("AI Upscale makes a layer larger: drag the box larger than the layer.").to_string();
-        app.ui.status_error = true;
-        return;
-    };
+/// [`free_params`] for the open box `t`.
+pub(crate) fn box_params(t: &FreeTransform, ai: &AiScale) -> Result<Option<Value>, String> {
+    free_params(t.layer, t.session.rect(), t.session.quad(), ai)
+}
+
+/// Run `ai.upscale` with a box's params, as one background job and History step.
+pub(crate) fn run_free(app: &mut PhotocraftApp, p: Value) {
     if let Err(e) = crate::jobs_ui::run(app, CMD, p) {
         crate::notices::error(app, format!("{}: {e}", tr("AI Upscale")));
+    }
+}
+
+// ---------- Free Transform's AI toggle ----------
+
+/// What the task bar's AI toggle shows for a box.
+pub(crate) struct BarAi {
+    /// Why AI can't run on this box, or `None`.
+    pub why_not: Option<String>,
+    /// The installed models: (id, name).
+    pub models: Vec<(&'static str, &'static str)>,
+    /// The model the toggle runs: the box's, else the preferences'.
+    pub model: Option<String>,
+}
+
+/// The installed models, looking at the disk now and then.
+fn installed_models(app: &mut PhotocraftApp, now: f64) -> Vec<&'static UpscaleModel> {
+    look(app, now);
+    upscale::MODELS.iter().filter(|m| has(&app.ui.ai_gen.upscale, m)).collect()
+}
+
+/// The model Free Transform's AI runs: the preferences' choice when it is installed, else the
+/// first installed.
+fn transform_model(app: &PhotocraftApp, installed: &[&'static UpscaleModel]) -> Option<&'static str> {
+    let chosen = app.session.prefs().integrations.ai.upscale.transform_model.clone();
+    installed.iter().find(|m| m.id == chosen).or(installed.first()).map(|m| m.id)
+}
+
+/// Can AI upscaling run on a box over `layer`: one pixel layer, whole (no selection)?
+fn box_can_ai(app: &PhotocraftApp, t: &FreeTransform) -> Result<(), String> {
+    photocraft_engine::ai_upscale_cmds::can_upscale(&app.session)?;
+    let d = app.session.active().ok_or("no document open")?;
+    let raster = d.doc.layer(photocraft_doc::LayerId(t.layer)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)) && l.video.is_none() && l.frame.is_none());
+    if !raster || !t.layers.is_empty() || t.selection || t.target.is_some() || t.path.is_some() || t.content_aware.is_some() || d.doc.selection.is_some() {
+        return Err(tr("AI upscaling works on one whole pixel layer, without a selection").to_string());
+    }
+    Ok(())
+}
+
+/// The task bar's AI for the box `t`.
+pub(crate) fn bar_ai(app: &mut PhotocraftApp, now: f64, t: &FreeTransform) -> BarAi {
+    let installed = installed_models(app, now);
+    let models = installed.iter().map(|m| (m.id, m.name)).collect();
+    let model = t.ai_scale.as_ref().map(|a| a.model.clone()).or_else(|| transform_model(app, &installed).map(str::to_string));
+    let why_not = if installed.is_empty() {
+        Some(tr("Install an upscale model to upscale with AI: Preferences › Generative AI › Upscale").to_string())
+    } else {
+        box_can_ai(app, t).err()
+    };
+    BarAi { why_not, models, model }
+}
+
+/// AI as Free Transform opens on the active layer: on when the toggle was left on and AI can run.
+pub(crate) fn opening_ai(app: &mut PhotocraftApp) -> Option<AiScale> {
+    if !app.session.prefs().integrations.ai.upscale.transform_ai {
+        return None;
+    }
+    let t = app.ui.transform.clone()?;
+    let installed = installed_models(app, 0.0);
+    let model = transform_model(app, &installed)?;
+    box_can_ai(app, &t).ok()?;
+    Some(AiScale { model: model.to_string(), creativity: app.ui.ai_gen.upscale.creativity, panel: false })
+}
+
+/// The task bar's AI toggle: on or off for the open box, and kept for the next.
+pub(crate) fn set_bar_ai(app: &mut PhotocraftApp, on: bool) {
+    app.session.edit_prefs(|p| p.integrations.ai.upscale.transform_ai = on);
+    let installed: Vec<&'static UpscaleModel> = upscale::MODELS.iter().filter(|m| has(&app.ui.ai_gen.upscale, m)).collect();
+    let model = transform_model(app, &installed).map(str::to_string);
+    let creativity = app.ui.ai_gen.upscale.creativity;
+    if let Some(t) = app.ui.transform.as_mut() {
+        t.ai_scale = match (on, model) {
+            (true, Some(model)) => Some(AiScale { model, creativity, panel: false }),
+            _ => None,
+        };
+    }
+}
+
+/// The AI menu's model: the one the open box runs, and Free Transform's from now on.
+pub(crate) fn set_bar_model(app: &mut PhotocraftApp, id: &str) {
+    app.session.edit_prefs(|p| p.integrations.ai.upscale.transform_model = id.to_string());
+    if let Some(ai) = app.ui.transform.as_mut().and_then(|t| t.ai_scale.as_mut()) {
+        ai.model = id.to_string();
     }
 }
 
@@ -252,6 +343,8 @@ pub(crate) fn box_note(ui: &mut egui::Ui, t: &FreeTransform, ai: &AiScale) {
     ui.separator();
     let text = if need <= 1.0 + 1e-3 {
         tr("AI Upscale: drag the box larger than the layer").to_string()
+    } else if box_params(t, ai).is_err() {
+        tr(crate::transform_tool::AI_ONLY_SCALES).to_string()
     } else {
         format!("{} {}\u{00d7} \u{00b7} {}", model.name, model.scale_for(need), tr("Enter upscales"))
     };
@@ -303,7 +396,7 @@ fn sizes(app: &PhotocraftApp, st: &UpscaleUi) -> Option<((u32, u32), (u32, u32))
     }
     let d = app.session.active()?;
     let now = if st.target == Target::Layer && st.grow == Grow::Layer {
-        let b = d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).map(|s| s.content_bounds())?;
+        let b = d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).map(photocraft_engine::ai_upscale_cmds::shown_area)?;
         (b.width(), b.height())
     } else {
         (d.doc.size.width, d.doc.size.height)
@@ -588,7 +681,7 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
         show_box(app, ui.ctx());
     } else if boxed && !st.free() {
         crate::transform_tool::cancel(app);
-    } else if let Some(t) = app.ui.transform.as_mut().filter(|t| t.ai_scale.is_some()) {
+    } else if let Some(t) = app.ui.transform.as_mut().filter(|t| t.ai_scale.as_ref().is_some_and(|a| a.panel)) {
         t.ai_scale = Some(st.ai_scale());
     }
     let boxed = box_open(app);
@@ -678,17 +771,25 @@ fn free_line(app: &PhotocraftApp, model: &UpscaleModel) -> Option<String> {
 
 /// The offscreen snapshot's Upscale (`--ai-setup-demo upscale…`): the tab, with no model
 /// (`-none`), on the whole image (`-image`), with Kandinsky (`-kandinsky`), with a
-/// non-commercial model (`-nc`), on Free scale (`-free`), or the page (`-prefs`). False for
-/// anything else.
+/// non-commercial model (`-nc`), on Free scale (`-free`), or the page (`-prefs`, with an install
+/// error: `-prefs-error`). False for anything else.
 pub fn demo(app: &mut PhotocraftApp, what: &str) -> bool {
     (app.ui.ai_gen.mode, app.ui.ai_gen.task) = (Mode::Edit, EditTask::Upscale);
     let st = &mut app.ui.ai_gen.upscale;
-    if what != "-prefs" {
+    if !what.starts_with("-prefs") {
         st.installed = upscale::MODELS.iter().map(|m| (m.id, what != "-none" && (!m.non_commercial || what == "-nc"))).collect();
         st.staged = true;
     }
     match what {
         "" | "-prefs" | "-none" => {}
+        "-prefs-error" => {
+            super::open_generative_ai(app, |f| {
+                f.insert(PAGE_FIELD.into(), json!(PAGE));
+                let text = "the download was sent to `https://example.com/nodes.py`, which is not a host model files or ComfyUI are served from";
+                f.insert(INSTALL_STATUS.into(), json!({"model": "kandinsky", "text": text, "error": true}));
+            });
+            return true;
+        }
         "-image" => st.target = Target::Image,
         "-kandinsky" => st.model = "kandinsky".into(),
         "-nc" => st.model = "ultrasharp-v2".into(),
@@ -731,8 +832,9 @@ fn listed_fetch(f: &Map<String, Value>, model: &UpscaleModel) -> u64 {
     own + model.shared.iter().filter(|s| !file_listed(&files, s.folder, s.file)).map(|s| s.size).sum::<u64>()
 }
 
-/// One model's card: its name, what it is for, its licence, its size, and Installed or Install.
-fn model_card(ui: &mut egui::Ui, f: &mut Map<String, Value>, m: &UpscaleModel, width: f32, set_up: bool, action: &mut Option<String>) {
+/// One model's card: its name (installed, a radio button choosing it for Free Transform's AI),
+/// what it is for, its licence, its size, and Installed or Install.
+fn model_card(ui: &mut egui::Ui, f: &mut Map<String, Value>, m: &UpscaleModel, width: f32, set_up: bool, action: &mut Option<String>, transform: &mut String) {
     let t = Tokens::get(ui.ctx());
     let installed = listed(f, m);
     let size = if installed { m.size } else { listed_fetch(f, m) };
@@ -746,7 +848,14 @@ fn model_card(ui: &mut egui::Ui, f: &mut Map<String, Value>, m: &UpscaleModel, w
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.vertical(|ui| {
                 ui.set_max_width((width - 240.0).max(160.0));
-                ui.label(RichText::new(m.name).font(crate::theme::medium(13.0)).color(t.text));
+                if installed {
+                    let on = transform.as_str() == m.id;
+                    if super::enhance::radio(ui, on, m.name).on_hover_text(tr("Free Transform's AI upscales with this model")).clicked() {
+                        *transform = m.id.to_string();
+                    }
+                } else {
+                    ui.label(RichText::new(m.name).font(crate::theme::medium(13.0)).color(t.text));
+                }
                 ui.add(egui::Label::new(RichText::new(tr(m.role)).color(t.text_dim).size(11.5)).wrap());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -805,7 +914,11 @@ fn model_card(ui: &mut egui::Ui, f: &mut Map<String, Value>, m: &UpscaleModel, w
             if let Some(p) = progress {
                 ui.add(egui::ProgressBar::new(p.clamp(0.0, 1.0) as f32).desired_height(4.0).desired_width(ui.available_width()));
             }
-            ui.add(egui::Label::new(RichText::new(text).color(if error { t.danger } else { t.text_faint }).size(11.0)).wrap().selectable(true));
+            if error {
+                crate::ai_widgets::error_card(ui, &text);
+            } else {
+                ui.add(egui::Label::new(RichText::new(text).color(t.text_faint).size(11.0)).wrap().selectable(true));
+            }
         }
     });
     if let Some(url) = open.map(str::to_string).or(pack_page) {
@@ -818,12 +931,22 @@ fn model_card(ui: &mut egui::Ui, f: &mut Map<String, Value>, m: &UpscaleModel, w
 type PageGroup = (&'static str, &'static str, fn(&UpscaleModel) -> bool);
 
 /// The page: the models that restore detail, the fast ones, and the non-commercial ones.
-pub(super) fn page(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
+pub(super) fn page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<String, Value>) {
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width();
     let wrapped = |ui: &mut egui::Ui, text: &str, color: Color32, size: f32| super::enhance::wrapped(ui, text, color, size, width);
     wrapped(ui, tr("AI Gen › Edit › Upscale and Image › AI Upscale make pictures 2, 3 or 4 times larger on this computer, with detail a model adds instead of the blur of resampling. Nothing is uploaded."), t.text_dim, 13.0);
+    ui.add_space(4.0);
+    wrapped(ui, tr("Free Transform's AI toggle upscales with the installed model whose button is filled."), t.text_faint, 11.5);
     ui.add_space(10.0);
+    let mut s: upscale::UpscaleSettings = ai.get("upscale").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    // The chosen model, else the first installed: what the toggle runs.
+    let installed: Vec<&'static str> = upscale::MODELS.iter().filter(|m| listed(f, m)).map(|m| m.id).collect();
+    let before = s.transform_model.clone();
+    if !installed.contains(&s.transform_model.as_str()) {
+        s.transform_model = installed.first().map_or(before.clone(), |id| id.to_string());
+    }
+    let shown = s.transform_model.clone();
     let set_up = f.get(super::SETUP).and_then(|st| st.get("route")).and_then(Value::as_str).is_some_and(|r| !r.is_empty());
     let mut action = None;
     let groups: [PageGroup; 3] = [
@@ -840,7 +963,7 @@ pub(super) fn page(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
         wrapped(ui, tr(hint), t.text_faint, 11.5);
         ui.add_space(6.0);
         for m in upscale::MODELS.iter().filter(|m| of(m)) {
-            model_card(ui, f, m, width, set_up, &mut action);
+            model_card(ui, f, m, width, set_up, &mut action, &mut s.transform_model);
         }
         ui.add_space(6.0);
     }
@@ -855,6 +978,10 @@ pub(super) fn page(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
     }
     if let Some(a) = action {
         f.insert(ACTION.into(), json!(a));
+    }
+    // Only a click is kept: the fallback to the first installed model is what is shown, not a choice.
+    if s.transform_model != shown {
+        ai.insert("upscale".into(), serde_json::to_value(&s).unwrap_or_else(|_| json!({})));
     }
 }
 
@@ -962,7 +1089,6 @@ mod tests {
 
     #[test]
     fn free_scale_puts_a_scale_only_box_on_the_layer_and_runs_onto_it() {
-        use craft::behavior::kurbo::{Point, Rect};
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let ctx = app.ctx().clone();
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -978,21 +1104,52 @@ mod tests {
         // While it is open, the other transforms are refused.
         assert!(crate::menus::invoke(&mut app, &ctx, "edit.transform.rotate", json!({})).is_err());
         // A box no larger than the layer runs nothing.
-        assert_eq!(box_params(&t, t.ai_scale.as_ref().unwrap()), None);
+        assert_eq!(box_params(&t, t.ai_scale.as_ref().unwrap()), Ok(None));
         let p = |x: f64, y: f64| Point::new(x, y);
         app.ui.transform.as_mut().unwrap().edit_box(|b| b.quad = [p(4.0, 2.0), p(54.0, 2.0), p(54.0, 32.0), p(4.0, 32.0)]);
         let t = app.ui.transform.clone().unwrap();
-        let params = box_params(&t, t.ai_scale.as_ref().unwrap()).unwrap();
+        let params = box_params(&t, t.ai_scale.as_ref().unwrap()).unwrap().unwrap();
         assert_eq!(
             params,
-            json!({"target": "layer", "layer": t.layer, "result": "free", "model": "kandinsky", "x": 4.0, "y": 2.0, "width": 50.0, "height": 30.0, "creativity": 6})
+            json!({"target": "layer", "layer": t.layer, "result": "free", "model": "kandinsky", "from": [8.0, 8.0, 28.0, 18.0], "x": 4.0, "y": 2.0, "width": 50.0, "height": 30.0, "creativity": 6})
         );
+        // A turned box can't be upscaled: AI only scales.
+        let turned = [p(10.0, 0.0), p(60.0, 10.0), p(50.0, 40.0), p(0.0, 30.0)];
+        assert!(free_params(t.layer, t.session.rect(), turned, t.ai_scale.as_ref().unwrap()).is_err());
         // Esc leaves the layer as it was.
         crate::transform_tool::cancel(&mut app);
         assert!(app.ui.transform.is_none());
         let st = app.session.active().unwrap();
         let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
         assert_eq!([b.x0, b.y0, b.x1, b.y1], [8, 8, 28, 18]);
+    }
+
+    #[test]
+    fn free_transforms_ai_toggle_turns_upscaling_on_and_keeps_the_choice() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 8, "y": 8, "width": 20, "height": 10})).unwrap();
+        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        let st = &mut app.ui.ai_gen.upscale;
+        st.installed = upscale::MODELS.iter().map(|m| (m.id, m.id == "realesrgan" || m.id == "kandinsky")).collect();
+        st.staged = true;
+        crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+        assert!(app.ui.transform.as_ref().is_some_and(|t| t.ai_scale.is_none()), "Free Transform opens with AI off");
+        set_bar_ai(&mut app, true);
+        // The preferences' model isn't installed: the first installed one runs.
+        assert_eq!(app.ui.transform.as_ref().and_then(|t| t.ai_scale.as_ref()).map(|a| a.model.as_str()), Some("kandinsky"));
+        assert!(app.session.prefs().integrations.ai.upscale.transform_ai, "kept for the next box");
+        // With AI on the box only scales.
+        assert!(crate::menus::invoke(&mut app, &ctx, "edit.transform.rotate", json!({})).is_err());
+        set_bar_model(&mut app, "realesrgan");
+        assert_eq!(app.ui.transform.as_ref().and_then(|t| t.ai_scale.as_ref()).map(|a| a.model.as_str()), Some("realesrgan"));
+        assert_eq!(app.session.prefs().integrations.ai.upscale.transform_model, "realesrgan");
+        set_bar_ai(&mut app, false);
+        assert!(app.ui.transform.as_ref().is_some_and(|t| t.ai_scale.is_none()) && !app.session.prefs().integrations.ai.upscale.transform_ai);
+        crate::transform_tool::cancel(&mut app);
     }
 
     #[test]

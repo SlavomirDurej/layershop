@@ -101,8 +101,8 @@ pub struct FreeTransform {
     /// Edit › Content-Aware Scale (#3096): the box only scales and moves, and OK runs
     /// `edit.contentAwareScale` with these options instead of `edit.transform`.
     pub content_aware: Option<ContentAwareOptions>,
-    /// AI Gen › Upscale's Free scale: the box only scales and moves, and OK runs `ai.upscale`
-    /// onto it with this model instead of `edit.transform`.
+    /// AI on (the task bar's toggle, or AI Gen › Upscale's Free scale): the box only scales and
+    /// moves, and OK runs `ai.upscale` onto it with this model when it makes the layer larger.
     pub ai_scale: Option<AiScale>,
 }
 
@@ -190,7 +190,7 @@ impl Default for ContentAwareOptions {
     }
 }
 
-/// An AI free scale's model, as AI Gen › Upscale had it when the box opened.
+/// Free Transform's AI: on, Done runs AI Upscale onto the box with this model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiScale {
@@ -198,6 +198,9 @@ pub struct AiScale {
     pub model: String,
     /// Its creativity, for a model that has one.
     pub creativity: u8,
+    /// The box is AI Gen › Upscale's Free scale: the panel keeps its model and creativity.
+    #[serde(default)]
+    pub panel: bool,
 }
 
 /// Why a Free Transform session's layer was made for it.

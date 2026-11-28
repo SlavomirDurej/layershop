@@ -172,6 +172,13 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
             content_aware: None,
             ai_scale: None,
         });
+        // AI on, as the task bar's toggle was last left, where AI upscaling can run on the box.
+        if !frame_only && whole {
+            let ai = crate::ai_gen_ui::upscale::opening_ai(app);
+            if let Some(t) = app.ui.transform.as_mut() {
+                t.ai_scale = ai;
+            }
+        }
         Ok(())
     };
     // `canceled` is asked between the two images, so a canceled job doesn't make the second.
@@ -440,7 +447,9 @@ pub(crate) fn begin_ai_scale(app: &mut PhotocraftApp, ctx: &egui::Context, ai: c
     }
     let st = app.session.active().ok_or("no document")?;
     let id = st.active_layer.ok_or("Select the layer to upscale")?;
-    let region = st.doc.layer(id).and_then(|l| l.surface()).map(|s| s.content_bounds()).ok_or("AI Upscale needs a pixel layer")?;
+    // What the layer shows, as the model will be sent it: a faint haze left over the canvas by a
+    // cut-out doesn't stretch the box to the whole canvas.
+    let region = st.doc.layer(id).and_then(|l| l.surface()).map(photocraft_engine::ai_upscale_cmds::shown_area).ok_or("AI Upscale needs a pixel layer")?;
     begin_scale_only(app, ctx, region, ScaleOnly::Ai(ai))
 }
 

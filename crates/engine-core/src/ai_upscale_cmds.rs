@@ -57,13 +57,15 @@ enum Grow {
     Free(Placed),
 }
 
-/// Where a free scale puts the layer's pixels: a box in document pixels.
+/// Where a free scale puts the layer's pixels: a box in document pixels, and the frame it maps
+/// onto it (`None`: what the layer shows, [`shown_area`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Placed {
     x: i32,
     y: i32,
     width: u32,
     height: u32,
+    from: Option<Rect>,
 }
 
 impl Grow {
@@ -226,8 +228,34 @@ fn take_colours(dest: &mut Surface, colours: &Surface) {
     }
 }
 
-/// The pixel layer `id` and what of it is upscaled: its pixels inside `within` (all of them
-/// without).
+/// Pixels less opaque than this don't count as what a layer shows: a cut-out can leave a faint
+/// haze over the whole canvas, which would otherwise frame the layer as the whole canvas.
+const SHOWN_ALPHA: f32 = 0.02;
+
+/// The bounds of what `pixels` shows: its pixels at least [`SHOWN_ALPHA`] opaque (all its content
+/// for a surface without transparency). AI Upscale's Free scale box frames this, and it is what
+/// the model is sent.
+pub fn shown_area(pixels: &Surface) -> Rect {
+    let bounds = pixels.content_bounds();
+    let fmt = pixels.format();
+    if bounds.is_empty() || !fmt.alpha {
+        return bounds;
+    }
+    let (channels, a) = (fmt.channels(), fmt.channels() - 1);
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for y in bounds.y0..bounds.y1 {
+        let row = pixels.read_region(Rect::new(bounds.x0, y, bounds.x1, y + 1));
+        let shown = |px: &[f32]| px.get(a).is_some_and(|v| *v >= SHOWN_ALPHA);
+        let Some(first) = row.chunks_exact(channels).position(shown) else { continue };
+        let last = row.chunks_exact(channels).rposition(shown).unwrap_or(first);
+        (x0, x1) = (x0.min(bounds.x0 + first as i32), x1.max(bounds.x0 + last as i32 + 1));
+        (y0, y1) = (y0.min(y), y + 1);
+    }
+    if x0 >= x1 { Rect::EMPTY } else { Rect::new(x0, y0, x1, y1) }
+}
+
+/// The pixel layer `id` and what of it is upscaled: what it shows ([`shown_area`]) inside
+/// `within` (all of it without).
 fn source(s: &Session, id: LayerId, within: Option<Rect>) -> Result<Option<Source>> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -240,7 +268,7 @@ fn source(s: &Session, id: LayerId, within: Option<Rect>) -> Result<Option<Sourc
     if layer.video.is_some() || layer.frame.is_some() {
         return Err(EngineError::Other("Video layers and frame contents can't be upscaled".into()));
     }
-    let bounds = pixels.content_bounds();
+    let bounds = shown_area(pixels);
     let area = within.map_or(bounds, |w| bounds.intersect(&w));
     if area.is_empty() {
         return Ok(None);
@@ -267,19 +295,26 @@ fn around_centre(area: Rect, scale: u32) -> Affine {
     Affine { m: [k, 0.0, 0.0, k, x0 - k * f64::from(area.x0), y0 - k * f64::from(area.y0)] }
 }
 
-/// The affine that puts `area` onto the box `to`, and the model's colours for it (`scale` times
-/// `area`) resampled onto the box: what the model made is taken the rest of the way with Lanczos.
-fn onto_box(up: &Upscaled, scale: u32, to: Placed) -> (Affine, Surface) {
+/// How the frame `from` maps onto the box `to`: its scales, and the affine.
+fn box_map(from: Rect, to: Placed) -> (f64, f64, Affine) {
+    let (sx, sy) = (f64::from(to.width) / f64::from(from.width().max(1)), f64::from(to.height) / f64::from(from.height().max(1)));
+    (sx, sy, Affine { m: [sx, 0.0, 0.0, sy, f64::from(to.x) - sx * f64::from(from.x0), f64::from(to.y) - sy * f64::from(from.y0)] })
+}
+
+/// The affine that puts the frame `from` onto the box `to`, and the model's colours for `up`
+/// (`scale` times its area) resampled to where the affine puts that area: what the model made is
+/// taken the rest of the way with Lanczos.
+fn onto_box(up: &Upscaled, scale: u32, from: Rect, to: Placed) -> (Affine, Surface) {
     let area = up.area;
-    let (sx, sy) = (f64::from(to.width) / f64::from(area.width().max(1)), f64::from(to.height) / f64::from(area.height().max(1)));
-    let a = Affine { m: [sx, 0.0, 0.0, sy, f64::from(to.x) - sx * f64::from(area.x0), f64::from(to.y) - sy * f64::from(area.y0)] };
+    let (sx, sy, a) = box_map(from, to);
     let k = scale as i32;
     let (gw, gh) = (area.width().saturating_mul(scale), area.height().saturating_mul(scale));
     let at_origin = translate_surface(&up.colours, -area.x0 * k, -area.y0 * k);
     // Its edges repeat outwards, so the resample doesn't fade the colours at the border.
     let grown = Rect::new(0, 0, gw as i32, gh as i32);
-    let sized = resize_surface_in_canvas(&at_origin, f64::from(to.width) / f64::from(gw.max(1)), f64::from(to.height) / f64::from(gh.max(1)), Resample::Lanczos, grown);
-    (a, translate_surface(&sized, to.x, to.y))
+    let sized = resize_surface_in_canvas(&at_origin, sx / f64::from(scale), sy / f64::from(scale), Resample::Lanczos, grown);
+    let at = |v: f64| if v.is_finite() { v.round() as i32 } else { 0 };
+    (a, translate_surface(&sized, at(a.m[0] * f64::from(area.x0) + a.m[4]), at(a.m[3] * f64::from(area.y0) + a.m[5])))
 }
 
 /// A whole number in `p[key]`.
@@ -287,12 +322,22 @@ fn int(p: &Value, key: &str) -> Option<i64> {
     p.get(key).and_then(|v| v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).map(|f| f as i64)))
 }
 
-/// `result: free`'s box: `width`, `height`, `x` and `y`.
+/// `result: free`'s box: `width`, `height`, `x` and `y`, and the optional `from` frame.
 fn placed(p: &Value) -> Result<Placed> {
     let side = |key: &str| int(p, key).and_then(|v| u32::try_from(v).ok()).filter(|v| (1..=300_000).contains(v));
     let at = |key: &str| int(p, key).and_then(|v| i32::try_from(v).ok()).filter(|v| v.abs() <= 1_000_000);
+    let from = match p.get("from") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let n: Option<Vec<i32>> = v.as_array().and_then(|a| a.iter().map(|n| n.as_f64().filter(|f| f.is_finite() && f.abs() <= 1e6).map(|f| f.round() as i32)).collect::<Option<Vec<_>>>());
+            match n.as_deref() {
+                Some(&[x0, y0, x1, y1]) if x1 > x0 && y1 > y0 => Some(Rect::new(x0, y0, x1, y1)),
+                _ => return Err(bad(CMD, "`from` is the frame mapped onto the box: [x0, y0, x1, y1] (px), not empty")),
+            }
+        }
+    };
     match (side("width"), side("height"), at("x"), at("y")) {
-        (Some(width), Some(height), Some(x), Some(y)) => Ok(Placed { x, y, width, height }),
+        (Some(width), Some(height), Some(x), Some(y)) => Ok(Placed { x, y, width, height, from }),
         _ => Err(bad(CMD, "`result` free needs the box: `width` and `height` (px, 1 or more) and `x` and `y` (its top left, px)")),
     }
 }
@@ -359,8 +404,8 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Grow::Free(to) = grow {
         // The model runs at the smallest of its scales that reaches the box; resampling does the rest.
-        let area = sources[0].area;
-        let need = (f64::from(to.width) / f64::from(area.width().max(1))).max(f64::from(to.height) / f64::from(area.height().max(1)));
+        let from = to.from.unwrap_or(sources[0].area);
+        let need = (f64::from(to.width) / f64::from(from.width().max(1))).max(f64::from(to.height) / f64::from(from.height().max(1)));
         if need <= 1.0 + 1e-3 {
             return Err(EngineError::Other("The box isn't larger than the layer: AI Upscale makes a layer larger. Free Transform makes it smaller".into()));
         }
@@ -442,7 +487,7 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 Grow::Layer | Grow::Free(_) => {
                     let up = done.first().ok_or_else(|| EngineError::Other("nothing was upscaled".into()))?;
                     let (a, colours) = match grow {
-                        Grow::Free(to) => onto_box(up, scale, to),
+                        Grow::Free(to) => onto_box(up, scale, to.from.unwrap_or(up.area), to),
                         _ => {
                             let a = around_centre(up.area, scale);
                             let colours = translate_surface(&up.colours, a.m[4] as i32, a.m[5] as i32);
@@ -649,7 +694,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: LABEL,
             menu: &[],
             shortcut: None,
-            params: r##"{"target":"layer|image"="layer" (layer: one pixel layer; image: every pixel layer, the canvas growing),"layer":id? (for target layer; the active one without),"scale":2|3|4=2 (kandinsky: 2|4),"result":"image|layer|free"="image" (for target layer: image grows the canvas and every layer as Image Size does, this layer getting the model's pixels; layer makes the layer alone larger on the same canvas, around its centre; free puts the layer onto the box width,height,x,y (px) on the same canvas: the model runs at the smallest of its scales that reaches the box (scale is ignored) and Lanczos takes it the rest of the way, also to another aspect ratio; the box must be larger than the layer),"width":px?,"height":px?,"x":px?,"y":px? (result free: the box),"creativity":0..8=4 (kandinsky only: 0 faithful, keeps faces and fine detail; 8 creative, adds texture),"model":"seedvr2-3b|seedvr2-7b|kandinsky|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"="seedvr2-3b" (SeedVR2 restores detail and keeps faces; Kandinsky ImageSR 2.0 restores from faithful to creative; the networks are fast; UltraSharp V2 (CC BY-NC-SA 4.0) and SUPIR (non-commercial, invents texture) are for non-commercial use)} → {model,scale (the model's),target,result,layers:[id],width,height (the document's, after),tiles,creativity?}: runs on the local engine a tile at a time, which is started if need be. The model gives the colours; transparency, masks and effects follow resampling or the transform. Any colour mode and depth. A background job (cancellable), one undo step. Models: ai.upscaleModels"##,
+            params: r##"{"target":"layer|image"="layer" (layer: one pixel layer; image: every pixel layer, the canvas growing),"layer":id? (for target layer; the active one without),"scale":2|3|4=2 (kandinsky: 2|4),"result":"image|layer|free"="image" (for target layer: image grows the canvas and every layer as Image Size does, this layer getting the model's pixels; layer makes the layer alone larger on the same canvas, around its centre; free puts the layer onto the box width,height,x,y (px) on the same canvas: the model runs at the smallest of its scales that reaches the box (scale is ignored) and Lanczos takes it the rest of the way, also to another aspect ratio; the box must be larger than the layer),"width":px?,"height":px?,"x":px?,"y":px? (result free: the box),"from":[x0,y0,x1,y1]? (result free: the frame mapped onto the box, as a Free Transform box's source frame; without, what the layer shows: its pixels at least 2 % opaque),"creativity":0..8=4 (kandinsky only: 0 faithful, keeps faces and fine detail; 8 creative, adds texture),"model":"seedvr2-3b|seedvr2-7b|kandinsky|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"="seedvr2-3b" (SeedVR2 restores detail and keeps faces; Kandinsky ImageSR 2.0 restores from faithful to creative; the networks are fast; UltraSharp V2 (CC BY-NC-SA 4.0) and SUPIR (non-commercial, invents texture) are for non-commercial use)} → {model,scale (the model's),target,result,layers:[id],width,height (the document's, after),tiles,creativity?}: runs on the local engine a tile at a time, which is started if need be. The model gives the colours; transparency, masks and effects follow resampling or the transform. Any colour mode and depth. A background job (cancellable), one undo step. Models: ai.upscaleModels"##,
             enabled: can_upscale,
             run: upscale_cmd,
             journal: false,
