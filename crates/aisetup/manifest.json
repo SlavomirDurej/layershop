@@ -212,6 +212,56 @@
       "url": "https://huggingface.co/Comfy-Org/sam3.1/resolve/main/checkpoints/sam3.1_multiplex_fp16.safetensors",
       "size": 1745546848,
       "sha256": "9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03"
+    },
+    "diffusion_models/seedvr2_3b_int8_convrot.safetensors": {
+      "url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_3b_int8_convrot.safetensors",
+      "size": 3458259704,
+      "sha256": "c3dec8bcc5916843a8a858572970597462e1f2dc598d6dfd818f6cd40f53a157"
+    },
+    "diffusion_models/seedvr2_7b_int8_convrot.safetensors": {
+      "url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_7b_int8_convrot.safetensors",
+      "size": 8334897976,
+      "sha256": "5aa0d25fc9d35e449b659d0c9a5dcb22e2a4fa04032101b95a39da42b32c1be6"
+    },
+    "vae/seedvr2_ema_vae_fp16.safetensors": {
+      "url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors",
+      "size": 501324814,
+      "sha256": "20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1"
+    },
+    "upscale_models/4xNomosWebPhoto_RealPLKSR.safetensors": {
+      "url": "https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR/resolve/main/4xNomosWebPhoto_RealPLKSR.safetensors",
+      "size": 29590440,
+      "sha256": "9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2"
+    },
+    "upscale_models/4xNomos8kSCHAT-L.safetensors": {
+      "url": "https://huggingface.co/Phips/4xNomos8kSCHAT-L/resolve/main/4xNomos8kSCHAT-L.safetensors",
+      "size": 165299372,
+      "sha256": "304d2d319cd75109ec1e479806d345825cd0ca580c536a2ef8b79e283e78525c"
+    },
+    "upscale_models/RealESRGAN_x4plus.safetensors": {
+      "url": "https://huggingface.co/Comfy-Org/Real-ESRGAN_repackaged/resolve/main/RealESRGAN_x4plus.safetensors",
+      "size": 66857836,
+      "sha256": "37f9a931c215f040aa6d50f711f2cb115f713c46df1d0d6469a8bd7bfe9a60bb"
+    },
+    "upscale_models/4xNomosUni_span_multijpg.safetensors": {
+      "url": "https://huggingface.co/Phips/4xNomosUni_span_multijpg/resolve/main/4xNomosUni_span_multijpg.safetensors",
+      "size": 4492232,
+      "sha256": "3bedff643a1ba51b12e0174ebca62649a930ae3e7b0868be9706d8659d4d32a2"
+    },
+    "upscale_models/4x-UltraSharpV2.safetensors": {
+      "url": "https://huggingface.co/Kim2091/UltraSharpV2/resolve/main/4x-UltraSharpV2.safetensors",
+      "size": 139792588,
+      "sha256": "2b5db674aa8f3864a696dccd1d07d7cc0500fbf220f35044cd30eee9a7f971a7"
+    },
+    "model_patches/SUPIR-v0Q_fp16.safetensors": {
+      "url": "https://huggingface.co/Kijai/SUPIR_pruned/resolve/main/SUPIR-v0Q_fp16.safetensors",
+      "size": 2664858464,
+      "sha256": "3eef33ec7633122ca23b1e5ef167faa048b5a0845768694d5e8070138ac013ce"
+    },
+    "checkpoints/sd_xl_base_1.0.safetensors": {
+      "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors",
+      "size": 6938078334,
+      "sha256": "31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b"
     }
   },
   "models": [

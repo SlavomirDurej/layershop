@@ -604,7 +604,7 @@ fn shown_png(pixels: &[[f32; 4]], rgb: &[u8], size: (u32, u32), free: &[f32]) ->
 /// none of it, the nearest one so filled in its column), and all of it is blurred. So an
 /// outpainting starts from the picture's sky, sea and sand going on, which the model then draws
 /// in detail. White where there is no picture at all.
-fn extended(pixels: &[[f32; 4]], width: usize, height: usize) -> Vec<[f32; 3]> {
+pub(crate) fn extended(pixels: &[[f32; 4]], width: usize, height: usize) -> Vec<[f32; 3]> {
     if width == 0 || height == 0 || pixels.len() != width * height {
         return Vec::new();
     }

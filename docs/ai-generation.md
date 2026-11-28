@@ -509,6 +509,71 @@ Not offered: **BEN2** and **FeyNoBg** are not loadable by ComfyUI's native node,
 that runs them is GPL-3.0. **BiRefNet HR-matting** loads, but the native node runs it at 1024 px
 rather than the 2048 px it was trained at, so it needs a side-by-side test first.
 
+## Upscaling (Edit › Upscale, Image › AI Upscale)
+
+Makes the active pixel layer, or every pixel layer of the image, 2, 3 or 4 times larger on this
+computer, with detail a model adds instead of the blur of resampling. It runs on nodes that ship
+with ComfyUI; nothing is uploaded. One undo takes it away. Image › AI Upscale… opens the tab on
+the whole image.
+
+**Upscale** chooses the target. For one layer, **Result** says what grows:
+
+- **Grow the image** (the default): the canvas and every layer scale as Image › Image Size does
+  (Lanczos), and this layer then takes the model's colours. What a user of other editors expects
+  from "upscale": the picture gets bigger.
+- **Layer only**: the layer alone gets larger on the same canvas, around its centre, as Free
+  Transform would scale it. A position-locked layer is refused before the model runs.
+
+**Whole image** upscales every pixel layer, hidden ones and those in groups too. Type, shapes and
+smart objects grow with Image Size's rules and lose no detail, since they are drawn again at the
+new size. An image with no pixel layer is refused and pointed at Image Size.
+
+| Model | Kind | Size | Licence |
+|---|---|---|---|
+| SeedVR2 3B (default) | Restores as it enlarges: one diffusion step, faces kept | 3.46 GB, plus its 501 MB VAE | Apache-2.0 |
+| SeedVR2 7B | The same, more faithful; a 12 GB card | 8.33 GB, plus the VAE | Apache-2.0 |
+| Nomos WebPhoto (RealPLKSR) | Fast: photos from the web or a phone, cleans compression | 30 MB | CC-BY-4.0 |
+| Nomos HAT-L | Fast: the sharpest of the networks, slower than the others | 165 MB | CC-BY-4.0 |
+| Real-ESRGAN x4plus | Fast: anything, on a small card | 67 MB | BSD-3-Clause |
+| NomosUni SPAN | The fastest and smallest | 4.5 MB | CC-BY-4.0 |
+| UltraSharp V2 (optional) | Fast: AI art, illustrations, renders | 140 MB | CC BY-NC-SA 4.0 |
+| SUPIR (optional) | Invents new texture with SDXL: the most detail, can change faces | 2.66 GB, plus SDXL base 1.0 (6.94 GB) | SUPIR licence: non-commercial |
+
+The networks run on `UpscaleModelLoader` and `ImageUpscaleWithModel` (Spandrel). All of them are
+4×; at 2× or 3× ComfyUI scales the 4× answer down with Lanczos. SeedVR2 runs as ComfyUI's own
+template does (`SeedVR2Preprocess`, tiled VAE, `SeedVR2Conditioning`, one Euler step), with its
+colours matched back to the picture's in Lab, which also keeps tiles in agreement. SUPIR is
+ComfyUI's native `ModelPatchLoader` and `SUPIRApply` on SDXL base 1.0, with Kijai's pruned
+safetensors of SUPIR-v0Q (the authors' file is a pickle), 30 steps of DPM++ 2M Karras at CFG 4 and
+a fixed quality prompt.
+
+**How a layer is sent.** A model has no transparency and a card has a limit, so the engine sends
+the layer a tile at a time: up to 4096 px of answer for a network (ComfyUI tiles again inside),
+2048 for SeedVR2, 1280 for SUPIR. Tiles overlap by 16 px (networks) or 32 px (diffusion) of the
+picture sent, are blended across the overlap, and are sent at the same seed. Each tile is the
+layer's colours with its empty part filled by the colours around it, its sides padded to multiples
+of 16 so neither SeedVR2 nor SDXL changes its size. The model's answer gives only the colours:
+transparency, the layer mask, a vector mask, effects, blending and clipping are what resampling or
+the transform makes of them, so any layer can be upscaled. Any colour mode and depth too: the model
+sees 8-bit sRGB, and its colours are written back in the layer's own mode and depth. With Grow the
+image, only what shows on the canvas goes to the model; pixels past the canvas are resampled.
+
+The models are installed from Preferences › Generative AI › Upscale, pinned with checksums in the
+setup's manifest (they are not in the wizard's presets). The engine reads two more folders for
+them, `upscale_models` and `model_patches`; an engine installed before gets its model paths
+rewritten on the first upscale, as Remove BG does.
+
+UltraSharp V2 and SUPIR are outside the Craft licence allowlist. They are in this fork at the fork
+owner's decision (2026-11-27), optional and never the default, marked non-commercial in the panel
+and on the page. Do not propose them upstream without a maintainer's approval.
+
+Not offered: **Kandinsky ImageSR 2.0** and **VOSR 2.0** need custom nodes, which the setup never
+installs. The 4× **UltraSharp** (V1) is the same licence as V2 and superseded by it.
+
+The way a layer is sent (colours filled where it is empty, transparency taken from the layer) and
+the use of ComfyUI's built-in upscale nodes come from Daniel's upscale proposal (fork PR #13, by
+@danielveresbelgium), reused with his permission. Thank you, Daniel.
+
 ## LoRAs
 
 A LoRA is a small file of changes to a model's weights that steers it to a style, a character or
@@ -1339,6 +1404,10 @@ as `ai.generate` names its params, so they can be passed straight back to it. In
   `crates/engine/src/ai_bg_cmds.rs` (`ai.removeBackground`, `ai.removeBackgroundModels`,
   `ai.removeBackgroundInstall`), `crates/ui-egui/src/ai_gen_ui/remove_bg.rs` (the tab, the canvas
   dots and the Preferences page).
+- Upscaling: `crates/aigen/src/upscale.rs` (the models and workflows),
+  `crates/engine-core/src/ai_upscale_cmds.rs` (`ai.upscale`, `ai.upscaleModels`,
+  `ai.upscaleInstall`; tiling, and the two results), `crates/ui-egui/src/ai_gen_ui/upscale.rs`
+  (the tab, Image › AI Upscale and the Preferences page).
 - Style presets: `crates/aigen/src/style.rs` (the presets and their sentences),
   `crates/ui-egui/src/ai_gen_ui/styles.rs` (the Style button and picker), thumbnails in
   `assets/ai-styles` (512 px JPEGs). `GEMINI_API_KEY=… cargo run -p photocraft-aigen --example

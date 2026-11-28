@@ -540,7 +540,7 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
 /// this folder: its list is written again, and a running one is stopped so the next job starts it
 /// reading the new one.
 #[cfg(not(target_arch = "wasm32"))]
-fn refresh_engine_paths(s: &mut Session) -> Result<()> {
+pub(crate) fn refresh_engine_paths(s: &mut Session) -> Result<()> {
     use photocraft_aisetup::{plan, runtime, state};
     let record = s.ai_setup.record();
     let (engine_dir, models_dir) = (record.choices.engine_dir.trim().to_string(), record.choices.models_dir.trim().to_string());
@@ -570,7 +570,7 @@ fn refresh_engine_paths(s: &mut Session) -> Result<()> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn refresh_engine_paths(_: &mut Session) -> Result<()> {
+pub(crate) fn refresh_engine_paths(_: &mut Session) -> Result<()> {
     Ok(())
 }
 
@@ -578,7 +578,7 @@ fn refresh_engine_paths(_: &mut Session) -> Result<()> {
 /// listed? With `size`, only at that size: a file shared with other models may be another
 /// publisher's copy of the same weights, so it is known by its name.
 #[cfg(not(target_arch = "wasm32"))]
-fn has_file(folder: &str, file: &str, size: Option<u64>, dirs: &[std::path::PathBuf], server: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> bool {
+pub(crate) fn has_file(folder: &str, file: &str, size: Option<u64>, dirs: &[std::path::PathBuf], server: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> bool {
     let older = photocraft_aisetup::manifest::LEGACY_FOLDERS.iter().filter(|(now, _)| *now == folder).map(|(_, old)| *old);
     std::iter::once(folder).chain(older).any(|name| {
         let here = dirs.iter().any(|d| std::fs::metadata(d.join(name).join(file)).is_ok_and(|m| m.is_file() && size.is_none_or(|s| m.len() == s)));
@@ -641,46 +641,67 @@ fn list_models(s: &mut Session, _: &Value) -> Result<Value> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn install(s: &mut Session, p: &Value) -> Result<Value> {
-    use photocraft_aisetup::download::{self, Spec};
     let cmd = "ai.removeBackgroundInstall";
     let ids = bg_removal::models().map(|m| m.id).join("|");
     let id = p.get("model").and_then(Value::as_str).ok_or_else(|| bad(cmd, format!("missing `model`: {ids}")))?;
     let model = bg_removal::find(id).ok_or_else(|| bad(cmd, format!("`model` must be {ids}")))?;
+    let dirs = crate::ai_enhance_cmds::model_dirs(s);
+    let server = s.ai_setup.record().choices.server_files;
+    if on_disk(model, &dirs, server.as_ref()) {
+        return Ok(json!({"model": model.id, "installed": true, "downloaded": false}));
+    }
+    let shared: Vec<(&'static str, &'static str)> = model.shared.iter().map(|f| (f.folder, f.file)).collect();
+    fetch_model(s, "Install Background Removal Model", model.name, (model.folder, model.file, model.size), &shared, move |path| {
+        json!({"model": model.id, "installed": true, "downloaded": true, "path": path})
+    })
+}
+
+/// Download a model's `own` file (folder, name, size) and the `shared` ones (folder, name) it
+/// runs with, those not there already, into the engine's own models folder, as the background
+/// job `label`. Each is pinned in the Local AI setup's manifest with its checksum, and a stopped
+/// download resumes. `done` makes the result from the path of the model's own file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fetch_model(
+    s: &mut Session,
+    label: &str,
+    name: &'static str,
+    own: (&'static str, &'static str, u64),
+    shared: &[(&'static str, &'static str)],
+    done: impl FnOnce(String) -> Value + Send + 'static,
+) -> Result<Value> {
+    use photocraft_aisetup::download::{self, Spec};
     let env = s.ai_setup.env.clone().ok_or_else(|| EngineError::Other(crate::ai_setup_cmds::NEEDS_DESKTOP.into()))?;
     let manifest = match env.manifest.clone() {
         Some(m) => m,
         None => crate::ai_setup_cmds::bundled()?,
     };
     let dirs = crate::ai_enhance_cmds::model_dirs(s);
-    let Some(own) = dirs.first().cloned() else {
+    let Some(home) = dirs.first().cloned() else {
         return Err(EngineError::Other("Set up Local AI first (File \u{203a} Set Up Local AI): it gives the engine its models folder".into()));
     };
     let server = s.ai_setup.record().choices.server_files;
-    if on_disk(model, &dirs, server.as_ref()) {
-        return Ok(json!({"model": model.id, "installed": true, "downloaded": false}));
-    }
     // Its own file and what it shares with other models, without what is there already.
     let mut wanted = Vec::new();
-    if !has_file(model.folder, model.file, Some(model.size), &dirs, server.as_ref()) {
-        wanted.push((model.folder, model.file));
+    if !has_file(own.0, own.1, Some(own.2), &dirs, server.as_ref()) {
+        wanted.push((own.0, own.1));
     }
-    wanted.extend(model.shared.iter().filter(|f| !has_file(f.folder, f.file, None, &dirs, server.as_ref())).map(|f| (f.folder, f.file)));
+    wanted.extend(shared.iter().copied().filter(|(folder, file)| !has_file(folder, file, None, &dirs, server.as_ref())));
     let mut files = Vec::with_capacity(wanted.len());
-    for (folder, name) in wanted {
-        let file = manifest.files.get(&format!("{folder}/{name}")).cloned().ok_or_else(|| EngineError::Other(format!("{name} of {} has no download pinned in this build", model.name)))?;
-        files.push((own.join(folder).join(name), file));
+    for (folder, file_name) in wanted {
+        let file = manifest.files.get(&format!("{folder}/{file_name}")).cloned().ok_or_else(|| EngineError::Other(format!("{file_name} of {name} has no download pinned in this build")))?;
+        files.push((home.join(folder).join(file_name), file));
     }
-    let path = own.join(model.folder).join(model.file).display().to_string();
+    let path = home.join(own.0).join(own.1).display().to_string();
     let token = s.ai.hf_token();
     crate::jobs::run(
         s,
-        "Install Background Removal Model",
+        label,
         false,
         move |ctx| {
             let total: u64 = files.iter().map(|(_, f)| f.size).sum();
             let human = photocraft_aisetup::human_bytes;
             let dl = download::Ctx { fetch: env.fetch.as_ref(), cancelled: &|| ctx.cancelled(), sleep: &|d| std::thread::sleep(d), free_space: &download::free_space };
-            ctx.progress(0.0, &format!("Downloading {}\u{2026}", model.name));
+            ctx.progress(0.0, &format!("Downloading {name}\u{2026}"));
             let mut arrived = 0u64;
             for (dest, file) in &files {
                 if let Some(dir) = dest.parent() {
@@ -689,7 +710,7 @@ fn install(s: &mut Session, p: &Value) -> Result<Value> {
                 let spec = Spec { url: &file.url, size: file.size, sha256: &file.sha256, token: (!token.is_empty() && file.gated).then_some(token.as_str()) };
                 let progress = |n: u64| {
                     let so_far = arrived.saturating_add(n);
-                    ctx.progress(so_far as f32 / total.max(1) as f32, &format!("Downloading {}\u{2026} {} of {}", model.name, human(so_far), human(total)));
+                    ctx.progress(so_far as f32 / total.max(1) as f32, &format!("Downloading {name}\u{2026} {} of {}", human(so_far), human(total)));
                 };
                 download::download(&dl, &spec, dest, &progress).map_err(|e| match e {
                     photocraft_aisetup::Error::Cancelled => EngineError::Cancelled,
@@ -699,7 +720,7 @@ fn install(s: &mut Session, p: &Value) -> Result<Value> {
             }
             Ok(path)
         },
-        move |_, path| Ok(json!({"model": model.id, "installed": true, "downloaded": true, "path": path})),
+        move |_, path| Ok(done(path)),
     )
 }
 

@@ -31,6 +31,7 @@ pub mod pricing;
 mod run;
 pub mod size;
 pub mod style;
+pub mod upscale;
 mod ws;
 
 #[cfg(not(target_arch = "wasm32"))]

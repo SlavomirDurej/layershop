@@ -1,0 +1,167 @@
+use std::sync::{Arc, Mutex};
+
+use photocraft_aigen::{Request, Response, Transport};
+use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
+
+use super::spans;
+use crate::Session;
+
+/// A ComfyUI that answers each tile with a flat colour at `scale` times its size: the colour of
+/// `colours` at the tile's place in the order they came (the last one past the end).
+struct FakeEngine {
+    scale: u32,
+    colours: Vec<[u8; 3]>,
+    /// The sizes uploaded, and the workflows queued.
+    sizes: Mutex<Vec<(u32, u32)>>,
+    queued: Mutex<Vec<Value>>,
+}
+
+impl FakeEngine {
+    fn new(scale: u32, colours: &[[u8; 3]]) -> Arc<Self> {
+        Arc::new(Self { scale, colours: colours.to_vec(), sizes: Mutex::new(Vec::new()), queued: Mutex::new(Vec::new()) })
+    }
+}
+
+impl Transport for FakeEngine {
+    fn send(&self, r: &Request) -> photocraft_aigen::Result<Response> {
+        let body = if r.url.ends_with("/upload/image") {
+            let at = r.body.windows(4).position(|w| w == b"\x89PNG").unwrap();
+            let size = photocraft_codecs::decode(&r.body[at..]).unwrap().dimensions();
+            self.sizes.lock().unwrap().push(size);
+            br#"{"name":"in.png","subfolder":""}"#.to_vec()
+        } else if r.url.ends_with("/prompt") {
+            let sent: Value = serde_json::from_slice(&r.body).unwrap();
+            self.queued.lock().unwrap().push(sent["prompt"].clone());
+            br#"{"prompt_id":"j"}"#.to_vec()
+        } else if r.url.contains("/history/") {
+            br#"{"j":{"status":{"status_str":"success","completed":true},"outputs":{"99":{"images":[{"filename":"u.png","subfolder":"","type":"temp"}]}}}}"#.to_vec()
+        } else {
+            let sizes = self.sizes.lock().unwrap();
+            let (w, h) = *sizes.last().unwrap();
+            let c = self.colours[(sizes.len() - 1).min(self.colours.len() - 1)];
+            let (w, h) = (w * self.scale, h * self.scale);
+            let rgb: Vec<u8> = (0..w * h).flat_map(|_| c).collect();
+            photocraft_codecs::encode(&Image::from_u8(w, h, ChannelLayout::Rgb, rgb).unwrap(), Format::Png, &EncodeOptions::default()).unwrap()
+        };
+        Ok(Response { status: 200, body })
+    }
+}
+
+/// A document of `w` × `h` whose one layer is grey and opaque in `opaque` and empty elsewhere.
+fn session(fake: &Arc<FakeEngine>, w: u32, h: u32, opaque: Rect, extra: Value) -> Session {
+    let mut s = crate::install::session();
+    s.ai.transport = Some(fake.clone());
+    let mut new = json!({"width": w, "height": h, "depth": 8, "background": "transparent"});
+    if let (Some(o), Some(e)) = (new.as_object_mut(), extra.as_object()) {
+        o.extend(e.clone());
+    }
+    s.execute("file.new", new).unwrap();
+    s.edit("paint", |doc, _| {
+        let layer = doc.layers[0].surface_mut().unwrap();
+        let one = photocraft_raster::from_rgba(&layer.format(), [0.5, 0.5, 0.5, 1.0]);
+        let px: Vec<f32> = (0..opaque.width() * opaque.height()).flat_map(|_| one.iter().copied()).collect();
+        layer.write_region(opaque, &px);
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+fn layer_bounds(s: &Session) -> Rect {
+    s.active().unwrap().doc.layers[0].surface().unwrap().content_bounds()
+}
+
+/// The layer's pixel at (x, y) as straight RGBA.
+fn rgba_at(s: &Session, x: i32, y: i32) -> [f32; 4] {
+    let surface = s.active().unwrap().doc.layers[0].surface().unwrap();
+    let px = surface.read_region(Rect::new(x, y, x + 1, y + 1));
+    photocraft_raster::to_rgba(&surface.format(), &px)
+}
+
+#[test]
+fn tiles_cover_the_side_and_overlap_by_at_least_what_was_asked() {
+    for (length, side, overlap) in [(10, 64, 16), (64, 64, 16), (65, 64, 16), (1000, 320, 32), (4097, 1024, 16)] {
+        let spans = spans(length, side, overlap);
+        assert_eq!(spans.first().map(|s| s.0), Some(0), "{length}");
+        let last = spans.last().unwrap();
+        assert_eq!(last.0 + last.1, length, "{length}: reaches the end");
+        assert!(spans.iter().all(|s| s.1 <= side), "{length}: no tile is larger than asked");
+        for pair in spans.windows(2) {
+            assert!(pair[0].0 + pair[0].1 >= pair[1].0 + overlap, "{length}: {pair:?} overlap");
+        }
+    }
+}
+
+#[test]
+fn growing_the_image_takes_the_models_colours_and_keeps_the_layers_transparency() {
+    let fake = FakeEngine::new(2, &[[255, 0, 0]]);
+    let mut s = session(&fake, 80, 40, Rect::new(10, 10, 50, 30), json!({}));
+    let r = s.execute("ai.upscale", json!({"scale": 2, "model": "realesrgan"})).unwrap();
+    assert_eq!((r["width"].as_u64(), r["height"].as_u64(), r["result"].as_str()), (Some(160), Some(80), Some("image")));
+    let inside = rgba_at(&s, 60, 40);
+    assert!(inside[0] > 0.95 && inside[1] < 0.05 && inside[3] > 0.99, "the model's red, opaque: {inside:?}");
+    assert!(rgba_at(&s, 5, 5)[3] < 0.01, "what was empty stays empty");
+    let b = layer_bounds(&s);
+    assert!(b.x0 >= 18 && b.x1 <= 102 && b.y0 >= 18 && b.y1 <= 62, "the layer's pixels scaled with the canvas: {b:?}");
+    // The model was sent the layer's pixels in whole steps, not the empty canvas around them.
+    assert_eq!(fake.sizes.lock().unwrap().as_slice(), [(48, 32)]);
+    // One undo takes it all back.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.size.width, 80);
+}
+
+#[test]
+fn a_layer_alone_grows_around_its_centre_on_the_same_canvas() {
+    let fake = FakeEngine::new(3, &[[0, 0, 255]]);
+    let mut s = session(&fake, 80, 40, Rect::new(30, 15, 50, 25), json!({}));
+    let r = s.execute("ai.upscale", json!({"scale": 3, "result": "layer", "model": "nomos-span"})).unwrap();
+    assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(80), Some(40)), "the canvas stays");
+    let b = layer_bounds(&s);
+    assert!(b.width() >= 58 && b.width() <= 62 && b.height() >= 28 && b.height() <= 32, "three times larger: {b:?}");
+    assert!(((b.x0 + b.x1) - 80).abs() <= 2 && ((b.y0 + b.y1) - 40).abs() <= 2, "around the same centre: {b:?}");
+    let centre = rgba_at(&s, 40, 20);
+    assert!(centre[2] > 0.95 && centre[0] < 0.05, "the model's blue: {centre:?}");
+}
+
+#[test]
+fn tiles_are_blended_across_their_overlap() {
+    // SUPIR at 4× is sent 320 px at most: a 400 px wide layer is two tiles.
+    let fake = FakeEngine::new(4, &[[255, 0, 0], [0, 0, 255]]);
+    let mut s = session(&fake, 400, 32, Rect::new(0, 0, 400, 32), json!({}));
+    s.execute("ai.upscale", json!({"scale": 4, "model": "supir"})).unwrap();
+    assert_eq!(fake.queued.lock().unwrap().len(), 2);
+    let (left, right) = (rgba_at(&s, 40, 64), rgba_at(&s, 1560, 64));
+    assert!(left[0] > 0.95 && right[2] > 0.95, "each end is its own tile's: {left:?} {right:?}");
+    // The second tile starts at 80 px of the layer, the first ends at 320: the seam is between.
+    let seam = rgba_at(&s, 200 * 4, 64);
+    assert!(seam[0] > 0.1 && seam[2] > 0.1, "blended, not cut: {seam:?}");
+}
+
+#[test]
+fn any_colour_mode_is_upscaled_in_its_own() {
+    let fake = FakeEngine::new(2, &[[200, 200, 200]]);
+    let mut s = session(&fake, 32, 32, Rect::new(0, 0, 32, 32), json!({"mode": "gray", "depth": 16}));
+    let mode = s.active().unwrap().doc.mode;
+    s.execute("ai.upscale", json!({"model": "realesrgan"})).unwrap();
+    let d = s.active().unwrap();
+    assert_eq!((d.doc.mode, d.doc.size.width), (mode, 64));
+    let px = rgba_at(&s, 30, 30);
+    assert!((px[0] - 200.0 / 255.0).abs() < 0.02, "the model's grey: {px:?}");
+}
+
+#[test]
+fn a_locked_layer_alone_is_refused_before_the_model_runs() {
+    let fake = FakeEngine::new(2, &[[0, 0, 0]]);
+    let mut s = session(&fake, 32, 32, Rect::new(0, 0, 16, 16), json!({}));
+    s.edit("lock", |doc, _| {
+        doc.layers[0].locks.position = true;
+        Ok(())
+    })
+    .unwrap();
+    let e = s.execute("ai.upscale", json!({"result": "layer"})).unwrap_err().to_string();
+    assert!(e.contains("locked"), "{e}");
+    assert!(fake.queued.lock().unwrap().is_empty());
+    assert!(s.execute("ai.upscale", json!({"target": "image", "result": "layer"})).is_err(), "the whole image always grows");
+}

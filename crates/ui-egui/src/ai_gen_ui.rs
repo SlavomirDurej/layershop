@@ -85,16 +85,19 @@ pub enum EditTask {
     Restyle,
     /// The layer's background is taken away ([`remove_bg`]): no prompt, no image model.
     RemoveBg,
+    /// The layer or the whole image is made larger by a model ([`upscale`]): no prompt.
+    Upscale,
 }
 
 impl EditTask {
-    pub const ALL: [EditTask; 3] = [EditTask::Change, EditTask::Restyle, EditTask::RemoveBg];
+    pub const ALL: [EditTask; 4] = [EditTask::Change, EditTask::Restyle, EditTask::RemoveBg, EditTask::Upscale];
 
     pub fn label(self) -> &'static str {
         match self {
             EditTask::Change => "Change",
             EditTask::Restyle => "Restyle",
             EditTask::RemoveBg => "Remove BG",
+            EditTask::Upscale => "Upscale",
         }
     }
 
@@ -107,6 +110,7 @@ impl EditTask {
                 "Redraw the picture following the prompt, keeping its composition: a layer of this document, or another open document. Strength is how far it may depart"
             }
             EditTask::RemoveBg => "Take the layer's background away on this computer: the main subject, what is selected, or what you describe or click",
+            EditTask::Upscale => "Make the layer or the whole image 2, 3 or 4 times larger on this computer, with detail a model adds",
         }
     }
 }
@@ -155,6 +159,8 @@ pub struct AiGenUi {
     pub task: EditTask,
     /// Edit › Remove BG: what to keep, and where the result goes.
     pub remove_bg: remove_bg::RemoveBgUi,
+    /// Edit › Upscale: what grows, how much, and with which model.
+    pub upscale: upscale::UpscaleUi,
     /// Create: the prompt alone, or the scene laid out in regions (a model that takes them).
     pub create_task: CreateTask,
     /// Create › Regions: the region selected in the list and on the canvas.
@@ -264,6 +270,7 @@ impl Default for AiGenUi {
             mode: Mode::default(),
             task: EditTask::default(),
             remove_bg: remove_bg::RemoveBgUi::default(),
+            upscale: upscale::UpscaleUi::default(),
             create_task: CreateTask::default(),
             region: None,
             regions: regions::RegionsUi::default(),
@@ -379,7 +386,7 @@ fn technique(ui: &AiGenUi, model: Option<&Model>) -> GenerationMode {
     match (ui.mode, ui.task) {
         (Mode::Create, _) => GenerationMode::Txt2img,
         // Remove BG has no generation of its own: the panel never asks for one on that tab.
-        (Mode::Edit, EditTask::Restyle | EditTask::RemoveBg) => GenerationMode::Img2img,
+        (Mode::Edit, EditTask::Restyle | EditTask::RemoveBg | EditTask::Upscale) => GenerationMode::Img2img,
         (Mode::Edit, EditTask::Change) => {
             let fill = match model.map_or((true, false), |m| (m.can_edit(), m.can_inpaint())) {
                 (true, true) => ui.method == Method::Fill,
@@ -402,7 +409,7 @@ fn tr(s: &str) -> &str {
 /// Menu ids handled here (live menu items): the panel's own commands. Window › AI Gen itself
 /// ([`PANEL`]) is the panel registry's (`panels::registry`, the `aiGen` panel).
 pub fn handles(id: &str) -> bool {
-    matches!(id, LOAD_PROMPT | BATCH_MENU) || id == enhance::ENHANCE_MENU || id == enhance::RESTORE_MENU || id == styles::STYLE_MENU
+    matches!(id, LOAD_PROMPT | BATCH_MENU) || id == enhance::ENHANCE_MENU || id == enhance::RESTORE_MENU || id == styles::STYLE_MENU || id == upscale::MENU
 }
 
 /// Whether the panel shows: in front in its group, or open in a flyout.
@@ -418,6 +425,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         let kind = technique(&app.ui.ai_gen, model.as_ref());
         let again = params.get("again").and_then(Value::as_bool).unwrap_or(false);
         return Some(enhance::start(app, kind, model.as_ref().map(|m| m.id.as_str()), again));
+    }
+    if id == upscale::MENU {
+        return Some(upscale::open_for_image(app));
     }
     if id == enhance::RESTORE_MENU {
         return Some(Ok(json!({"restored": enhance::restore(app)})));
@@ -631,17 +641,21 @@ fn mode_tabs(ui: &mut egui::Ui, mode: &mut Mode, enabled: bool) {
 /// part of the tab above it and not as a second set of tabs.
 fn task_row(ui: &mut egui::Ui, task: &mut EditTask, enabled: bool) {
     let t = Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
+    let galleys: Vec<_> = EditTask::ALL.iter().map(|k| ui.painter().layout_no_wrap(tr(k.label()).to_owned(), crate::theme::medium(11.5), t.text)).collect();
+    // The names' padding narrows to fit a narrow dock; past that the row wraps.
+    let text: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let gaps = 4.0 * (galleys.len().saturating_sub(1)) as f32;
+    let pad = ((ui.available_width() - text - gaps) / galleys.len().max(1) as f32).clamp(6.0, 16.0);
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for k in EditTask::ALL {
+        for (k, galley) in EditTask::ALL.into_iter().zip(galleys) {
             let on = *task == k;
-            let galley = ui.painter().layout_no_wrap(tr(k.label()).to_owned(), crate::theme::medium(11.5), t.text);
-            let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 24.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+            let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + pad, 24.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
             let color = if on || (enabled && resp.hovered()) { t.text } else { t.text_dim };
             ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, color);
             if on {
-                let y = rect.bottom() - 1.0;
-                ui.painter().line_segment([egui::pos2(rect.left() + 6.0, y), egui::pos2(rect.right() - 6.0, y)], egui::Stroke::new(2.0, t.accent));
+                let (y, inset) = (rect.bottom() - 1.0, (pad / 2.0 - 2.0).max(1.0));
+                ui.painter().line_segment([egui::pos2(rect.left() + inset, y), egui::pos2(rect.right() - inset, y)], egui::Stroke::new(2.0, t.accent));
             }
             if resp.on_hover_text(tr(k.tip())).clicked() {
                 *task = k;
@@ -697,7 +711,7 @@ fn create_row(ui: &mut egui::Ui, task: &mut CreateTask, enabled: bool, model: Op
 
 /// The running generation, if any.
 fn running(app: &PhotocraftApp) -> Option<JobInfo> {
-    app.session.jobs().into_iter().find(|j| j.command == GENERATE || j.command == remove_bg::CMD)
+    app.session.jobs().into_iter().find(|j| j.command == GENERATE || j.command == remove_bg::CMD || j.command == upscale::CMD)
 }
 
 /// Open Preferences on Generative AI › Manage Models with `model` selected for editing.
@@ -1665,6 +1679,11 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
         remove_bg::body(app, ui, job.as_ref(), left);
         return;
     }
+    if upscale::tab_open(app) {
+        let left = room.map(|r| r - (ui.cursor().top() - top));
+        upscale::body(app, ui, job.as_ref(), left);
+        return;
+    }
     let models = enabled_models(app);
     if models.is_empty() {
         let left = room.map(|r| r - (ui.cursor().top() - top));
@@ -2610,12 +2629,13 @@ fn push_model(ai: &mut Map<String, Value>, f: &mut Map<String, Value>, mut model
 /// ComfyUI that runs local models (the key is older than the name); `folders` the models folders
 /// it reads.
 /// `fill` is Generative Fill: the model Edit › Fill's AI Gen contents runs.
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 8] = [
     ("models", "Manage Models"),
     ("keys", "API Keys"),
     ("enhance", "Prompt Enhancement"),
     (fill::PAGE, "Generative Fill"),
     (remove_bg::PAGE, "Remove BG"),
+    (upscale::PAGE, "Upscale"),
     ("server", "Engine"),
     ("folders", "Model Folders"),
 ];
@@ -2867,6 +2887,7 @@ pub fn prefs_section(ui: &mut egui::Ui, obj: &mut Map<String, Value>, f: &mut Ma
                 "enhance" => enhance::page(ui, &mut ai, f),
                 fill::PAGE => fill::page(ui, &mut ai, f),
                 remove_bg::PAGE => remove_bg::page(ui, f),
+                upscale::PAGE => upscale::page(ui, f),
                 "folders" => folders::page(ui, f, busy),
                 _ => server_page(ui, &mut ai, f),
             });
@@ -4315,6 +4336,7 @@ pub fn after_body(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
     folders::ensure_listed(app, f);
     enhance::follow(app, f);
     remove_bg::follow_install(app, f);
+    upscale::follow_install(app, f);
     // The list's folded groups are a view, not a setting to confirm: kept at once.
     if let Some(folded) = f.get("values").and_then(|v| v.pointer("/integrations/ai/listCollapsed")).and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         && app.session.prefs().integrations.ai.list_collapsed != folded
@@ -4386,6 +4408,8 @@ pub fn after_body(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
         _ if enhance::page_action(app, f, &action) => {}
         // Remove BG's Install and Stop.
         _ if remove_bg::page_action(app, f, &action) => {}
+        // Upscale's Install and Stop.
+        _ if upscale::page_action(app, f, &action) => {}
         // Models were reset or removed: the LoRAs added for them in the panel go with their own.
         _ if action.starts_with(PANEL_LORAS) => {
             for id in action.trim_start_matches(PANEL_LORAS).lines() {
@@ -4570,5 +4594,6 @@ mod refs;
 pub mod regions;
 pub mod remove_bg;
 mod styles;
+pub mod upscale;
 #[cfg(test)]
 mod tests;

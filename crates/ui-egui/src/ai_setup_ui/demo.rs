@@ -624,6 +624,12 @@ pub fn show(app: &mut PhotocraftApp, dir: &Path, page: &str) -> bool {
         let _ = crate::panel_docking::show_panel(app, crate::ai_gen_ui::ID, Some(true));
         return crate::ai_gen_ui::remove_bg::demo(app, what);
     }
+    // AI Gen › Edit › Upscale (`-none`, `-image`), and its Preferences page (`-prefs`).
+    if let Some(what) = page.strip_prefix("upscale") {
+        app.session.ai.transport = Some(Arc::new(Down));
+        let _ = crate::panel_docking::show_panel(app, crate::ai_gen_ui::ID, Some(true));
+        return crate::ai_gen_ui::upscale::demo(app, what);
+    }
     if page == "aigen-empty" {
         install(app, dir, Scale::Real);
         app.session.ai.transport = Some(Arc::new(Down));

@@ -1000,6 +1000,9 @@ ai.keys
 ai.removeBackground
 ai.removeBackgroundModels
 ai.removeBackgroundInstall
+ai.upscale
+ai.upscaleModels
+ai.upscaleInstall
 ai.enhancePrompt
 ai.enhanceModels
 ai.enhanceLocalModels
