@@ -223,6 +223,11 @@
       "size": 8334897976,
       "sha256": "5aa0d25fc9d35e449b659d0c9a5dcb22e2a4fa04032101b95a39da42b32c1be6"
     },
+    "diffusion_models/kandinsky_imagesr_2.0.safetensors": {
+      "url": "https://huggingface.co/hmdlsk/Kandinsky-ImageSR-2.0-ComfyUI-Unofficial/resolve/42c2565e8a03ba0ae5d9d496e6714170710eddd0/kandinsky_imagesr_2.0.safetensors",
+      "size": 10250310160,
+      "sha256": "56e2a496735be188faf8750a21e5221281e0ddf639ae15bf9947d6942c84fc3c"
+    },
     "vae/seedvr2_ema_vae_fp16.safetensors": {
       "url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors",
       "size": 501324814,

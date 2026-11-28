@@ -651,7 +651,7 @@ fn install(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"model": model.id, "installed": true, "downloaded": false}));
     }
     let shared: Vec<(&'static str, &'static str)> = model.shared.iter().map(|f| (f.folder, f.file)).collect();
-    fetch_model(s, "Install Background Removal Model", model.name, (model.folder, model.file, model.size), &shared, move |path| {
+    fetch_model(s, "Install Background Removal Model", model.name, (model.folder, model.file, model.size), &shared, Vec::new(), move |path| {
         json!({"model": model.id, "installed": true, "downloaded": true, "path": path})
     })
 }
@@ -667,6 +667,7 @@ pub(crate) fn fetch_model(
     name: &'static str,
     own: (&'static str, &'static str, u64),
     shared: &[(&'static str, &'static str)],
+    nodes: Vec<(std::path::PathBuf, photocraft_aisetup::manifest::FileEntry)>,
     done: impl FnOnce(String) -> Value + Send + 'static,
 ) -> Result<Value> {
     use photocraft_aisetup::download::{self, Spec};
@@ -691,6 +692,9 @@ pub(crate) fn fetch_model(
         let file = manifest.files.get(&format!("{folder}/{file_name}")).cloned().ok_or_else(|| EngineError::Other(format!("{file_name} of {name} has no download pinned in this build")))?;
         files.push((home.join(folder).join(file_name), file));
     }
+    // A node pack's files go into the engine itself: it loads them when it starts again.
+    let restart = !nodes.is_empty();
+    files.extend(nodes);
     let path = home.join(own.0).join(own.1).display().to_string();
     let token = s.ai.hf_token();
     crate::jobs::run(
@@ -707,6 +711,14 @@ pub(crate) fn fetch_model(
                 if let Some(dir) = dest.parent() {
                     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("Could not create `{}`: {e}", dir.display())))?;
                 }
+                if file.size == 0 {
+                    // An empty file (a package marker) has nothing to download.
+                    if file.sha256 != download::sha256_hex(&[]) {
+                        return Err(EngineError::Other(format!("`{}` is pinned empty with another checksum", dest.display())));
+                    }
+                    std::fs::write(dest, []).map_err(|e| EngineError::Other(format!("Could not write `{}`: {e}", dest.display())))?;
+                    continue;
+                }
                 let spec = Spec { url: &file.url, size: file.size, sha256: &file.sha256, token: (!token.is_empty() && file.gated).then_some(token.as_str()) };
                 let progress = |n: u64| {
                     let so_far = arrived.saturating_add(n);
@@ -720,7 +732,13 @@ pub(crate) fn fetch_model(
             }
             Ok(path)
         },
-        move |_, path| Ok(done(path)),
+        move |s, path| {
+            // The engine loads nodes when it starts: one LayerShop runs is stopped, and starts again with them.
+            if restart && let Some(server) = s.ai.server.clone().filter(|server| server.state() == photocraft_aigen::ServerState::Started) {
+                server.stop();
+            }
+            Ok(done(path))
+        },
     )
 }
 

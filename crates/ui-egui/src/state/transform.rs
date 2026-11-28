@@ -101,9 +101,17 @@ pub struct FreeTransform {
     /// Edit › Content-Aware Scale (#3096): the box only scales and moves, and OK runs
     /// `edit.contentAwareScale` with these options instead of `edit.transform`.
     pub content_aware: Option<ContentAwareOptions>,
+    /// AI Gen › Upscale's Free scale: the box only scales and moves, and OK runs `ai.upscale`
+    /// onto it with this model instead of `edit.transform`.
+    pub ai_scale: Option<AiScale>,
 }
 
 impl FreeTransform {
+    /// The box only scales and moves: Content-Aware Scale, or an AI free scale.
+    pub fn scale_only(&self) -> bool {
+        self.content_aware.is_some() || self.ai_scale.is_some()
+    }
+
     /// The source frame as `[x0, y0, x1, y1]`.
     pub fn rect_array(&self) -> [f64; 4] {
         rect_array(self.session.rect())
@@ -132,6 +140,7 @@ impl FreeTransform {
             "made": self.made,
             "mode": mode_name(s.current_mode()),
             "contentAware": self.content_aware,
+            "aiScale": self.ai_scale,
             "skewV": s.skew_v(),
             "layers": self.layers,
         })
@@ -179,6 +188,16 @@ impl Default for ContentAwareOptions {
     fn default() -> Self {
         Self { amount: 100.0, protect: None, protect_skin_tones: false }
     }
+}
+
+/// An AI free scale's model, as AI Gen › Upscale had it when the box opened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiScale {
+    /// `ai.upscale`'s model id.
+    pub model: String,
+    /// Its creativity, for a model that has one.
+    pub creativity: u8,
 }
 
 /// Why a Free Transform session's layer was made for it.

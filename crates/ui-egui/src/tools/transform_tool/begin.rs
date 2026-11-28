@@ -8,7 +8,7 @@ use super::commit::{cancel, commit};
 use super::draw::texture_quad;
 use super::preview::{Above, AbovePlan, preview_image};
 use super::{
-    Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
+    Arc, BezierMesh, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
     PhotocraftApp, Several, Warp, WarpStyle, default_interpolation, json, settings, swap_mode_texels,
 };
 use crate::state::{FreeTransform, SessionWarp};
@@ -170,6 +170,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
             path: None,
             made: None,
             content_aware: None,
+            ai_scale: None,
         });
         Ok(())
     };
@@ -338,6 +339,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         path: None,
         made: None,
         content_aware: None,
+        ai_scale: None,
     });
     Ok(())
 }
@@ -427,11 +429,38 @@ pub(crate) fn begin_content_aware(
     region: photocraft_geom::Rect,
     live: crate::cas_transform::Live,
 ) -> Result<(), String> {
+    begin_scale_only(app, ctx, region, ScaleOnly::ContentAware(live))
+}
+
+/// AI Gen › Upscale's Free scale: a scale-only box over the active pixel layer's content. OK runs
+/// `ai.upscale` onto the box (`ai_gen_ui::upscale::commit_box`) instead of `edit.transform`.
+pub(crate) fn begin_ai_scale(app: &mut PhotocraftApp, ctx: &egui::Context, ai: crate::state::AiScale) -> Result<(), String> {
+    if app.ui.transform.is_some() {
+        return Err("Commit or cancel the transform first".into());
+    }
+    let st = app.session.active().ok_or("no document")?;
+    let id = st.active_layer.ok_or("Select the layer to upscale")?;
+    let region = st.doc.layer(id).and_then(|l| l.surface()).map(|s| s.content_bounds()).ok_or("AI Upscale needs a pixel layer")?;
+    begin_scale_only(app, ctx, region, ScaleOnly::Ai(ai))
+}
+
+/// What a scale-only box runs on OK.
+enum ScaleOnly {
+    ContentAware(crate::cas_transform::Live),
+    Ai(crate::state::AiScale),
+}
+
+/// A box over `region` of the active pixel layer that only scales and moves, with the layer's
+/// pixels drawn through it and `region` cleared under it.
+fn begin_scale_only(app: &mut PhotocraftApp, ctx: &egui::Context, region: photocraft_geom::Rect, kind: ScaleOnly) -> Result<(), String> {
     let st = app.session.active().ok_or("no document")?;
     let (doc, revision) = (st.doc.clone(), st.revision);
     let id = st.active_layer.ok_or("no active layer")?;
     let layer = doc.layer(id).ok_or("no layer")?;
-    let surf = layer.surface().ok_or("Content-Aware Scale needs a pixel layer")?;
+    let surf = layer.surface().ok_or(match kind {
+        ScaleOnly::ContentAware(_) => "Content-Aware Scale needs a pixel layer",
+        ScaleOnly::Ai(_) => "AI Upscale needs a pixel layer",
+    })?;
     if region.is_empty() {
         return Err("Could not scale: the layer is empty".into());
     }
@@ -440,7 +469,8 @@ pub(crate) fn begin_content_aware(
     let session = app.ui.alloc_id();
     // The command vacates the area before writing the result, as Delete does: transparent, or on
     // the Background the background colour (a layer without transparency otherwise keeps it).
-    let background = doc.is_background(id).then_some(app.session.tools.background);
+    // An AI scale makes the Background a layer, as a transform does: the area it leaves is empty.
+    let background = (doc.is_background(id) && matches!(kind, ScaleOnly::ContentAware(_))).then_some(app.session.tools.background);
     let mut pd = (*doc).clone();
     if let Some(s) = pd.layer_mut(id).and_then(|l| l.surface_mut()).filter(|s| background.is_some() || s.format().alpha) {
         let fmt = s.format();
@@ -459,14 +489,18 @@ pub(crate) fn begin_content_aware(
     let above = Above::new(&doc, id, max_side);
     above.hide_in(&mut pd.layers);
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), super::preview::read_surface(surf, region, max_side));
+    let (live, content_aware, ai_scale) = match kind {
+        ScaleOnly::ContentAware(live) => (Some(live), Some(Default::default()), None),
+        ScaleOnly::Ai(ai) => (None, None, Some(ai)),
+    };
     app.transform_preview = Some(OpenPreview {
         opacity: layer.opacity * layer.fill_opacity,
         above: Some(above),
         follow: Some(Follow { revision, hidden: Vec::new(), selected: None }),
-        content_aware: Some(live),
+        content_aware: live,
         ..OpenPreview::new(session, Arc::new(pd), textures, app.ui.tool)
     });
-    // Content-Aware Scale only scales: no rotating, skewing, distorting or warping.
+    // The box only scales: no rotating, skewing, distorting or warping.
     app.ui.transform = Some(FreeTransform {
         session: open_session(app, rect, BoxAllow::new(false, false, false), false),
         id: session,
@@ -476,7 +510,8 @@ pub(crate) fn begin_content_aware(
         target: None,
         path: None,
         made: None,
-        content_aware: Some(Default::default()),
+        content_aware,
+        ai_scale,
     });
     Ok(())
 }
@@ -578,6 +613,7 @@ fn begin_lone(
         path: None,
         made: None,
         content_aware: None,
+        ai_scale: None,
     });
     Ok(())
 }
@@ -609,6 +645,7 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
         path: Some(params),
         made: None,
         content_aware: None,
+        ai_scale: None,
     });
     Ok(())
 }
@@ -669,6 +706,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         path: None,
         made: None,
         content_aware: None,
+        ai_scale: None,
     });
     Ok(())
 }
@@ -685,8 +723,8 @@ fn report_warp(app: &mut PhotocraftApp, warp: Warp, on_type: bool, stored: bool)
 
 /// Start (or switch an active Free Transform into) Warp mode.
 pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    if app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()) {
-        return Err(CAS_ONLY_SCALES.into());
+    if let Some(t) = app.ui.transform.as_ref().filter(|t| t.scale_only()) {
+        return Err(super::only_scales(t).into());
     }
     if app.ui.transform.as_ref().is_some_and(|t| !t.layers.is_empty()) {
         return Err(WARP_ONE_LAYER.into());

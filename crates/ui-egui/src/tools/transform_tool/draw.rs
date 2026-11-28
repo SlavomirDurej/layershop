@@ -378,7 +378,7 @@ fn carries_selection(app: &PhotocraftApp, t: &FreeTransform) -> bool {
     !t.selection
         && !crate::frame_tool::frame_transform(t)
         && t.path.is_none()
-        && t.content_aware.is_none()
+        && !t.scale_only()
         && !(t.session.warp().is_some() && super::warps_type(app))
 }
 

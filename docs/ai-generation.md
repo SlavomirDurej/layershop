@@ -513,8 +513,11 @@ rather than the 2048 px it was trained at, so it needs a side-by-side test first
 
 Makes the active pixel layer, or every pixel layer of the image, 2, 3 or 4 times larger on this
 computer, with detail a model adds instead of the blur of resampling. It runs on nodes that ship
-with ComfyUI; nothing is uploaded. One undo takes it away. Image › AI Upscale… opens the tab on
-the whole image.
+with ComfyUI (Kandinsky ImageSR on a pinned node pack, below); nothing is uploaded. One undo takes
+it away. Image › AI Upscale… opens the tab on the whole image.
+
+Under the model menu, a card says what the chosen model is for; a non-commercial one adds a warning
+line with its licence.
 
 **Upscale** chooses the target. For one layer, **Result** says what grows:
 
@@ -523,6 +526,13 @@ the whole image.
   from "upscale": the picture gets bigger.
 - **Layer only**: the layer alone gets larger on the same canvas, around its centre, as Free
   Transform would scale it. A position-locked layer is refused before the model runs.
+- **Free scale**: a scale-only box opens on the layer (Content-Aware Scale's box: handles, X, Y, W
+  and H in the options bar, no rotate, skew, warp or task bar). Drag it to any size, to another
+  aspect ratio too, and press Enter (or Upscale in the panel; Esc or Cancel closes it). The model
+  runs at the smallest of its scales that reaches the box along the side that grows most (its
+  largest past that), and Lanczos takes the result onto the box. A box no larger than the layer
+  runs nothing and says so. The options bar and the panel say which scale the model will run at.
+  For agents: `ai.upscale {"result":"free","x","y","width","height"}`.
 
 **Whole image** upscales every pixel layer, hidden ones and those in groups too. Type, shapes and
 smart objects grow with Image Size's rules and lose no detail, since they are drawn again at the
@@ -532,6 +542,7 @@ new size. An image with no pixel layer is refused and pointed at Image Size.
 |---|---|---|---|
 | SeedVR2 3B (default) | Restores as it enlarges: one diffusion step, faces kept | 3.46 GB, plus its 501 MB VAE | Apache-2.0 |
 | SeedVR2 7B | The same, more faithful; a 12 GB card | 8.33 GB, plus the VAE | Apache-2.0 |
+| Kandinsky ImageSR 2.0 | Restores, 2× or 4×, from faithful to creative; a 12 GB card | 10.25 GB, plus the FLUX.1 VAE (335 MB) | MIT (the VAE Apache-2.0) |
 | Nomos WebPhoto (RealPLKSR) | Fast: photos from the web or a phone, cleans compression | 30 MB | CC-BY-4.0 |
 | Nomos HAT-L | Fast: the sharpest of the networks, slower than the others | 165 MB | CC-BY-4.0 |
 | Real-ESRGAN x4plus | Fast: anything, on a small card | 67 MB | BSD-3-Clause |
@@ -546,6 +557,28 @@ colours matched back to the picture's in Lab, which also keeps tiles in agreemen
 ComfyUI's native `ModelPatchLoader` and `SUPIRApply` on SDXL base 1.0, with Kijai's pruned
 safetensors of SUPIR-v0Q (the authors' file is a pickle), 30 steps of DPM++ 2M Karras at CFG 4 and
 a fixed quality prompt.
+
+**Kandinsky ImageSR 2.0** (Kandinsky Lab, November 2026) is a one-step diffusion upscaler at 2× or
+4× without a text encoder. Its **Creativity** slider, Faithful to Creative, picks one of the model's
+nine calibrated levels (0 to 8, 4 by default, `creativity` in `ai.upscale`): faithful keeps faces,
+fine detail and lettering; creative lets it add texture of its own. ComfyUI has no nodes for it
+(its baked per-timestep tables replace the text tower, and 0.45.0's Kandinsky 5 loader can't read
+it), so it runs on the community pack **KSR-Unofficial** (the-aSak, MIT; `KandinskySRModelLoader`
+and `KandinskySRUpscale`, on ComfyUI's own memory management, no Python packages of its own). Its
+weights are hmdlsk's single-file merge of the official release, byte for byte, and the VAE is the
+FLUX.1 one Z-Image already pins.
+
+This is the one install that adds code to the engine. The fork owner chose it (2026-11-28) over a
+GPL-3.0 pack, which the clean-room rule keeps us from reading. The pack is pinned in
+`photocraft_aigen::upscale::KSR_NODES`: one commit, and each of its ten runtime files with its size
+and SHA-256 (pictures, workflows and tools are not installed). It was read before it was pinned: it
+imports only torch, safetensors, tqdm and ComfyUI, loads weights with `safe_load`, reaches no
+network and writes no file. Pin a new commit only after reading it again. The pinned pack is never
+in the weights manifest, which stays weights-only. Install puts it under `custom_nodes/` of each
+engine File › Set Up Local AI installed and stops the running engine, so the next upscale starts it
+with the nodes; an engine upgrade shows Kandinsky as not installed until Install fetches the pack
+again. A ComfyUI of the user's own gets no nodes from LayerShop: Install says to add KSR-Unofficial
+with its manager, and a run without it says so too.
 
 **How a layer is sent.** A model has no transparency and a card has a limit, so the engine sends
 the layer a tile at a time: up to 4096 px of answer for a network (ComfyUI tiles again inside),
@@ -567,8 +600,8 @@ UltraSharp V2 and SUPIR are outside the Craft licence allowlist. They are in thi
 owner's decision (2026-11-27), optional and never the default, marked non-commercial in the panel
 and on the page. Do not propose them upstream without a maintainer's approval.
 
-Not offered: **Kandinsky ImageSR 2.0** and **VOSR 2.0** need custom nodes, which the setup never
-installs. The 4× **UltraSharp** (V1) is the same licence as V2 and superseded by it.
+Not offered: **VOSR 2.0** needs custom nodes. The 4× **UltraSharp** (V1) is the same licence as V2
+and superseded by it.
 
 The way a layer is sent (colours filled where it is empty, transparency taken from the layer) and
 the use of ComfyUI's built-in upscale nodes come from Daniel's upscale proposal (fork PR #13, by

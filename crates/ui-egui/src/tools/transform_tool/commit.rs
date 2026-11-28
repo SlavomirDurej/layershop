@@ -44,6 +44,10 @@ pub fn commit(app: &mut PhotocraftApp) {
         crate::cas_transform::commit(app, &t, options);
         return;
     }
+    if let Some(ai) = &t.ai_scale {
+        crate::ai_gen_ui::upscale::commit_box(app, &t, ai);
+        return;
+    }
     let Some(result) = result else { return };
     let rect = [result.rect.x0, result.rect.y0, result.rect.x1, result.rect.y1];
     let quad = result.state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
@@ -294,7 +298,7 @@ fn switched_away(app: &PhotocraftApp) -> bool {
 /// leave out the children of a selected group. Boxes over a selection, a mask or channel, a path,
 /// a placed file or Content-Aware Scale don't follow the selection.
 fn selected_layers_changed(st: &photocraft_engine::DocState, t: &FreeTransform, opened: Option<&[LayerId]>) -> bool {
-    if t.selection || t.target.is_some() || t.path.is_some() || t.made == Some(MadeLayer::Place) || t.content_aware.is_some() {
+    if t.selection || t.target.is_some() || t.path.is_some() || t.made == Some(MadeLayer::Place) || t.scale_only() {
         return false;
     }
     let Some(opened) = opened else { return false };
@@ -386,9 +390,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return box_command(id).then_some(false);
     }
     match id {
-        // Content-Aware Scale's box only scales: no switching it to another transform or Warp.
-        "edit.freeTransform" | "edit.freeTransformCopy" if t.content_aware.is_some() => Some(false),
-        i if i.starts_with("edit.transform.") && t.content_aware.is_some() => Some(false),
+        // Content-Aware Scale's and AI Upscale's boxes only scale: no switching to another transform or Warp.
+        "edit.freeTransform" | "edit.freeTransformCopy" if t.scale_only() => Some(false),
+        i if i.starts_with("edit.transform.") && t.scale_only() => Some(false),
         "edit.undo" => Some(t.session.can_undo()),
         "edit.redo" => Some(t.session.can_redo()),
         // No Toggle Last State or history jump under the box, and one box at a time.

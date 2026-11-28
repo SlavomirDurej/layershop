@@ -8,12 +8,17 @@
 //!   scaled down on the engine.
 //! - **SeedVR2** restores as it enlarges: a diffusion model that takes one step, so it adds real
 //!   detail and stays close to the picture. Its colours are matched back to the picture's own.
+//! - **Kandinsky ImageSR 2.0** is a one-step diffusion model too, 2× or 4×, with a calibrated
+//!   control from faithful (keeps faces and fine detail) to creative (adds texture). ComfyUI has
+//!   no nodes of its own for it: it runs on the KSR-Unofficial node pack ([`KSR_NODES`]), the one
+//!   install that adds code to the engine, pinned file by file.
 //! - **SUPIR** paints new texture with SDXL under the picture's control: the most detail, and the
 //!   most change. It is optional and non-commercial.
 //!
 //! The engine sends one tile at a time ([`tile_side`]): a whole picture at four times its size
-//! would be too large for the graphics card and for one answer. Only weights are installed; the
-//! files are pinned with checksums in the Local AI setup's manifest.
+//! would be too large for the graphics card and for one answer. The weights are pinned with
+//! checksums in the Local AI setup's manifest; Kandinsky's node pack is pinned here, by commit and
+//! checksum, and installed only with Kandinsky.
 //!
 //! The way the picture is sent and transparency rebuilt follows Daniel's upscale proposal
 //! (PR #13 of the fork), with his permission.
@@ -28,8 +33,29 @@ use crate::{Control, Error, Request, Result, Transport};
 
 /// The model used when none is named.
 pub const DEFAULT: &str = "seedvr2-3b";
-/// The scales offered.
+/// The scales offered: every model has these unless it says otherwise ([`UpscaleModel::scales`]).
 pub const SCALES: [u32; 3] = [2, 3, 4];
+/// Kandinsky ImageSR's: it was trained for these two.
+const TWO_AND_FOUR: [u32; 2] = [2, 4];
+/// Kandinsky ImageSR's creativity: 0 (faithful) to 8 (creative), its calibrated levels.
+pub const CREATIVITY: std::ops::RangeInclusive<u8> = 0..=8;
+/// The level the model is calibrated around.
+pub const DEFAULT_CREATIVITY: u8 = 4;
+
+/// One pass of a model over a tile: how much larger, and how creative (for a model that has a
+/// creativity, [`UpscaleModel::has_creativity`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pass {
+    pub scale: u32,
+    pub creativity: u8,
+}
+
+impl Pass {
+    /// `scale` times larger at the default creativity.
+    pub fn at(scale: u32) -> Self {
+        Self { scale, creativity: DEFAULT_CREATIVITY }
+    }
+}
 /// A tile's sides are multiples of this, before scaling: SeedVR2 pads to 16 and SDXL's latent
 /// is an eighth of the picture, so neither changes the size of what it is sent.
 pub const STEP: u32 = 16;
@@ -59,7 +85,75 @@ pub enum Kind {
     SeedVr2,
     /// SUPIR's control on SDXL: thirty steps, any scale.
     Supir,
+    /// Kandinsky ImageSR 2.0 on the KSR-Unofficial nodes: one step, 2× or 4×, with a creativity.
+    Kandinsky,
 }
+
+/// One file of a node pack, as its commit has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackFile {
+    /// Its path inside the pack, with `/`.
+    pub path: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+}
+
+/// A ComfyUI node pack a model runs on, pinned to one commit: only these files are installed, each
+/// checked against its checksum, into the engine's `custom_nodes/<folder>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodePack {
+    pub name: &'static str,
+    /// Its folder under `custom_nodes`.
+    pub folder: &'static str,
+    /// `owner/repository` on GitHub.
+    pub repo: &'static str,
+    pub commit: &'static str,
+    pub licence: &'static str,
+    /// The files the nodes run with and their licences; the rest of the repository (pictures,
+    /// example workflows, tools) is not installed.
+    pub files: &'static [PackFile],
+}
+
+impl NodePack {
+    /// Where `file` is downloaded from: the pinned commit's own bytes.
+    pub fn url(&self, file: &PackFile) -> String {
+        format!("https://raw.githubusercontent.com/{}/{}/{}", self.repo, self.commit, file.path)
+    }
+
+    /// The pack's page.
+    pub fn page(&self) -> String {
+        format!("https://github.com/{}", self.repo)
+    }
+
+    /// Its size in bytes.
+    pub fn size(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+}
+
+/// the-aSak's KSR-Unofficial (MIT): Kandinsky ImageSR 2.0 on ComfyUI's own memory management, with
+/// no Python packages of its own. Reviewed at this commit (2026-11-28): it imports only torch,
+/// safetensors, tqdm and ComfyUI, loads weights with `safe_load`, reaches no network and writes
+/// no file. A new commit is reviewed again before it is pinned.
+pub const KSR_NODES: NodePack = NodePack {
+    name: "KSR-Unofficial",
+    folder: "ComfyUI-KSR-Unofficial",
+    repo: "the-aSak/ComfyUI-KSR-Unofficial",
+    commit: "d4d6038c91edf41ce6785ab36b848fe557d4c55e",
+    licence: "MIT",
+    files: &[
+        PackFile { path: "__init__.py", size: 132, sha256: "4c0f96b0f0006df5a559d09d44b8d521a32d7992383223310b5ba2a3f88e3e42" },
+        PackFile { path: "nodes.py", size: 12_937, sha256: "85412b34c8084e8e46b642db217f3c35d202b433e6a002afbc9d020ffbf0e4f2" },
+        PackFile { path: "native/__init__.py", size: 0, sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
+        PackFile { path: "native/model.py", size: 9_621, sha256: "72caf58b3def0db07481124fed33ce97f5f0fd1312d7c7f9109c8ecc52a4ff79" },
+        PackFile { path: "kandinsky_vendor/__init__.py", size: 229, sha256: "80bbf79602c05200ed13418b7e612171b0d9e07ea9446cba6ca47e709a4f7525" },
+        PackFile { path: "kandinsky_vendor/tiling.py", size: 1_347, sha256: "e98523b79175789b692d70993fd92a501ee55a3cee887540b2e1fd31d54f3e32" },
+        PackFile { path: "kandinsky_vendor/LICENSE", size: 1_069, sha256: "a899e75d557c2ac94c999268539fffc736499a19ad4fd89a2bbba4dfee5a8b2b" },
+        PackFile { path: "LICENSE", size: 1_065, sha256: "8f7b785ed91ac83fb9ef7f728d9356d94406483968a2326ae54b09bbff3bcf36" },
+        PackFile { path: "LICENSE-APACHE-2.0", size: 11_358, sha256: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" },
+        PackFile { path: "NOTICE.md", size: 2_681, sha256: "ce492414d62fd753a6771ef7dbe2beda1fd6042338c5b9eed46f1980e6f19fc2" },
+    ],
+};
 
 /// A model upscaling can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +176,8 @@ pub struct UpscaleModel {
     pub shared: &'static [Shared],
     /// Its licence allows only non-commercial use: it is offered, never chosen for anyone.
     pub non_commercial: bool,
+    /// The engine nodes it runs on, when ComfyUI has none of its own.
+    pub nodes: Option<&'static NodePack>,
 }
 
 impl UpscaleModel {
@@ -94,16 +190,39 @@ impl UpscaleModel {
     pub fn restores(&self) -> bool {
         !matches!(self.kind, Kind::Network(_))
     }
+
+    /// The scales it makes.
+    pub fn scales(&self) -> &'static [u32] {
+        match self.kind {
+            Kind::Kandinsky => &TWO_AND_FOUR,
+            _ => &SCALES,
+        }
+    }
+
+    /// Does it take a creativity ([`CREATIVITY`])?
+    pub fn has_creativity(&self) -> bool {
+        self.kind == Kind::Kandinsky
+    }
+
+    /// The smallest of its scales that makes a side `need` times larger, or its largest.
+    pub fn scale_for(&self, need: f64) -> u32 {
+        let scales = self.scales();
+        let largest = scales.iter().copied().max().unwrap_or(2);
+        // A hair over a scale is that scale: the box was dragged by hand.
+        scales.iter().copied().filter(|k| f64::from(*k) + 1e-3 >= need).min().unwrap_or(largest)
+    }
 }
 
 /// SeedVR2's video autoencoder, which both sizes use.
 const SEEDVR2_VAE: [Shared; 1] = [Shared { folder: "vae", file: "seedvr2_ema_vae_fp16.safetensors", size: 501_324_814 }];
+/// The FLUX.1 autoencoder Kandinsky ImageSR was trained with (FLUX and Z-Image use it too).
+const FLUX_VAE: [Shared; 1] = [Shared { folder: "vae", file: "ae.safetensors", size: 335_304_388 }];
 /// The SDXL checkpoint SUPIR controls.
 const SUPIR_BASE: [Shared; 1] = [Shared { folder: "checkpoints", file: "sd_xl_base_1.0.safetensors", size: 6_938_078_334 }];
 
 /// Every model, in the order the panel and the settings list them: the free ones first, the
 /// default at their head.
-pub const MODELS: [UpscaleModel; 8] = [
+pub const MODELS: [UpscaleModel; 9] = [
     UpscaleModel {
         id: DEFAULT,
         name: "SeedVR2 3B",
@@ -117,6 +236,7 @@ pub const MODELS: [UpscaleModel; 8] = [
         page: "https://github.com/ByteDance-Seed/SeedVR",
         shared: &SEEDVR2_VAE,
         non_commercial: false,
+        nodes: None,
     },
     UpscaleModel {
         id: "seedvr2-7b",
@@ -131,6 +251,22 @@ pub const MODELS: [UpscaleModel; 8] = [
         page: "https://github.com/ByteDance-Seed/SeedVR",
         shared: &SEEDVR2_VAE,
         non_commercial: false,
+        nodes: None,
+    },
+    UpscaleModel {
+        id: "kandinsky",
+        name: "Kandinsky ImageSR 2.0",
+        role: "Photos, art and renders, 2× or 4×: from faithful, which keeps faces and fine detail, to creative, which adds texture. Best with a 12 GB card.",
+        kind: Kind::Kandinsky,
+        folder: "diffusion_models",
+        file: "kandinsky_imagesr_2.0.safetensors",
+        size: 10_250_310_160,
+        licence: "MIT",
+        licence_url: "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0",
+        page: "https://github.com/kandinskylab/kandinsky-image-sr",
+        shared: &FLUX_VAE,
+        non_commercial: false,
+        nodes: Some(&KSR_NODES),
     },
     UpscaleModel {
         id: "nomos-webphoto",
@@ -145,6 +281,7 @@ pub const MODELS: [UpscaleModel; 8] = [
         page: "https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR",
         shared: &[],
         non_commercial: false,
+        nodes: None,
     },
     UpscaleModel {
         id: "nomos-hat",
@@ -159,6 +296,7 @@ pub const MODELS: [UpscaleModel; 8] = [
         page: "https://huggingface.co/Phips/4xNomos8kSCHAT-L",
         shared: &[],
         non_commercial: false,
+        nodes: None,
     },
     UpscaleModel {
         id: "realesrgan",
@@ -173,6 +311,7 @@ pub const MODELS: [UpscaleModel; 8] = [
         page: "https://github.com/xinntao/Real-ESRGAN",
         shared: &[],
         non_commercial: false,
+        nodes: None,
     },
     UpscaleModel {
         id: "nomos-span",
@@ -187,11 +326,12 @@ pub const MODELS: [UpscaleModel; 8] = [
         page: "https://huggingface.co/Phips/4xNomosUni_span_multijpg",
         shared: &[],
         non_commercial: false,
+        nodes: None,
     },
     UpscaleModel {
         id: "ultrasharp-v2",
         name: "UltraSharp V2",
-        role: "AI art, illustrations and renders: crisp lines and detail. Non-commercial use only.",
+        role: "AI art, illustrations and renders: crisp lines and detail.",
         kind: Kind::Network(4),
         folder: "upscale_models",
         file: "4x-UltraSharpV2.safetensors",
@@ -201,11 +341,12 @@ pub const MODELS: [UpscaleModel; 8] = [
         page: "https://huggingface.co/Kim2091/UltraSharpV2",
         shared: &[],
         non_commercial: true,
+        nodes: None,
     },
     UpscaleModel {
         id: "supir",
         name: "SUPIR",
-        role: "Invents new texture with SDXL: the most detail, and it can change faces. Slow. Non-commercial use only.",
+        role: "Invents new texture with SDXL: the most detail, and it can change faces. Slow.",
         kind: Kind::Supir,
         folder: "model_patches",
         file: "SUPIR-v0Q_fp16.safetensors",
@@ -215,6 +356,7 @@ pub const MODELS: [UpscaleModel; 8] = [
         page: "https://github.com/Fanghua-Yu/SUPIR",
         shared: &SUPIR_BASE,
         non_commercial: true,
+        nodes: None,
     },
 ];
 
@@ -231,6 +373,8 @@ pub fn tile_side(model: &UpscaleModel, scale: u32) -> u32 {
         Kind::Network(_) => 4096,
         Kind::SeedVr2 => 2048,
         Kind::Supir => 1280,
+        // Its node cuts 1024 px tiles of its own and blends them.
+        Kind::Kandinsky => 4096,
     };
     ((answer / scale.max(1)) / STEP * STEP).max(STEP * 4)
 }
@@ -250,9 +394,10 @@ fn resized(size: (u32, u32), scale: u32, from: Value) -> Value {
     json!({"class_type": "ImageScale", "inputs": {"image": from, "upscale_method": "lanczos", "width": size.0 * scale, "height": size.1 * scale, "crop": "disabled"}})
 }
 
-/// The workflow that makes the uploaded `image`, which is `size`, `scale` times larger with
+/// The workflow that makes the uploaded `image`, which is `size`, `pass.scale` times larger with
 /// `model`. Its one output is the picture at exactly that size.
-pub fn workflow(model: &UpscaleModel, image: &str, size: (u32, u32), scale: u32) -> Value {
+pub fn workflow(model: &UpscaleModel, image: &str, size: (u32, u32), pass: Pass) -> Value {
+    let scale = pass.scale;
     let mut nodes = json!({"1": {"class_type": "LoadImage", "inputs": {"image": image}}});
     let out = match model.kind {
         Kind::Network(own) => {
@@ -309,6 +454,15 @@ pub fn workflow(model: &UpscaleModel, image: &str, size: (u32, u32), scale: u32)
             nodes["10"] = json!({"class_type": "VAEDecode", "inputs": {"samples": link("9", 0), "vae": link("2", 2)}});
             "10"
         }
+        Kind::Kandinsky => {
+            nodes["2"] = json!({"class_type": "KandinskySRModelLoader", "inputs": {"model_name": model.file, "weight_dtype": "default"}});
+            nodes["3"] = json!({"class_type": "VAELoader", "inputs": {"vae_name": model.shared[0].file}});
+            nodes["4"] = json!({"class_type": "KandinskySRUpscale", "inputs": {
+                "sr_model": link("2", 0), "vae": link("3", 0), "image": link("1", 0), "upscale_factor": scale.to_string(),
+                "creativity": pass.creativity.min(*CREATIVITY.end()), "overlap": 0.25, "tile_batch_size": 1,
+            }});
+            "4"
+        }
     };
     nodes["99"] = json!({"class_type": "PreviewImage", "inputs": {"images": link(out, 0)}});
     nodes
@@ -318,12 +472,20 @@ pub fn workflow(model: &UpscaleModel, image: &str, size: (u32, u32), scale: u32)
 /// older ComfyUI doesn't know.
 fn explained(model: &UpscaleModel, e: Error) -> Error {
     match e {
+        Error::Server(msg) if msg.contains("does not exist") && model.nodes.is_some() => {
+            let pack = model.nodes.map_or("", |p| p.name);
+            Error::Server(format!(
+                "This ComfyUI doesn't have the {pack} nodes {} runs on. For the engine File › Set Up Local AI installed, install {} again in Preferences › Generative AI › Upscale; to your own ComfyUI, add {pack} with its manager. ({msg})",
+                model.name, model.name
+            ))
+        }
         Error::Server(msg) if msg.contains("does not exist") => Error::Server(format!(
             "This ComfyUI has no {} node: update it (for the one File › Set Up Local AI installed, run that again). ({msg})",
             match model.kind {
                 Kind::Network(_) => "Upscale Image (using Model)",
                 Kind::SeedVr2 => "SeedVR2",
                 Kind::Supir => "SUPIR",
+                Kind::Kandinsky => "Kandinsky ImageSR",
             }
         )),
         Error::Server(msg) if ["model_name", "unet_name", "vae_name", "ckpt_name", "\"name\"", "name:", model.file].iter().any(|w| msg.contains(w)) => Error::Server(format!(
@@ -340,11 +502,13 @@ fn stop(transport: &dyn Transport, base: &str, job: &str) {
     let _ = transport.send(&Request::post_json(format!("{base}/queue"), json!({"delete": [job]}).to_string().into_bytes()).timeout(5));
 }
 
-/// `picture` (a PNG of `size`, its sides multiples of [`STEP`]) made `scale` times larger by
-/// `model`, as the PNG the engine answers with. `base` must answer: the caller starts the engine.
-pub fn upscale(transport: &dyn Transport, base: &str, model: &UpscaleModel, picture: &[u8], size: (u32, u32), scale: u32, control: &Control<'_>) -> Result<Vec<u8>> {
-    if !SCALES.contains(&scale) {
-        return Err(Error::Config(format!("the scale must be one of {SCALES:?}")));
+/// `picture` (a PNG of `size`, its sides multiples of [`STEP`]) made `pass.scale` times larger
+/// by `model`, as the PNG the engine answers with. `base` must answer: the caller starts the
+/// engine.
+pub fn upscale(transport: &dyn Transport, base: &str, model: &UpscaleModel, picture: &[u8], size: (u32, u32), pass: Pass, control: &Control<'_>) -> Result<Vec<u8>> {
+    let scale = pass.scale;
+    if !model.scales().contains(&scale) {
+        return Err(Error::Config(format!("{} makes pictures {:?} times larger, not {scale}", model.name, model.scales())));
     }
     if let Kind::Network(own) = model.kind
         && scale > own
@@ -358,7 +522,7 @@ pub fn upscale(transport: &dyn Transport, base: &str, model: &UpscaleModel, pict
     if (control.cancelled)() {
         return Err(Error::Cancelled);
     }
-    let graph = workflow(model, &name, size, scale);
+    let graph = workflow(model, &name, size, pass);
     let queued = transport.send(&Request::post_json(format!("{base}/prompt"), comfy::queue_body(&graph, CLIENT)).timeout(30)).map_err(unreachable)?;
     let job = comfy::parse_queued(queued.status, &queued.body).map_err(|e| explained(model, e))?;
     let polls = (TIMEOUT.as_millis() / POLL.as_millis().max(1)).max(1) as u64;
@@ -412,7 +576,7 @@ mod tests {
     #[test]
     fn tiles_fit_the_model_and_stay_whole_steps() {
         for m in &MODELS {
-            for scale in SCALES {
+            for &scale in m.scales() {
                 let side = tile_side(m, scale);
                 assert_eq!(side % STEP, 0, "{} at {scale}", m.id);
                 assert!(side > 2 * overlap(m), "{} at {scale}: room inside the overlap", m.id);
@@ -426,11 +590,11 @@ mod tests {
     #[test]
     fn a_network_runs_at_its_own_scale_and_is_resized_for_another() {
         let m = find("realesrgan").unwrap();
-        let w = workflow(m, "in.png", (64, 32), 4);
+        let w = workflow(m, "in.png", (64, 32), Pass::at(4));
         assert_eq!(w["2"]["inputs"]["model_name"], "RealESRGAN_x4plus.safetensors");
         assert_eq!(w["99"]["inputs"]["images"], json!(["3", 0]));
         assert!(w.get("4").is_none());
-        let w = workflow(m, "in.png", (64, 32), 2);
+        let w = workflow(m, "in.png", (64, 32), Pass::at(2));
         assert_eq!(w["99"]["inputs"]["images"], json!(["4", 0]));
         assert_eq!((&w["4"]["inputs"]["width"], &w["4"]["inputs"]["height"]), (&json!(128), &json!(64)));
     }
@@ -438,7 +602,7 @@ mod tests {
     #[test]
     fn seedvr2_restores_the_resized_picture_and_matches_its_colours() {
         let m = find("seedvr2-7b").unwrap();
-        let w = workflow(m, "in.png", (48, 32), 3);
+        let w = workflow(m, "in.png", (48, 32), Pass::at(3));
         assert_eq!(w["2"]["inputs"]["unet_name"], "seedvr2_7b_int8_convrot.safetensors");
         assert_eq!(w["3"]["inputs"]["vae_name"], "seedvr2_ema_vae_fp16.safetensors");
         assert_eq!((&w["4"]["inputs"]["width"], &w["4"]["inputs"]["height"]), (&json!(144), &json!(96)));
@@ -451,13 +615,39 @@ mod tests {
     #[test]
     fn supir_controls_sdxl_with_the_resized_picture() {
         let m = find("supir").unwrap();
-        let w = workflow(m, "in.png", (32, 32), 2);
+        let w = workflow(m, "in.png", (32, 32), Pass::at(2));
         assert_eq!(w["2"]["inputs"]["ckpt_name"], "sd_xl_base_1.0.safetensors");
         assert_eq!(w["3"]["inputs"]["name"], "SUPIR-v0Q_fp16.safetensors");
         assert_eq!(w["5"]["inputs"]["image"], json!(["4", 0]));
         assert_eq!(w["9"]["inputs"]["model"], json!(["5", 0]));
         assert_eq!(w["8"]["inputs"]["pixels"], json!(["4", 0]));
         assert_eq!(w["99"]["inputs"]["images"], json!(["10", 0]));
+    }
+
+    #[test]
+    fn kandinsky_runs_on_its_pinned_nodes_at_two_or_four_with_a_creativity() {
+        let m = find("kandinsky").unwrap();
+        assert_eq!(m.scales(), &[2, 4]);
+        assert!(m.has_creativity() && !MODELS[0].has_creativity());
+        let w = workflow(m, "in.png", (64, 32), Pass { scale: 2, creativity: 7 });
+        assert_eq!(w["2"]["inputs"]["model_name"], "kandinsky_imagesr_2.0.safetensors");
+        assert_eq!(w["3"]["inputs"]["vae_name"], "ae.safetensors");
+        assert_eq!((&w["4"]["inputs"]["upscale_factor"], &w["4"]["inputs"]["creativity"]), (&json!("2"), &json!(7)));
+        assert_eq!(w["99"]["inputs"]["images"], json!(["4", 0]));
+        // Past the calibrated levels is the last of them.
+        assert_eq!(workflow(m, "in.png", (64, 32), Pass { scale: 4, creativity: 20 })["4"]["inputs"]["creativity"], json!(8));
+        let pack = m.nodes.unwrap();
+        assert!(pack.url(&pack.files[1]).ends_with(&format!("{}/nodes.py", pack.commit)) && pack.commit.len() == 40);
+        assert!(pack.files.iter().all(|f| f.sha256.len() == 64), "every file is pinned");
+        assert!(MODELS.iter().filter(|m| m.nodes.is_some()).all(|m| !m.non_commercial));
+    }
+
+    #[test]
+    fn a_free_scale_takes_the_smallest_scale_that_is_large_enough() {
+        let four_only = find("kandinsky").unwrap();
+        let any = find("realesrgan").unwrap();
+        assert_eq!((any.scale_for(1.2), any.scale_for(2.5), any.scale_for(3.0004), any.scale_for(9.0)), (2, 3, 3, 4));
+        assert_eq!((four_only.scale_for(2.5), four_only.scale_for(2.0)), (4, 2));
     }
 
     /// What the fake engine answers a URL with.
@@ -503,7 +693,7 @@ mod tests {
     #[test]
     fn a_tile_is_uploaded_queued_and_brought_back() {
         let t = engine(r#"{"prompt_id":"j"}"#);
-        let got = upscale(&t, "http://127.0.0.1:8188", &MODELS[2], b"png", (16, 16), 4, &control(&|| false)).unwrap();
+        let got = upscale(&t, "http://127.0.0.1:8188", find("nomos-webphoto").unwrap(), b"png", (16, 16), Pass::at(4), &control(&|| false)).unwrap();
         assert_eq!(got, b"the picture");
         assert!(t.urls.lock().unwrap().last().unwrap().contains("/view?filename=u.png"));
     }
@@ -511,18 +701,18 @@ mod tests {
     #[test]
     fn a_missing_file_says_where_to_install_it() {
         let t = engine(r#"{"error":{"message":"invalid"},"node_errors":{"2":{"class_type":"UpscaleModelLoader","errors":[{"message":"Value not in list","details":"model_name: '4xNomosWebPhoto_RealPLKSR.safetensors' not in []"}]}}}"#);
-        let e = upscale(&t, "http://127.0.0.1:8188", &MODELS[2], b"png", (16, 16), 4, &control(&|| false)).unwrap_err().to_string();
+        let e = upscale(&t, "http://127.0.0.1:8188", find("nomos-webphoto").unwrap(), b"png", (16, 16), Pass::at(4), &control(&|| false)).unwrap_err().to_string();
         assert!(e.contains("Nomos WebPhoto is not installed") && e.contains("Upscale"), "{e}");
     }
 
     #[test]
     fn a_network_is_not_asked_past_its_own_scale_and_cancelling_stops_the_engine() {
         let t = engine(r#"{"prompt_id":"j"}"#);
-        let two = UpscaleModel { kind: Kind::Network(2), ..MODELS[2] };
-        assert!(matches!(upscale(&t, "http://127.0.0.1:8188", &two, b"png", (16, 16), 3, &control(&|| false)), Err(Error::Config(_))));
+        let two = UpscaleModel { kind: Kind::Network(2), ..*find("nomos-webphoto").unwrap() };
+        assert!(matches!(upscale(&t, "http://127.0.0.1:8188", &two, b"png", (16, 16), Pass::at(3), &control(&|| false)), Err(Error::Config(_))));
         let asked = std::sync::atomic::AtomicUsize::new(0);
         let cancelled = || asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1;
-        assert_eq!(upscale(&t, "http://127.0.0.1:8188", &MODELS[0], b"png", (16, 16), 2, &control(&cancelled)), Err(Error::Cancelled));
+        assert_eq!(upscale(&t, "http://127.0.0.1:8188", &MODELS[0], b"png", (16, 16), Pass::at(2), &control(&cancelled)), Err(Error::Cancelled));
         assert!(t.urls.lock().unwrap().iter().any(|u| u.ends_with("/interrupt")));
     }
 }

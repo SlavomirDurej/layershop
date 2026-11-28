@@ -44,7 +44,8 @@ fn open_box(app: &PhotocraftApp) -> Option<&FreeTransform> {
     app.ui.transform.as_ref().filter(|t| {
         t.session.phase() == TransformPhase::Box
             && !t.selection
-            && t.content_aware.is_none()
+            // A scale-only box (Content-Aware Scale, AI Upscale) has nothing here to offer: no turns or flips.
+            && !t.scale_only()
             // Main's Frame tool has its own task bar and must keep it.
             && !crate::frame_tool::frame_transform(t)
     })

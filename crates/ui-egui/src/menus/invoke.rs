@@ -751,8 +751,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         | "edit.transform.skew"
         | "edit.transform.distort"
         | "edit.transform.perspective" => Some((|| {
-            if app.ui.transform.as_ref().is_some_and(|transform| transform.content_aware.is_some()) {
-                return Err(crate::transform_tool::CAS_ONLY_SCALES.into());
+            if let Some(transform) = app.ui.transform.as_ref().filter(|transform| transform.scale_only()) {
+                return Err(crate::transform_tool::only_scales(transform).into());
             }
             if app.ui.transform.is_none() {
                 crate::transform_tool::begin(app, ctx)?;

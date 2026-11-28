@@ -175,7 +175,7 @@ fn pixel_grid(app: &PhotocraftApp) -> bool {
             Tool::Pen | Tool::CurvaturePen | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line
         );
     };
-    if t.selection || t.session.warp().is_some() || t.content_aware.is_some() || t.target.is_some() {
+    if t.selection || t.session.warp().is_some() || t.scale_only() || t.target.is_some() {
         return false;
     }
     let shapes = |st: &photocraft_engine::DocState| {

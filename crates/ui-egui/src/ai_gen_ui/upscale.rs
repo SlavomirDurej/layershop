@@ -4,6 +4,10 @@
 //! (the whole image, or the layer alone), by how much and with which model, and runs the engine's
 //! `ai.upscale`. Image › AI Upscale opens it on the whole image. The page lists the models with
 //! their licences and installs them, as Remove BG's does.
+//!
+//! **Free scale** (a layer alone) puts a scale-only box on the layer: drag it to any size, and
+//! Enter runs `ai.upscale` onto it. The model runs at the smallest of its scales that reaches the
+//! box, and resampling takes it the rest of the way, to another aspect ratio too.
 
 use egui::{Color32, RichText, Stroke, vec2};
 use photocraft_aigen::upscale::{self, UpscaleModel};
@@ -13,6 +17,7 @@ use serde_json::{Map, Value, json};
 use super::{ACTION, EditTask, Mode, OPEN_URL, PAGE as PAGE_FIELD, edit_label, tr};
 use crate::PhotocraftApp;
 use crate::ai_widgets as widgets;
+use crate::state::{AiScale, FreeTransform};
 use crate::theme::Tokens;
 
 /// The engine's command.
@@ -29,6 +34,9 @@ const INSTALL: &str = "upscaleInstall:";
 const STOP_INSTALL: &str = "upscaleStopInstall";
 /// How often the panel looks at the disk for the models, in seconds.
 const LOOK_EVERY: f64 = 2.0;
+/// Which models the engine has all it runs with (`{id: bool}`), for the page: the folders it
+/// lists don't show a node pack.
+const READY: &str = "__aiUpscaleReady";
 
 /// What is upscaled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,15 +76,18 @@ pub enum Grow {
     Image,
     /// The layer alone, on the same canvas.
     Layer,
+    /// The layer alone, onto a box dragged on the canvas.
+    Free,
 }
 
 impl Grow {
-    const ALL: [Grow; 2] = [Grow::Image, Grow::Layer];
+    const ALL: [Grow; 3] = [Grow::Image, Grow::Layer, Grow::Free];
 
     fn key(self) -> &'static str {
         match self {
             Grow::Image => "image",
             Grow::Layer => "layer",
+            Grow::Free => "free",
         }
     }
 
@@ -84,6 +95,7 @@ impl Grow {
         match self {
             Grow::Image => "Grow the image",
             Grow::Layer => "Layer only",
+            Grow::Free => "Free scale",
         }
     }
 }
@@ -97,6 +109,8 @@ pub struct UpscaleUi {
     pub scale: u32,
     /// The model's id.
     pub model: String,
+    /// Kandinsky ImageSR's creativity: 0 faithful to 8 creative.
+    pub creativity: u8,
     /// Which models are installed, and when the disk was last looked at (UI time).
     #[serde(skip)]
     installed: Vec<(&'static str, bool)>,
@@ -108,6 +122,12 @@ pub struct UpscaleUi {
     /// The offscreen snapshot says what is installed: the disk is not looked at.
     #[serde(skip)]
     staged: bool,
+    /// When the page last asked which models have all they run with.
+    #[serde(skip)]
+    ready_looked: Option<std::time::Instant>,
+    /// The offscreen snapshot's Free scale: the box opens once the active layer has pixels.
+    #[serde(skip)]
+    box_pending: bool,
 }
 
 impl Default for UpscaleUi {
@@ -117,10 +137,13 @@ impl Default for UpscaleUi {
             grow: Grow::default(),
             scale: 2,
             model: upscale::DEFAULT.to_string(),
+            creativity: upscale::DEFAULT_CREATIVITY,
             installed: Vec::new(),
             to_fetch: Vec::new(),
             looked: None,
             staged: false,
+            ready_looked: None,
+            box_pending: false,
         }
     }
 }
@@ -129,6 +152,16 @@ impl UpscaleUi {
     /// The model chosen; the default for one no longer offered.
     fn chosen(&self) -> &'static UpscaleModel {
         upscale::find(&self.model).unwrap_or(&upscale::MODELS[0])
+    }
+
+    /// A free scale: the layer alone onto a box.
+    fn free(&self) -> bool {
+        self.target == Target::Layer && self.grow == Grow::Free
+    }
+
+    /// The model and creativity a free scale's box runs with.
+    fn ai_scale(&self) -> AiScale {
+        AiScale { model: self.chosen().id.to_string(), creativity: self.creativity }
     }
 }
 
@@ -146,13 +179,95 @@ pub fn open_for_image(app: &mut PhotocraftApp) -> Result<Value, String> {
     Ok(json!({"target": "image"}))
 }
 
-/// `ai.upscale`'s params for the tab as it stands.
+/// `ai.upscale`'s params for the tab as it stands (a free scale takes its box's too, [`box_params`]).
 fn params(st: &UpscaleUi) -> Value {
-    let mut p = json!({"target": st.target.key(), "scale": st.scale, "model": st.chosen().id});
+    let model = st.chosen();
+    let mut p = json!({"target": st.target.key(), "scale": st.scale, "model": model.id});
     if st.target == Target::Layer {
         p["result"] = json!(st.grow.key());
     }
+    if model.has_creativity() {
+        p["creativity"] = json!(st.creativity);
+    }
     p
+}
+
+/// Has the active layer pixels to put a box around?
+fn active_has_pixels(app: &PhotocraftApp) -> bool {
+    app.session.active().and_then(|d| d.active_layer.and_then(|id| d.doc.layer(id))).and_then(|l| l.surface()).is_some_and(|s| !s.content_bounds().is_empty())
+}
+
+/// Is AI Upscale's box open on the canvas?
+fn box_open(app: &PhotocraftApp) -> bool {
+    app.ui.transform.as_ref().is_some_and(|t| t.ai_scale.is_some())
+}
+
+/// The box `t`'s bounds in document px: x0, y0, x1, y1 (it only scales and moves).
+fn box_bounds(t: &FreeTransform) -> (f64, f64, f64, f64) {
+    t.session.quad().iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |(x0, y0, x1, y1), q| (x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y)))
+}
+
+/// How many times larger the box makes the layer, along the side it grows most.
+fn box_need(t: &FreeTransform) -> f64 {
+    let (x0, y0, x1, y1) = box_bounds(t);
+    let r = t.session.rect();
+    ((x1 - x0) / r.width().max(1.0)).max((y1 - y0) / r.height().max(1.0))
+}
+
+/// `ai.upscale`'s params for the box `t` with `ai`'s model. `None` for a box no larger than the
+/// layer.
+pub(crate) fn box_params(t: &FreeTransform, ai: &AiScale) -> Option<Value> {
+    if box_need(t) <= 1.0 + 1e-3 {
+        return None;
+    }
+    let (x0, y0, x1, y1) = box_bounds(t);
+    let mut p = json!({
+        "target": "layer", "layer": t.layer, "result": "free", "model": ai.model,
+        "x": x0.round(), "y": y0.round(), "width": (x1 - x0).round().max(1.0), "height": (y1 - y0).round().max(1.0),
+    });
+    if upscale::find(&ai.model).is_some_and(|m| m.has_creativity()) {
+        p["creativity"] = json!(ai.creativity);
+    }
+    Some(p)
+}
+
+/// Enter, ✓ or Upscale on AI Upscale's box: the model, onto the box, as one background job and
+/// History step. A box no larger than the layer says so and changes nothing.
+pub(crate) fn commit_box(app: &mut PhotocraftApp, t: &FreeTransform, ai: &AiScale) {
+    let Some(p) = box_params(t, ai) else {
+        app.ui.status = tr("AI Upscale makes a layer larger: drag the box larger than the layer.").to_string();
+        app.ui.status_error = true;
+        return;
+    };
+    if let Err(e) = crate::jobs_ui::run(app, CMD, p) {
+        crate::notices::error(app, format!("{}: {e}", tr("AI Upscale")));
+    }
+}
+
+/// What the box's Enter runs, in the options bar beside its size fields.
+pub(crate) fn box_note(ui: &mut egui::Ui, t: &FreeTransform, ai: &AiScale) {
+    let colours = Tokens::get(ui.ctx());
+    let Some(model) = upscale::find(&ai.model) else { return };
+    let need = box_need(t);
+    ui.separator();
+    let text = if need <= 1.0 + 1e-3 {
+        tr("AI Upscale: drag the box larger than the layer").to_string()
+    } else {
+        format!("{} {}\u{00d7} \u{00b7} {}", model.name, model.scale_for(need), tr("Enter upscales"))
+    };
+    ui.label(RichText::new(text).color(colours.text_dim).size(11.5));
+}
+
+/// Open the box on the active layer, or say why not.
+fn show_box(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let ai = app.ui.ai_gen.upscale.ai_scale();
+    match crate::transform_tool::begin_ai_scale(app, ctx, ai) {
+        Ok(()) => {
+            app.ui.status = crate::i18n::fmt(tl!("Drag the box's handles to any size, then press {key}"), &[("key", &crate::shortcuts::pretty("Enter"))]);
+            app.ui.status_error = false;
+        }
+        Err(e) => crate::notices::error(app, format!("{}: {}", tr("AI Upscale"), tr(&e))),
+    }
 }
 
 /// Look at the disk for the models, now and then.
@@ -182,6 +297,10 @@ fn fetch_size(st: &UpscaleUi, model: &UpscaleModel) -> u64 {
 /// The size the result has: the document's for the image, the layer's alone for a layer, now
 /// and after. `None` without a document or a layer.
 fn sizes(app: &PhotocraftApp, st: &UpscaleUi) -> Option<((u32, u32), (u32, u32))> {
+    if st.free() {
+        // The box says how large: see `free_line`.
+        return None;
+    }
     let d = app.session.active()?;
     let now = if st.target == Target::Layer && st.grow == Grow::Layer {
         let b = d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).map(|s| s.content_bounds())?;
@@ -217,6 +336,12 @@ fn blocked(app: &PhotocraftApp) -> Option<String> {
     if let Some(job) = d.and_then(|d| app.session.job_on(d.doc.id)) {
         return Some(format!("{} ({})", tr("The document is busy"), job.label));
     }
+    if st.free()
+        && let Some(t) = app.ui.transform.as_ref().filter(|t| t.ai_scale.is_some())
+        && box_need(t) <= 1.0 + 1e-3
+    {
+        return Some(tr("Drag the box larger than the layer.").to_string());
+    }
     None
 }
 
@@ -227,8 +352,12 @@ pub fn open_settings(app: &mut PhotocraftApp) {
     });
 }
 
-/// Start the upscale.
+/// Start the upscale (a free scale runs its box).
 fn start(app: &mut PhotocraftApp) {
+    if app.ui.ai_gen.upscale.free() {
+        crate::transform_tool::commit(app);
+        return;
+    }
     let p = params(&app.ui.ai_gen.upscale);
     if let Err(e) = crate::jobs_ui::run(app, CMD, p) {
         crate::notices::error(app, format!("{}: {e}", tr("AI Upscale")));
@@ -246,6 +375,71 @@ fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, label: &str, value:
     .response
     .on_hover_text(tip);
     ui.add_space(6.0);
+}
+
+/// What the chosen model is for, in a card with an info mark; a model only for non-commercial use
+/// adds a warning line with its licence.
+fn model_note(ui: &mut egui::Ui, model: &UpscaleModel) {
+    let t = Tokens::get(ui.ctx());
+    ui.add_space(8.0);
+    let stroke = Stroke::new(1.0, if model.non_commercial { t.warning } else { t.card_border });
+    egui::Frame::new().fill(t.card).stroke(stroke).corner_radius(t.radius).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        note_line(ui, "info", t.accent_text, tr(model.role), t.text_dim);
+        if model.non_commercial {
+            ui.add_space(6.0);
+            note_line(ui, "triangle-alert", t.warning, &format!("{} ({})", tr("Non-commercial use only"), model.licence), t.warning);
+        }
+    });
+    ui.add_space(12.0);
+}
+
+/// An icon and the text beside it, wrapped under itself.
+fn note_line(ui: &mut egui::Ui, icon: &str, tint: Color32, text: &str, color: Color32) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        widgets::icon(ui, icon, 15.0, tint);
+        ui.add(egui::Label::new(RichText::new(text).color(color).size(11.5)).wrap());
+    });
+}
+
+/// Kandinsky's creativity: a slider from Faithful to Creative over its calibrated levels.
+fn creativity_row(ui: &mut egui::Ui, value: &mut u8) {
+    let t = Tokens::get(ui.ctx());
+    let tip = tr("Faithful keeps the picture as it is: faces, fine detail and lettering. Creative lets the model add texture and detail of its own, for surfaces, foliage and renders. The middle is what the model was calibrated for");
+    let mut left = 0.0;
+    ui.horizontal(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        edit_label(ui, tr("Creativity"));
+        left = ui.cursor().left();
+        ui.spacing_mut().slider_width = (ui.available_width() - 2.0).max(48.0);
+        let mut v = f32::from(*value);
+        let range = f32::from(*upscale::CREATIVITY.start())..=f32::from(*upscale::CREATIVITY.end());
+        let r = ui.add(egui::Slider::new(&mut v, range).step_by(1.0).show_value(false)).on_hover_text(tip);
+        r.widget_info(|| egui::WidgetInfo::slider(true, f64::from(v), tr("Creativity")));
+        *value = (v.round() as u8).min(*upscale::CREATIVITY.end());
+    });
+    // Its ends, close under the slider.
+    ui.add_space(-4.0);
+    let end = |text: &str| RichText::new(tr(text).to_string()).color(t.text_dim).size(11.0);
+    ui.horizontal(|ui| {
+        ui.add_space((left - ui.cursor().left()).max(0.0));
+        ui.label(end("Faithful"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(2.0);
+            ui.label(end("Creative"));
+        });
+    });
+    ui.add_space(6.0);
+}
+
+/// `model`'s scales in words: "2 or 4", "2, 3 or 4".
+fn scales_in_words(model: &UpscaleModel) -> String {
+    let all: Vec<String> = model.scales().iter().map(u32::to_string).collect();
+    match all.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} {} {last}", rest.join(", "), tr("or")),
+        _ => all.join(""),
+    }
 }
 
 /// Each model's line in the menu: its name, and whether it is there.
@@ -342,9 +536,13 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     }
     model_row(app, ui, busy);
     let model = app.ui.ai_gen.upscale.chosen();
-    ui.add(egui::Label::new(RichText::new(tr(model.role)).color(if model.non_commercial { t.warning } else { t.text_faint }).size(11.5)).wrap());
-    ui.add_space(8.0);
-    let mut st = app.ui.ai_gen.upscale.clone();
+    model_note(ui, model);
+    let before = app.ui.ai_gen.upscale.clone();
+    let mut st = before.clone();
+    // A model with other scales takes the nearest of its own at or above.
+    if !model.scales().contains(&st.scale) {
+        st.scale = model.scale_for(f64::from(st.scale));
+    }
     ui.add_enabled_ui(!busy, |ui| {
         let targets: Vec<(Target, &str)> = Target::ALL.iter().map(|k| (*k, tr(k.label()))).collect();
         choice(ui, "ai-upscale-target", tr("Upscale"), &mut st.target, &targets, tr("The active layer, or every pixel layer of the image. Type, shapes and smart objects grow with the image without losing detail"));
@@ -358,29 +556,54 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
             });
             ui.add_space(6.0);
             let grows: Vec<(Grow, &str)> = Grow::ALL.iter().map(|k| (*k, tr(k.label()))).collect();
-            choice(ui, "ai-upscale-grow", tr("Result"), &mut st.grow, &grows, tr("Grow the image makes the canvas and every layer larger, as Image Size does, with this layer's detail from the model. Layer only makes this layer larger on the same canvas, around its centre"));
+            choice(ui, "ai-upscale-grow", tr("Result"), &mut st.grow, &grows, tr("Grow the image makes the canvas and every layer larger, as Image Size does, with this layer's detail from the model. Layer only makes this layer larger on the same canvas, around its centre. Free scale puts a box on the layer to drag to any size: the model makes it 2, 3 or 4 times larger, whichever reaches the box, and resampling takes it onto the box"));
         }
-        let scales: Vec<(u32, String)> = upscale::SCALES.iter().map(|k| (*k, format!("{k}\u{00d7}"))).collect();
-        let options: Vec<(u32, &str)> = scales.iter().map(|(k, l)| (*k, l.as_str())).collect();
-        ui.horizontal(|ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            edit_label(ui, tr("Scale"));
-            let left = (ui.available_width() - 2.0).max(80.0);
-            widgets::dropdown_literal(ui, "ai-upscale-scale", tr("Scale"), &mut st.scale, &options, left);
-        });
-        ui.add_space(6.0);
+        if !st.free() {
+            let scales: Vec<(u32, String)> = model.scales().iter().map(|k| (*k, format!("{k}\u{00d7}"))).collect();
+            let options: Vec<(u32, &str)> = scales.iter().map(|(k, l)| (*k, l.as_str())).collect();
+            ui.horizontal(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                edit_label(ui, tr("Scale"));
+                let left = (ui.available_width() - 2.0).max(80.0);
+                widgets::dropdown_literal(ui, "ai-upscale-scale", tr("Scale"), &mut st.scale, &options, left);
+            });
+            ui.add_space(6.0);
+        }
+        if model.has_creativity() {
+            creativity_row(ui, &mut st.creativity);
+        }
     });
     {
         let keep = &mut app.ui.ai_gen.upscale;
-        (keep.target, keep.grow, keep.scale) = (st.target, st.grow, st.scale);
+        (keep.target, keep.grow, keep.scale, keep.creativity) = (st.target, st.grow, st.scale, st.creativity);
     }
+    // Free scale's box: shown when it is chosen, gone when it isn't, and given the model as it changes.
+    let boxed = box_open(app);
+    // (The snapshot's script makes its layer first: a command run under the box commits it.)
+    let pending = before.box_pending
+        && active_has_pixels(app)
+        && app.session.active().is_some_and(|d| d.doc.selection.is_none() && d.active_layer.is_some_and(|id| !d.doc.is_background(id)));
+    if !busy && st.free() && (!before.free() || pending) && !boxed && blocked(app).is_none() {
+        app.ui.ai_gen.upscale.box_pending = false;
+        show_box(app, ui.ctx());
+    } else if boxed && !st.free() {
+        crate::transform_tool::cancel(app);
+    } else if let Some(t) = app.ui.transform.as_mut().filter(|t| t.ai_scale.is_some()) {
+        t.ai_scale = Some(st.ai_scale());
+    }
+    let boxed = box_open(app);
     if let Some(((w, h), (nw, nh))) = sizes(app, &app.ui.ai_gen.upscale) {
         ui.label(RichText::new(format!("{w} \u{00d7} {h} px \u{2192} {nw} \u{00d7} {nh} px")).color(t.text_dim).size(11.5));
+        ui.add_space(6.0);
+    } else if st.free()
+        && let Some(line) = free_line(app, model)
+    {
+        ui.add(egui::Label::new(RichText::new(line).color(t.text_dim).size(11.5)).wrap());
         ui.add_space(6.0);
     }
 
     let why = blocked(app);
-    let (mut clicked, mut cancel) = (false, None);
+    let (mut clicked, mut cancel, mut show, mut close) = (false, None, false, false);
     ui.horizontal(|ui| {
         if let Some(job) = job {
             ui.add(egui::ProgressBar::new(job.progress.clamp(0.0, 1.0)).desired_width((ui.available_width() - 84.0).max(40.0)).desired_height(6.0).fill(t.accent));
@@ -392,11 +615,25 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
             return;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if st.free() && !boxed {
+                // The box was closed (Esc, another tool): the button brings it back.
+                show = ui.add_enabled_ui(why.is_none(), |ui| widgets::primary_button(ui, tr("Show Box"), 160.0)).inner.on_hover_text(tr("Put the box on the layer again, to drag to the size you want")).clicked();
+                return;
+            }
             clicked = ui.add_enabled_ui(why.is_none(), |ui| widgets::primary_button(ui, tr("Upscale"), 160.0)).inner.clicked();
+            if boxed && widgets::secondary_button(ui, tr("Cancel"), 70.0).on_hover_text(tr("Close the box without upscaling (Esc)")).clicked() {
+                close = true;
+            }
         });
     });
     if let Some(id) = cancel {
         crate::jobs_ui::cancel(app, id);
+    }
+    if show {
+        show_box(app, ui.ctx());
+    }
+    if close {
+        crate::transform_tool::cancel(app);
     }
     ui.add_space(3.0);
     widgets::hairline(ui);
@@ -405,6 +642,7 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     let line = match (job, &why) {
         (Some(job), _) => if job.message.is_empty() { job.label.clone() } else { job.message.clone() },
         (None, Some(why)) => why.clone(),
+        (None, None) if boxed => format!("{} {}", crate::i18n::fmt(tl!("Press {key} or Upscale."), &[("key", &crate::shortcuts::pretty("Enter"))]), tr("One undo takes it away.")),
         (None, None) => tr("Runs on this computer, a tile at a time. One undo takes it away.").to_string(),
     };
     if busy || !missing {
@@ -420,18 +658,41 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     }
 }
 
+/// What a free scale will make: the box's size, and the model's scale on the way, or what to do.
+fn free_line(app: &PhotocraftApp, model: &UpscaleModel) -> Option<String> {
+    let Some(t) = app.ui.transform.as_ref().filter(|t| t.ai_scale.is_some()) else {
+        return Some(crate::i18n::fmt(
+            tl!("Drag the box on the canvas to the size you want: the model makes the layer {scales} times larger, whichever reaches it, and it is resized onto the box."),
+            &[("scales", &scales_in_words(model))],
+        ));
+    };
+    let r = t.session.rect();
+    let (x0, y0, x1, y1) = box_bounds(t);
+    let need = box_need(t);
+    let size = format!("{} \u{00d7} {} px \u{2192} {} \u{00d7} {} px", r.width().round(), r.height().round(), (x1 - x0).round(), (y1 - y0).round());
+    if need <= 1.0 + 1e-3 {
+        return Some(size);
+    }
+    Some(format!("{size} \u{00b7} {} {}\u{00d7}", model.name, model.scale_for(need)))
+}
+
 /// The offscreen snapshot's Upscale (`--ai-setup-demo upscale…`): the tab, with no model
-/// (`-none`), on the whole image (`-image`), or the page (`-prefs`). False for anything else.
+/// (`-none`), on the whole image (`-image`), with Kandinsky (`-kandinsky`), with a
+/// non-commercial model (`-nc`), on Free scale (`-free`), or the page (`-prefs`). False for
+/// anything else.
 pub fn demo(app: &mut PhotocraftApp, what: &str) -> bool {
     (app.ui.ai_gen.mode, app.ui.ai_gen.task) = (Mode::Edit, EditTask::Upscale);
     let st = &mut app.ui.ai_gen.upscale;
     if what != "-prefs" {
-        st.installed = upscale::MODELS.iter().map(|m| (m.id, what != "-none" && !m.non_commercial)).collect();
+        st.installed = upscale::MODELS.iter().map(|m| (m.id, what != "-none" && (!m.non_commercial || what == "-nc"))).collect();
         st.staged = true;
     }
     match what {
         "" | "-prefs" | "-none" => {}
         "-image" => st.target = Target::Image,
+        "-kandinsky" => st.model = "kandinsky".into(),
+        "-nc" => st.model = "ultrasharp-v2".into(),
+        "-free" => (st.model, st.grow, st.box_pending) = ("kandinsky".into(), Grow::Free, true),
         _ => return false,
     }
     if what == "-prefs" {
@@ -455,10 +716,12 @@ fn file_listed(files: &std::collections::BTreeMap<String, Vec<String>>, folder: 
     std::iter::once(folder).chain(older).any(|name| files.get(name).is_some_and(|names| names.iter().any(|n| n == file)))
 }
 
-/// Is `model` there, with the files it runs with?
+/// Is `model` there, with the files it runs with (and its node pack, which the folders don't
+/// show: [`READY`] says)?
 fn listed(f: &Map<String, Value>, model: &UpscaleModel) -> bool {
     let files = super::folders::files_of(f);
-    file_listed(&files, model.folder, model.file) && model.shared.iter().all(|s| file_listed(&files, s.folder, s.file))
+    let nodes = model.nodes.is_none() || f.get(READY).and_then(|r| r.get(model.id)).and_then(Value::as_bool).unwrap_or(true);
+    nodes && file_listed(&files, model.folder, model.file) && model.shared.iter().all(|s| file_listed(&files, s.folder, s.file))
 }
 
 /// What installing `model` would download, by what the dialog lists.
@@ -476,6 +739,7 @@ fn model_card(ui: &mut egui::Ui, f: &mut Map<String, Value>, m: &UpscaleModel, w
     let job = f.get(INSTALL_JOB).cloned();
     let downloading = job.as_ref().and_then(|j| j.get("model")).and_then(Value::as_str).map(str::to_string);
     let mut open = None;
+    let mut pack_page = None;
     egui::Frame::new().fill(t.card).stroke(Stroke::new(1.0, t.card_border)).corner_radius(t.radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
         ui.set_width(width - 22.0);
         ui.horizontal(|ui| {
@@ -493,6 +757,16 @@ fn model_card(ui: &mut egui::Ui, f: &mut Map<String, Value>, m: &UpscaleModel, w
                         open = Some(m.page);
                     }
                 });
+                if let Some(pack) = m.nodes {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new(tr("Runs on the community nodes")).color(t.text_faint).size(11.0));
+                        if link(ui, pack.name) {
+                            pack_page = Some(pack.page());
+                        }
+                        ui.label(RichText::new(format!("({}), {}", pack.licence, tr("installed into the engine with it"))).color(t.text_faint).size(11.0));
+                    });
+                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if installed {
@@ -534,7 +808,7 @@ fn model_card(ui: &mut egui::Ui, f: &mut Map<String, Value>, m: &UpscaleModel, w
             ui.add(egui::Label::new(RichText::new(text).color(if error { t.danger } else { t.text_faint }).size(11.0)).wrap().selectable(true));
         }
     });
-    if let Some(url) = open {
+    if let Some(url) = open.map(str::to_string).or(pack_page) {
         f.insert(OPEN_URL.into(), json!(url));
     }
     ui.add_space(6.0);
@@ -553,7 +827,7 @@ pub(super) fn page(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
     let set_up = f.get(super::SETUP).and_then(|st| st.get("route")).and_then(Value::as_str).is_some_and(|r| !r.is_empty());
     let mut action = None;
     let groups: [PageGroup; 3] = [
-        ("Restore detail", "SeedVR2 restores as it enlarges: real detail, faces kept as they are. Slower than the fast models, and it needs a graphics card with 8 GB or more (12 GB for 7B).", |m| m.restores() && !m.non_commercial),
+        ("Restore detail", "SeedVR2 and Kandinsky restore as they enlarge: real detail, faces kept as they are. Slower than the fast models, and they need a graphics card with 8 GB or more (12 GB for SeedVR2 7B and Kandinsky).", |m| m.restores() && !m.non_commercial),
         ("Fast", "Upscaling networks: seconds rather than minutes, on any card. They sharpen edges and texture and never invent a face.", |m| !m.restores() && !m.non_commercial),
         (
             "Non-commercial use only",
@@ -623,12 +897,20 @@ fn install(app: &mut PhotocraftApp, f: &mut Map<String, Value>, id: &str) {
 /// `model` arrived: the folders are read again so the page shows it, and the panel looks again.
 fn done(app: &mut PhotocraftApp, f: &mut Map<String, Value>, model: &UpscaleModel) {
     super::folders::list(app, f);
-    app.ui.ai_gen.upscale.looked = None;
+    (app.ui.ai_gen.upscale.looked, app.ui.ai_gen.upscale.ready_looked) = (None, None);
     f.insert(INSTALL_STATUS.into(), json!({"model": model.id, "text": format!("{} {}", model.name, tr("is installed.")), "error": false}));
 }
 
-/// Follow the download that runs, from the dialog's frame.
+/// Follow the download that runs, from the dialog's frame; and now and then, which models with a
+/// node pack have it, for the page.
 pub(super) fn follow_install(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
+    let st = &mut app.ui.ai_gen.upscale;
+    if st.ready_looked.is_none_or(|t| t.elapsed().as_secs_f64() >= LOOK_EVERY) {
+        st.ready_looked = Some(std::time::Instant::now());
+        let ready: Map<String, Value> =
+            photocraft_engine::ai_upscale_cmds::installed(&app.session).into_iter().filter(|(id, _)| upscale::find(id).is_some_and(|m| m.nodes.is_some())).map(|(id, on)| (id.to_string(), json!(on))).collect();
+        f.insert(READY.into(), Value::Object(ready));
+    }
     let Some(job) = f.get(INSTALL_JOB).cloned() else { return };
     let id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
     let Some(model) = job.get("model").and_then(Value::as_str).and_then(upscale::find) else {
@@ -672,6 +954,45 @@ mod tests {
         // The whole image always grows: it has no result to choose.
         st.target = Target::Image;
         assert_eq!(params(&st), json!({"target": "image", "scale": 4, "model": "nomos-hat"}));
+        // Kandinsky is told its creativity; the others have none.
+        st.model = "kandinsky".into();
+        st.creativity = 2;
+        assert_eq!(params(&st)["creativity"], json!(2));
+    }
+
+    #[test]
+    fn free_scale_puts_a_scale_only_box_on_the_layer_and_runs_onto_it() {
+        use craft::behavior::kurbo::{Point, Rect};
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 8, "y": 8, "width": 20, "height": 10})).unwrap();
+        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.ai_gen.upscale = UpscaleUi { grow: Grow::Free, model: "kandinsky".into(), creativity: 6, ..Default::default() };
+        show_box(&mut app, &ctx);
+        let t = app.ui.transform.clone().expect("the box is open");
+        assert_eq!(t.session.rect(), Rect::new(8.0, 8.0, 28.0, 18.0), "around the layer's pixels");
+        assert!(t.scale_only() && !t.session.allows().warp);
+        // While it is open, the other transforms are refused.
+        assert!(crate::menus::invoke(&mut app, &ctx, "edit.transform.rotate", json!({})).is_err());
+        // A box no larger than the layer runs nothing.
+        assert_eq!(box_params(&t, t.ai_scale.as_ref().unwrap()), None);
+        let p = |x: f64, y: f64| Point::new(x, y);
+        app.ui.transform.as_mut().unwrap().edit_box(|b| b.quad = [p(4.0, 2.0), p(54.0, 2.0), p(54.0, 32.0), p(4.0, 32.0)]);
+        let t = app.ui.transform.clone().unwrap();
+        let params = box_params(&t, t.ai_scale.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            params,
+            json!({"target": "layer", "layer": t.layer, "result": "free", "model": "kandinsky", "x": 4.0, "y": 2.0, "width": 50.0, "height": 30.0, "creativity": 6})
+        );
+        // Esc leaves the layer as it was.
+        crate::transform_tool::cancel(&mut app);
+        assert!(app.ui.transform.is_none());
+        let st = app.session.active().unwrap();
+        let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+        assert_eq!([b.x0, b.y0, b.x1, b.y1], [8, 8, 28, 18]);
     }
 
     #[test]

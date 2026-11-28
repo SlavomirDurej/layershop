@@ -2,10 +2,12 @@
 //! engine, with detail they add rather than the blur of resampling.
 //!
 //! - `ai.upscale` runs as a background job, one undo step. It upscales one pixel layer or every
-//!   pixel layer of the image (`target`), 2, 3 or 4 times (`scale`). For one layer, `result` says
-//!   what grows: the whole image (the default: the canvas and every layer scale as Image Size
-//!   does, and this layer gets the model's pixels), or the layer alone, larger on the same canvas
-//!   around its centre, as Free Transform would make it.
+//!   pixel layer of the image (`target`), 2, 3 or 4 times (`scale`; Kandinsky ImageSR makes 2 or
+//!   4, at a `creativity`). For one layer, `result` says what grows: the whole image (the
+//!   default: the canvas and every layer scale as Image Size does, and this layer gets the
+//!   model's pixels), the layer alone, larger on the same canvas around its centre, as Free
+//!   Transform would make it, or (`free`) the layer onto a box of any size: the model runs at the
+//!   smallest of its scales that reaches the box, and resampling takes it the rest of the way.
 //! - The model is sent the layer a tile at a time ([`photocraft_aigen::upscale::tile_side`]),
 //!   its colours only, carried out over where the layer is empty: a model has no transparency.
 //!   Tiles overlap and are blended across the overlap. The layer's transparency, mask, vector
@@ -14,13 +16,15 @@
 //!   answer is written back in the layer's own.
 //! - `ai.upscaleModels` lists the models and which are installed; `ai.upscaleInstall`
 //!   downloads one, with the Local AI setup's downloader and the checksums of its manifest.
+//!   Kandinsky ImageSR also gets its node pack, pinned in [`photocraft_aigen::upscale::KSR_NODES`],
+//!   into each engine the setup installed; the engine is restarted to load it.
 //!
 //! Sending the colours with the empty part filled and taking transparency from the layer is the
 //! approach of Daniel's upscale proposal (PR #13 of the fork), reused with his permission.
 
 use photocraft_aigen::Control;
-use photocraft_aigen::upscale::{self, UpscaleModel};
-use photocraft_algo::resample::{Resample, translate_surface};
+use photocraft_aigen::upscale::{self, Pass, UpscaleModel};
+use photocraft_algo::resample::{Resample, resize_surface_in_canvas, translate_surface};
 use photocraft_algo::transform::Interp;
 use photocraft_doc::{LayerContent, LayerId};
 use photocraft_geom::{Affine, Rect};
@@ -49,6 +53,27 @@ enum Grow {
     Image,
     /// The layer alone, around its centre.
     Layer,
+    /// The layer alone, onto this box.
+    Free(Placed),
+}
+
+/// Where a free scale puts the layer's pixels: a box in document pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Placed {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+impl Grow {
+    fn key(self) -> &'static str {
+        match self {
+            Grow::Image => "image",
+            Grow::Layer => "layer",
+            Grow::Free(_) => "free",
+        }
+    }
 }
 
 /// A layer to send the model, read before the job starts.
@@ -139,8 +164,9 @@ fn blend_tile(out: &mut Surface, answer: &[u8], answer_size: (u32, u32), at: (i3
 }
 
 /// The model's colours for `src`, a tile at a time.
-fn upscale_layer(transport: &dyn photocraft_aigen::Transport, base: &str, model: &UpscaleModel, scale: u32, src: &Source, tiles: (usize, usize), ctx: &crate::jobs::JobCtx) -> Result<Upscaled> {
+fn upscale_layer(transport: &dyn photocraft_aigen::Transport, base: &str, model: &UpscaleModel, pass: Pass, src: &Source, tiles: (usize, usize), ctx: &crate::jobs::JobCtx) -> Result<Upscaled> {
     let control = Control { cancelled: &|| ctx.cancelled(), progress: &|_, _| {}, sleep: &|d| std::thread::sleep(d) };
+    let scale = pass.scale;
     let (side, overlap) = (upscale::tile_side(model, scale), upscale::overlap(model));
     let area = src.area;
     let mut format = src.pixels.format();
@@ -160,7 +186,7 @@ fn upscale_layer(transport: &dyn photocraft_aigen::Transport, base: &str, model:
             let rect = Rect::new(area.x0 + tx as i32, area.y0 + ty as i32, area.x0 + (tx + tw) as i32, area.y0 + (ty + th) as i32);
             let sent = (whole_steps(tw, upscale::STEP), whole_steps(th, upscale::STEP));
             let png = tile_png(&src.pixels, rect, sent)?;
-            let answer = upscale::upscale(transport, base, model, &png, sent, scale, &control).map_err(ai_error)?;
+            let answer = upscale::upscale(transport, base, model, &png, sent, pass, &control).map_err(ai_error)?;
             let image = photocraft_codecs::decode(&answer).map_err(|e| EngineError::Other(format!("the engine's answer is not an image PhotoCraft can read ({e})")))?;
             let got = image.dimensions();
             let want = (sent.0 * scale, sent.1 * scale);
@@ -241,13 +267,56 @@ fn around_centre(area: Rect, scale: u32) -> Affine {
     Affine { m: [k, 0.0, 0.0, k, x0 - k * f64::from(area.x0), y0 - k * f64::from(area.y0)] }
 }
 
+/// The affine that puts `area` onto the box `to`, and the model's colours for it (`scale` times
+/// `area`) resampled onto the box: what the model made is taken the rest of the way with Lanczos.
+fn onto_box(up: &Upscaled, scale: u32, to: Placed) -> (Affine, Surface) {
+    let area = up.area;
+    let (sx, sy) = (f64::from(to.width) / f64::from(area.width().max(1)), f64::from(to.height) / f64::from(area.height().max(1)));
+    let a = Affine { m: [sx, 0.0, 0.0, sy, f64::from(to.x) - sx * f64::from(area.x0), f64::from(to.y) - sy * f64::from(area.y0)] };
+    let k = scale as i32;
+    let (gw, gh) = (area.width().saturating_mul(scale), area.height().saturating_mul(scale));
+    let at_origin = translate_surface(&up.colours, -area.x0 * k, -area.y0 * k);
+    // Its edges repeat outwards, so the resample doesn't fade the colours at the border.
+    let grown = Rect::new(0, 0, gw as i32, gh as i32);
+    let sized = resize_surface_in_canvas(&at_origin, f64::from(to.width) / f64::from(gw.max(1)), f64::from(to.height) / f64::from(gh.max(1)), Resample::Lanczos, grown);
+    (a, translate_surface(&sized, to.x, to.y))
+}
+
+/// A whole number in `p[key]`.
+fn int(p: &Value, key: &str) -> Option<i64> {
+    p.get(key).and_then(|v| v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).map(|f| f as i64)))
+}
+
+/// `result: free`'s box: `width`, `height`, `x` and `y`.
+fn placed(p: &Value) -> Result<Placed> {
+    let side = |key: &str| int(p, key).and_then(|v| u32::try_from(v).ok()).filter(|v| (1..=300_000).contains(v));
+    let at = |key: &str| int(p, key).and_then(|v| i32::try_from(v).ok()).filter(|v| v.abs() <= 1_000_000);
+    match (side("width"), side("height"), at("x"), at("y")) {
+        (Some(width), Some(height), Some(x), Some(y)) => Ok(Placed { x, y, width, height }),
+        _ => Err(bad(CMD, "`result` free needs the box: `width` and `height` (px, 1 or more) and `x` and `y` (its top left, px)")),
+    }
+}
+
 fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let model_id = p.get("model").map_or(Some(upscale::DEFAULT), Value::as_str).unwrap_or("?");
     let ids = upscale::MODELS.map(|m| m.id).join("|");
     let model = upscale::find(model_id).ok_or_else(|| bad(CMD, format!("`model` must be {ids}")))?;
-    let scale = match p.get("scale") {
-        None => 2,
-        Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| upscale::SCALES.contains(n)).ok_or_else(|| bad(CMD, "`scale` must be 2, 3 or 4"))?,
+    let scales = model.scales().iter().map(u32::to_string).collect::<Vec<_>>().join(" or ");
+    let mut scale = match p.get("scale") {
+        None => model.scales()[0],
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| model.scales().contains(n))
+            .ok_or_else(|| bad(CMD, format!("`scale` must be {scales} for {}", model.name)))?,
+    };
+    let creativity = match p.get("creativity") {
+        None => upscale::DEFAULT_CREATIVITY,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| upscale::CREATIVITY.contains(n))
+            .ok_or_else(|| bad(CMD, "`creativity` must be 0 (faithful) to 8 (creative)"))?,
     };
     let target = match p.get("target").map(|v| v.as_str().unwrap_or("?")).unwrap_or("layer") {
         "layer" => Target::Layer,
@@ -257,8 +326,9 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let grow = match p.get("result").map(|v| v.as_str().unwrap_or("?")) {
         None | Some("image") => Grow::Image,
         Some("layer") if target == Target::Layer => Grow::Layer,
-        Some("layer") => return Err(bad(CMD, "`result` layer is for one layer: the whole image always grows")),
-        _ => return Err(bad(CMD, "`result` must be image|layer")),
+        Some("free") if target == Target::Layer => Grow::Free(placed(p)?),
+        Some("layer" | "free") => return Err(bad(CMD, "`result` layer and free are for one layer: the whole image always grows")),
+        _ => return Err(bad(CMD, "`result` must be image|layer|free")),
     };
     let transport = transport(s)?;
     let (canvas, size) = {
@@ -274,7 +344,7 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     // A layer alone keeps what reaches past the canvas; the image grows only what shows on it.
-    let within = (grow == Grow::Image).then_some(canvas);
+    let within = matches!(grow, Grow::Image).then_some(canvas);
     let mut sources = Vec::new();
     for id in ids {
         if let Some(src) = source(s, id, within)? {
@@ -287,6 +357,16 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             Target::Image => "The image has no pixel layers to upscale: Image Size enlarges type, shapes and smart objects without losing detail".into(),
         }));
     }
+    if let Grow::Free(to) = grow {
+        // The model runs at the smallest of its scales that reaches the box; resampling does the rest.
+        let area = sources[0].area;
+        let need = (f64::from(to.width) / f64::from(area.width().max(1))).max(f64::from(to.height) / f64::from(area.height().max(1)));
+        if need <= 1.0 + 1e-3 {
+            return Err(EngineError::Other("The box isn't larger than the layer: AI Upscale makes a layer larger. Free Transform makes it smaller".into()));
+        }
+        scale = model.scale_for(need);
+    }
+    let pass = Pass { scale, creativity };
     let (nw, nh) = (size.width.saturating_mul(scale), size.height.saturating_mul(scale));
     match grow {
         Grow::Image => {
@@ -294,7 +374,7 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             crate::image_cmds::check_resample_budget(CMD, doc, nw, nh, ", or upscale one layer alone")?;
             crate::memory_gate::ensure(&format!("upscale the image to {nw} x {nh} px"), crate::memory_gate::image_size_need(doc, nw, nh))?;
         }
-        Grow::Layer => {
+        Grow::Layer | Grow::Free(_) => {
             let src = &sources[0];
             // Refused now rather than after the model has run: the transform would refuse it.
             let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
@@ -303,8 +383,13 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             if !doc.is_background(src.id) && (own.position || own.all || locks.position || locks.all) {
                 return Err(EngineError::Other(format!("\u{201c}{}\u{201d} is locked: unlock its position to make it larger, or grow the whole image", src.name)));
             }
-            let need = u64::from(src.area.width() * scale) * u64::from(src.area.height() * scale) * src.pixels.format().bytes_per_pixel().max(1) as u64;
-            crate::memory_gate::ensure("upscale the layer", need.saturating_mul(3))?;
+            let bytes = src.pixels.format().bytes_per_pixel().max(1) as u64;
+            let model_made = u64::from(src.area.width() * scale) * u64::from(src.area.height() * scale) * bytes;
+            let need = match grow {
+                Grow::Free(to) => model_made.saturating_add(u64::from(to.width) * u64::from(to.height) * bytes * 3),
+                _ => model_made.saturating_mul(3),
+            };
+            crate::memory_gate::ensure("upscale the layer", need)?;
         }
     }
     crate::ai_bg_cmds::refresh_engine_paths(s)?;
@@ -330,7 +415,7 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             let mut done = Vec::with_capacity(sources.len());
             let mut so_far = 0;
             for src in &sources {
-                let up = upscale_layer(transport.as_ref(), &ai.comfy_url, model, scale, src, (so_far, tiles), ctx)?;
+                let up = upscale_layer(transport.as_ref(), &ai.comfy_url, model, pass, src, (so_far, tiles), ctx)?;
                 let (side, overlap) = (upscale::tile_side(model, scale), upscale::overlap(model));
                 so_far += spans(src.area.width(), side, overlap).len() * spans(src.area.height(), side, overlap).len();
                 done.push(up);
@@ -354,12 +439,17 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                         Ok(())
                     })?;
                 }
-                Grow::Layer => {
+                Grow::Layer | Grow::Free(_) => {
                     let up = done.first().ok_or_else(|| EngineError::Other("nothing was upscaled".into()))?;
-                    let a = around_centre(up.area, scale);
+                    let (a, colours) = match grow {
+                        Grow::Free(to) => onto_box(up, scale, to),
+                        _ => {
+                            let a = around_centre(up.area, scale);
+                            let colours = translate_surface(&up.colours, a.m[4] as i32, a.m[5] as i32);
+                            (a, colours)
+                        }
+                    };
                     let h = crate::smart_cmds::affine_homography(&a);
-                    let (dx, dy) = (a.m[4] as i32, a.m[5] as i32);
-                    let colours = translate_surface(&up.colours, dx, dy);
                     s.edit(LABEL, |doc, active| {
                         crate::extra_cmds::background_to_layer(doc, up.id);
                         let group = crate::transform_cmds::group_locks(doc, up.id);
@@ -375,47 +465,93 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
-            Ok(json!({
+            let mut out = json!({
                 "model": model.id,
                 "scale": scale,
                 "target": if target == Target::Image { "image" } else { "layer" },
-                "result": if grow == Grow::Image { "image" } else { "layer" },
+                "result": grow.key(),
                 "layers": done.iter().map(|u| u.id.0).collect::<Vec<_>>(),
                 "width": size.width,
                 "height": size.height,
                 "tiles": tiles,
-            }))
+            });
+            if model.has_creativity() {
+                out["creativity"] = json!(creativity);
+            }
+            Ok(out)
         },
     )
 }
 
-/// Is `model` ready to run: its file, and those it shares with other models?
+/// Where a model's node pack goes: its folder under `custom_nodes` in each engine File › Set Up
+/// Local AI installed. `None` for a ComfyUI of the user's own, which LayerShop doesn't change:
+/// its nodes are the user's to add.
 #[cfg(not(target_arch = "wasm32"))]
-fn on_disk(model: &UpscaleModel, dirs: &[std::path::PathBuf], server: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> bool {
+fn pack_dirs(s: &Session, pack: &upscale::NodePack) -> Option<Vec<std::path::PathBuf>> {
+    use photocraft_aisetup::{plan, runtime, state};
+    let record = s.ai_setup.record();
+    let engine_dir = record.choices.engine_dir.trim().to_string();
+    if record.phase != state::Phase::Done || record.choices.route != plan::Route::Managed || engine_dir.is_empty() {
+        return None;
+    }
+    let engines = runtime::installed_engines(std::path::Path::new(&engine_dir));
+    Some(engines.into_iter().map(|(root, _)| root.join("ComfyUI").join("custom_nodes").join(pack.folder)).collect())
+}
+
+/// The files of `model`'s node pack missing from `dirs` (or not at their pinned size): where each
+/// goes, and what it is.
+#[cfg(not(target_arch = "wasm32"))]
+fn pack_missing(model: &UpscaleModel, dirs: Option<&[std::path::PathBuf]>) -> Vec<(std::path::PathBuf, &'static upscale::PackFile)> {
+    let (Some(pack), Some(dirs)) = (model.nodes, dirs) else { return Vec::new() };
+    let mut out = Vec::new();
+    for dir in dirs {
+        for file in pack.files {
+            let path = file.path.split('/').fold(dir.clone(), |p, part| p.join(part));
+            if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(file.size) {
+                out.push((path, file));
+            }
+        }
+    }
+    out
+}
+
+/// Is `model` ready to run: its file, those it shares with other models, and its node pack in
+/// `packs` (each engine's folder for it, when the engine is the setup's)?
+#[cfg(not(target_arch = "wasm32"))]
+fn on_disk(model: &UpscaleModel, dirs: &[std::path::PathBuf], server: Option<&std::collections::BTreeMap<String, Vec<String>>>, packs: Option<&[std::path::PathBuf]>) -> bool {
     use crate::ai_bg_cmds::has_file;
-    has_file(model.folder, model.file, Some(model.size), dirs, server) && model.shared.iter().all(|f| has_file(f.folder, f.file, None, dirs, server))
+    has_file(model.folder, model.file, Some(model.size), dirs, server)
+        && model.shared.iter().all(|f| has_file(f.folder, f.file, None, dirs, server))
+        && pack_missing(model, packs).is_empty()
 }
 
 /// How many bytes `model` still has to download.
 #[cfg(not(target_arch = "wasm32"))]
-fn left_to_fetch(model: &UpscaleModel, dirs: &[std::path::PathBuf], server: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> u64 {
+fn left_to_fetch(model: &UpscaleModel, dirs: &[std::path::PathBuf], server: Option<&std::collections::BTreeMap<String, Vec<String>>>, packs: Option<&[std::path::PathBuf]>) -> u64 {
     use crate::ai_bg_cmds::has_file;
     let own = if has_file(model.folder, model.file, Some(model.size), dirs, server) { 0 } else { model.size };
-    own + model.shared.iter().filter(|f| !has_file(f.folder, f.file, None, dirs, server)).map(|f| f.size).sum::<u64>()
+    let nodes: u64 = pack_missing(model, packs).iter().map(|(_, f)| f.size).sum();
+    own + nodes + model.shared.iter().filter(|f| !has_file(f.folder, f.file, None, dirs, server)).map(|f| f.size).sum::<u64>()
+}
+
+/// Each model with the engine folders for its node pack (see [`pack_dirs`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn with_packs(s: &Session) -> Vec<(&'static UpscaleModel, Option<Vec<std::path::PathBuf>>)> {
+    upscale::MODELS.iter().map(|m| (m, m.nodes.and_then(|pack| pack_dirs(s, pack)))).collect()
 }
 
 /// Which of the models are installed, by id. It reads the disk: not for every frame.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn installed(s: &Session) -> Vec<(&'static str, bool)> {
     let (dirs, server) = (crate::ai_enhance_cmds::model_dirs(s), s.ai_setup.record().choices.server_files);
-    upscale::MODELS.iter().map(|m| (m.id, on_disk(m, &dirs, server.as_ref()))).collect()
+    with_packs(s).into_iter().map(|(m, packs)| (m.id, on_disk(m, &dirs, server.as_ref(), packs.as_deref()))).collect()
 }
 
 /// What each model still has to download, by id. It reads the disk: not for every frame.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn to_download(s: &Session) -> Vec<(&'static str, u64)> {
     let (dirs, server) = (crate::ai_enhance_cmds::model_dirs(s), s.ai_setup.record().choices.server_files);
-    upscale::MODELS.iter().map(|m| (m.id, left_to_fetch(m, &dirs, server.as_ref()))).collect()
+    with_packs(s).into_iter().map(|(m, packs)| (m.id, left_to_fetch(m, &dirs, server.as_ref(), packs.as_deref()))).collect()
 }
 
 /// Which of the models are installed, by id: none in the browser.
@@ -438,11 +574,16 @@ fn list_models(s: &mut Session, _: &Value) -> Result<Value> {
             let on = have.iter().any(|(id, yes)| *id == m.id && *yes);
             let kind = match m.kind {
                 upscale::Kind::Network(_) => "network",
-                upscale::Kind::SeedVr2 => "restore",
+                upscale::Kind::SeedVr2 | upscale::Kind::Kandinsky => "restore",
                 upscale::Kind::Supir => "generate",
             };
-            json!({"id": m.id, "name": m.name, "role": m.role, "kind": kind, "file": m.file, "folder": m.folder, "size": m.size,
-                "licence": m.licence, "licenceUrl": m.licence_url, "page": m.page, "nonCommercial": m.non_commercial, "installed": on})
+            let mut out = json!({"id": m.id, "name": m.name, "role": m.role, "kind": kind, "file": m.file, "folder": m.folder, "size": m.size,
+                "licence": m.licence, "licenceUrl": m.licence_url, "page": m.page, "nonCommercial": m.non_commercial, "installed": on,
+                "scales": m.scales(), "creativity": m.has_creativity()});
+            if let Some(pack) = m.nodes {
+                out["nodes"] = json!({"name": pack.name, "page": pack.page(), "commit": pack.commit, "licence": pack.licence});
+            }
+            out
         })
         .collect();
     Ok(json!({"models": models, "default": upscale::DEFAULT, "scales": upscale::SCALES}))
@@ -456,12 +597,27 @@ fn install(s: &mut Session, p: &Value) -> Result<Value> {
     let model = upscale::find(id).ok_or_else(|| bad(cmd, format!("`model` must be {ids}")))?;
     let dirs = crate::ai_enhance_cmds::model_dirs(s);
     let server = s.ai_setup.record().choices.server_files;
-    if on_disk(model, &dirs, server.as_ref()) {
+    let packs = model.nodes.and_then(|pack| pack_dirs(s, pack));
+    if on_disk(model, &dirs, server.as_ref(), packs.as_deref()) {
         return Ok(json!({"model": model.id, "installed": true, "downloaded": false}));
     }
     let shared: Vec<(&'static str, &'static str)> = model.shared.iter().map(|f| (f.folder, f.file)).collect();
-    crate::ai_bg_cmds::fetch_model(s, "Install Upscale Model", model.name, (model.folder, model.file, model.size), &shared, move |path| {
-        json!({"model": model.id, "installed": true, "downloaded": true, "path": path})
+    // The node pack's files, each from the pinned commit with its checksum.
+    let nodes: Vec<(std::path::PathBuf, photocraft_aisetup::manifest::FileEntry)> = match model.nodes {
+        Some(pack) => pack_missing(model, packs.as_deref())
+            .into_iter()
+            .map(|(dest, f)| (dest, photocraft_aisetup::manifest::FileEntry { url: pack.url(f), size: f.size, sha256: f.sha256.to_string(), gated: false }))
+            .collect(),
+        None => Vec::new(),
+    };
+    // An engine of the user's own gets no nodes from LayerShop: they add the pack themselves.
+    let own_engine = model.nodes.filter(|_| packs.is_none()).map(|pack| pack.name);
+    crate::ai_bg_cmds::fetch_model(s, "Install Upscale Model", model.name, (model.folder, model.file, model.size), &shared, nodes, move |path| {
+        let mut out = json!({"model": model.id, "installed": true, "downloaded": true, "path": path});
+        if let Some(name) = own_engine {
+            out["nodes"] = json!(format!("Add the {name} nodes to your ComfyUI (its manager lists them): this model runs on them"));
+        }
+        out
     })
 }
 
@@ -493,7 +649,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: LABEL,
             menu: &[],
             shortcut: None,
-            params: r##"{"target":"layer|image"="layer" (layer: one pixel layer; image: every pixel layer, the canvas growing),"layer":id? (for target layer; the active one without),"scale":2|3|4=2,"result":"image|layer"="image" (for target layer: image grows the canvas and every layer as Image Size does, this layer getting the model's pixels; layer makes the layer alone larger on the same canvas, around its centre),"model":"seedvr2-3b|seedvr2-7b|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"="seedvr2-3b" (SeedVR2 restores detail and keeps faces; the networks are fast; UltraSharp V2 (CC BY-NC-SA 4.0) and SUPIR (non-commercial, invents texture) are for non-commercial use)} → {model,scale,target,result,layers:[id],width,height (the document's, after),tiles}: runs on the local engine a tile at a time, which is started if need be. The model gives the colours; transparency, masks and effects follow resampling or the transform. Any colour mode and depth. A background job (cancellable), one undo step. Models: ai.upscaleModels"##,
+            params: r##"{"target":"layer|image"="layer" (layer: one pixel layer; image: every pixel layer, the canvas growing),"layer":id? (for target layer; the active one without),"scale":2|3|4=2 (kandinsky: 2|4),"result":"image|layer|free"="image" (for target layer: image grows the canvas and every layer as Image Size does, this layer getting the model's pixels; layer makes the layer alone larger on the same canvas, around its centre; free puts the layer onto the box width,height,x,y (px) on the same canvas: the model runs at the smallest of its scales that reaches the box (scale is ignored) and Lanczos takes it the rest of the way, also to another aspect ratio; the box must be larger than the layer),"width":px?,"height":px?,"x":px?,"y":px? (result free: the box),"creativity":0..8=4 (kandinsky only: 0 faithful, keeps faces and fine detail; 8 creative, adds texture),"model":"seedvr2-3b|seedvr2-7b|kandinsky|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"="seedvr2-3b" (SeedVR2 restores detail and keeps faces; Kandinsky ImageSR 2.0 restores from faithful to creative; the networks are fast; UltraSharp V2 (CC BY-NC-SA 4.0) and SUPIR (non-commercial, invents texture) are for non-commercial use)} → {model,scale (the model's),target,result,layers:[id],width,height (the document's, after),tiles,creativity?}: runs on the local engine a tile at a time, which is started if need be. The model gives the colours; transparency, masks and effects follow resampling or the transform. Any colour mode and depth. A background job (cancellable), one undo step. Models: ai.upscaleModels"##,
             enabled: can_upscale,
             run: upscale_cmd,
             journal: false,
@@ -503,7 +659,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Upscale Models",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {models:[{id,name,role,kind ("network": fast, one pass; "restore": SeedVR2; "generate": SUPIR),file,folder,size (bytes),licence,licenceUrl,page,nonCommercial,installed}],default,scales}"##,
+            params: r##"{} → {models:[{id,name,role,kind ("network": fast, one pass; "restore": SeedVR2 and Kandinsky; "generate": SUPIR),file,folder,size (bytes),licence,licenceUrl,page,nonCommercial,installed,scales:[n],creativity (takes one),nodes?:{name,page,commit,licence} (the pinned ComfyUI node pack it runs on)}],default,scales}"##,
             enabled: |_| Ok(()),
             run: list_models,
             journal: false,
@@ -513,7 +669,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Install Upscale Model",
             menu: &[],
             shortcut: None,
-            params: r##"{"model":"seedvr2-3b|seedvr2-7b|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"} → {model,installed:true,downloaded (false: it was there already),path?}: downloads a model, and any file it runs with that is missing (SeedVR2's VAE, SUPIR's SDXL checkpoint), into the engine's models folder with the Local AI setup's downloader: each file is pinned with its checksum, and a stopped download resumes. A background job (cancellable)"##,
+            params: r##"{"model":"seedvr2-3b|seedvr2-7b|kandinsky|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"} → {model,installed:true,downloaded (false: it was there already),path?,nodes? (what to add to a ComfyUI of your own)}: downloads a model, and any file it runs with that is missing (SeedVR2's VAE, SUPIR's SDXL checkpoint, Kandinsky's FLUX VAE), into the engine's models folder with the Local AI setup's downloader: each file is pinned with its checksum, and a stopped download resumes. Kandinsky also gets its node pack (KSR-Unofficial, pinned by commit and checksum) in the engine the setup installed, which then restarts. A background job (cancellable)"##,
             enabled: can_install,
             run: install,
             journal: false,

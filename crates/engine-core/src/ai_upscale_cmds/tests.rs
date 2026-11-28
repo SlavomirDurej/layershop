@@ -165,3 +165,46 @@ fn a_locked_layer_alone_is_refused_before_the_model_runs() {
     assert!(fake.queued.lock().unwrap().is_empty());
     assert!(s.execute("ai.upscale", json!({"target": "image", "result": "layer"})).is_err(), "the whole image always grows");
 }
+
+#[test]
+fn a_free_scale_runs_the_model_at_the_scale_that_reaches_the_box_and_fills_it() {
+    // 2.5× wide and 3× tall: the model makes 3×, and resampling takes it onto the box.
+    let fake = FakeEngine::new(3, &[[0, 255, 0]]);
+    let mut s = session(&fake, 80, 40, Rect::new(30, 15, 50, 25), json!({}));
+    let r = s.execute("ai.upscale", json!({"result": "free", "x": 5, "y": 4, "width": 50, "height": 30, "model": "nomos-span"})).unwrap();
+    assert_eq!((r["scale"].as_u64(), r["result"].as_str(), r["width"].as_u64()), (Some(3), Some("free"), Some(80)), "{r}");
+    let b = layer_bounds(&s);
+    assert!((b.x0 - 5).abs() <= 1 && (b.y0 - 4).abs() <= 1 && (b.x1 - 55).abs() <= 1 && (b.y1 - 34).abs() <= 1, "on the box: {b:?}");
+    let inside = rgba_at(&s, 30, 19);
+    assert!(inside[1] > 0.95 && inside[0] < 0.05 && inside[3] > 0.99, "the model's green: {inside:?}");
+    let edge = rgba_at(&s, 6, 5);
+    assert!(edge[1] > 0.9 && edge[3] > 0.9, "its colours reach the box's edge: {edge:?}");
+}
+
+#[test]
+fn a_free_scale_no_larger_than_the_layer_is_refused_before_the_model_runs() {
+    let fake = FakeEngine::new(2, &[[0, 0, 0]]);
+    let mut s = session(&fake, 80, 40, Rect::new(30, 15, 50, 25), json!({}));
+    let e = s.execute("ai.upscale", json!({"result": "free", "x": 0, "y": 0, "width": 20, "height": 10})).unwrap_err().to_string();
+    assert!(e.contains("larger"), "{e}");
+    assert!(s.execute("ai.upscale", json!({"result": "free", "width": 40})).is_err(), "the box needs all four");
+    assert!(fake.queued.lock().unwrap().is_empty());
+}
+
+#[test]
+fn kandinsky_makes_two_or_four_at_the_creativity_asked() {
+    let fake = FakeEngine::new(4, &[[10, 20, 30]]);
+    let mut s = session(&fake, 32, 32, Rect::new(0, 0, 32, 32), json!({}));
+    let e = s.execute("ai.upscale", json!({"model": "kandinsky", "scale": 3})).unwrap_err().to_string();
+    assert!(e.contains("2 or 4"), "{e}");
+    assert!(s.execute("ai.upscale", json!({"model": "kandinsky", "scale": 4, "creativity": 9})).is_err(), "past the calibrated levels");
+    let r = s.execute("ai.upscale", json!({"model": "kandinsky", "scale": 4, "creativity": 1})).unwrap();
+    assert_eq!(r["creativity"].as_u64(), Some(1));
+    let sent = fake.queued.lock().unwrap()[0].clone();
+    assert_eq!((sent["4"]["class_type"].as_str(), &sent["4"]["inputs"]["creativity"], &sent["4"]["inputs"]["upscale_factor"]), (Some("KandinskySRUpscale"), &json!(1), &json!("4")));
+    // A free scale of 2.5× with it runs at 4×, its next scale up.
+    let fake = FakeEngine::new(4, &[[10, 20, 30]]);
+    let mut s = session(&fake, 80, 40, Rect::new(30, 15, 50, 25), json!({}));
+    let r = s.execute("ai.upscale", json!({"model": "kandinsky", "result": "free", "x": 15, "y": 7, "width": 50, "height": 25})).unwrap();
+    assert_eq!(r["scale"].as_u64(), Some(4));
+}

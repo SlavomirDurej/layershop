@@ -44,6 +44,13 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             groups.position = true;
             groups.size = true;
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
+        } else if let Some(ai) = &t.ai_scale {
+            // AI Upscale's box: the same groups, and what Enter will run.
+            let mut groups = TransformGroups::NONE;
+            groups.reference = true;
+            groups.position = true;
+            groups.size = true;
+            bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::ai_gen_ui::upscale::box_note(ui, &t, ai)));
         }
         if let Some((values, on_type)) = &warp {
             bar = bar.warp_fields(BarSlot::new(|ui| {

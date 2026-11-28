@@ -29,7 +29,7 @@ mod options_bar;
 mod preview;
 mod warp;
 
-pub(crate) use begin::begin_content_aware;
+pub(crate) use begin::{begin_ai_scale, begin_content_aware};
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
@@ -276,6 +276,12 @@ pub const LOCKED: &str = "Could not complete the Free Transform command because 
 
 /// Why Edit › Transform's modes and Warp refuse while Content-Aware Scale's box is open.
 pub const CAS_ONLY_SCALES: &str = "Content-Aware Scale only scales: commit or cancel it first";
+pub const AI_ONLY_SCALES: &str = "The AI Upscale box only scales: press Enter to upscale, or Esc to cancel it";
+
+/// Why the scale-only box `t` refuses another transform.
+pub(crate) fn only_scales(t: &FreeTransform) -> &'static str {
+    if t.ai_scale.is_some() { AI_ONLY_SCALES } else { CAS_ONLY_SCALES }
+}
 
 #[cfg(test)]
 pub(crate) fn corners(r: [f64; 4]) -> [[f64; 2]; 4] {
