@@ -15,6 +15,9 @@ pub const ARTCRAFT_WEBSITE: &str = "https://getartcraft.com";
 pub const APP_PAGE: &str = "https://layershop.aardvarkstudios.net";
 /// The Home screen's Learn item: LayerShop's guides.
 pub const TUTORIALS: &str = "https://layershop.aardvarkstudios.net/learn/";
+/// The AI Upscale guide: the models compared side by side, their speed and licences. The Upscale
+/// tab's model card and Preferences › Generative AI › Upscale link to it.
+pub const UPSCALE_GUIDE: &str = "https://layershop.aardvarkstudios.net/upscale/";
 pub const GITHUB: &str = "https://github.com/SlavomirDurej/layershop";
 pub const ISSUES: &str = "https://github.com/SlavomirDurej/layershop/issues";
 

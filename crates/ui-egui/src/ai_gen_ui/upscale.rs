@@ -470,11 +470,13 @@ fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, label: &str, value:
 }
 
 /// What the chosen model is for, in a card with an info mark; a model only for non-commercial use
-/// adds a warning line with its licence.
-fn model_note(ui: &mut egui::Ui, model: &UpscaleModel) {
+/// adds a warning line with its licence. Below, a link to the guide that compares the models;
+/// returns its click.
+fn model_note(ui: &mut egui::Ui, model: &UpscaleModel) -> bool {
     let t = Tokens::get(ui.ctx());
     ui.add_space(8.0);
     let stroke = Stroke::new(1.0, if model.non_commercial { t.warning } else { t.card_border });
+    let mut guide = false;
     egui::Frame::new().fill(t.card).stroke(stroke).corner_radius(t.radius).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         note_line(ui, "info", t.accent_text, tr(model.role), t.text_dim);
@@ -482,8 +484,37 @@ fn model_note(ui: &mut egui::Ui, model: &UpscaleModel) {
             ui.add_space(6.0);
             note_line(ui, "triangle-alert", t.warning, &format!("{} ({})", tr("Non-commercial use only"), model.licence), t.warning);
         }
+        ui.add_space(6.0);
+        // Under the role's text, past the info mark.
+        guide = guide_link(ui, 23.0);
     });
     ui.add_space(12.0);
+    guide
+}
+
+/// "Compare the models" with an outward arrow: a link to the guide on the website, which shows
+/// every model's results side by side with their speed. Short, to fit the panel at its narrowest;
+/// the name and the tooltip say more. Returns its click.
+fn guide_link(ui: &mut egui::Ui, indent: f32) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let text = tr("Compare the models");
+    let r = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(indent);
+            let r = ui.add(egui::Label::new(RichText::new(text).color(t.accent_text).size(11.5).underline()).sense(egui::Sense::click()));
+            widgets::icon(ui, "external-link", 12.0, t.accent_text);
+            r
+        })
+        .inner;
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect.expand(2.0), t.radius_sm, Stroke::new(1.0, t.accent), egui::StrokeKind::Outside);
+    }
+    let more = tr("Every model's results side by side, with its speed and licence, on the website");
+    let name = format!("{text}: {more}");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &name));
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(more);
+    r.clicked()
 }
 
 /// An icon and the text beside it, wrapped under itself.
@@ -630,7 +661,9 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     model_row(app, ui, busy);
     let picked = app.ui.ai_gen.upscale.model != was;
     let model = app.ui.ai_gen.upscale.chosen();
-    model_note(ui, model);
+    if model_note(ui, model) {
+        crate::links::open(app, &ui.ctx().clone(), crate::links::UPSCALE_GUIDE);
+    }
     let before = app.ui.ai_gen.upscale.clone();
     let mut st = before.clone();
     // A model with other scales takes the nearest of its own at or above.
@@ -983,6 +1016,10 @@ pub(super) fn page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<S
     wrapped(ui, tr("AI Gen › Edit › Upscale and Image › AI Upscale make pictures 2, 3 or 4 times larger on this computer, with detail a model adds instead of the blur of resampling. Nothing is uploaded."), t.text_dim, 13.0);
     ui.add_space(4.0);
     wrapped(ui, tr("Free Transform's AI toggle upscales with the installed model whose button is filled."), t.text_faint, 11.5);
+    ui.add_space(4.0);
+    if guide_link(ui, 0.0) {
+        f.insert(OPEN_URL.into(), json!(crate::links::UPSCALE_GUIDE));
+    }
     ui.add_space(10.0);
     let mut s: upscale::UpscaleSettings = ai.get("upscale").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     // The chosen model, else the first installed: what the toggle runs.

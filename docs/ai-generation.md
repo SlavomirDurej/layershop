@@ -517,8 +517,9 @@ with ComfyUI (Kandinsky ImageSR on a pinned node pack, below); nothing is upload
 it away. Image › AI Upscale… opens the tab on the whole image.
 
 Under the model menu, a card says what the chosen model is for; a non-commercial one adds a warning
-line with its licence. Errors on the AI pages and in the setup show on a dark red card with an
-alert mark (white text, at least 7:1 contrast), selectable to copy.
+line with its licence, and **Compare the models** opens the website's guide to them
+(`links::UPSCALE_GUIDE`; also on the Preferences page). Errors on the AI pages and in the setup
+show on a dark red card with an alert mark (white text, at least 7:1 contrast), selectable to copy.
 
 A running AI job's bar fills only while its message counts the work ("step 6 of 20", "tile 3 of
 6"). Starting the engine, loading a model and waiting on a server can't say how far they are: the
