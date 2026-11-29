@@ -210,6 +210,18 @@ fn kandinsky_makes_two_or_four_at_the_creativity_asked() {
 }
 
 #[test]
+fn a_picture_under_the_models_smallest_side_is_upscaled_with_a_warning() {
+    let run = |side: u32, model: &str| {
+        let fake = FakeEngine::new(2, &[[10, 20, 30]]);
+        let mut s = session(&fake, side, side, Rect::new(0, 0, side as i32, side as i32), json!({}));
+        s.execute("ai.upscale", json!({"model": model, "scale": 2})).unwrap()
+    };
+    assert!(run(100, "steppe")["warning"].as_str().unwrap().contains("SeedVR2"));
+    assert!(run(300, "steppe").get("warning").is_none());
+    assert!(run(100, "seedvr2-3b").get("warning").is_none(), "only a model with a smallest side warns");
+}
+
+#[test]
 fn a_faint_haze_over_the_canvas_is_not_what_the_layer_shows() {
     // A cut-out that left 1 % opacity everywhere: the model is sent the object, not the canvas.
     let fake = FakeEngine::new(2, &[[0, 255, 0]]);

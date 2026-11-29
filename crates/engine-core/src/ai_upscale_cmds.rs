@@ -2,8 +2,8 @@
 //! engine, with detail they add rather than the blur of resampling.
 //!
 //! - `ai.upscale` runs as a background job, one undo step. It upscales one pixel layer or every
-//!   pixel layer of the image (`target`), 2, 3 or 4 times (`scale`; Kandinsky ImageSR makes 2 or
-//!   4, at a `creativity`). For one layer, `result` says what grows: the whole image (the
+//!   pixel layer of the image (`target`), 2, 3 or 4 times (`scale`; Kandinsky ImageSR and Steppe
+//!   make 2 or 4, Kandinsky at a `creativity`). For one layer, `result` says what grows: the whole image (the
 //!   default: the canvas and every layer scale as Image Size does, and this layer gets the
 //!   model's pixels), the layer alone, larger on the same canvas around its centre, as Free
 //!   Transform would make it, or (`free`) the layer onto a box of any size: the model runs at the
@@ -16,8 +16,9 @@
 //!   answer is written back in the layer's own.
 //! - `ai.upscaleModels` lists the models and which are installed; `ai.upscaleInstall`
 //!   downloads one, with the Local AI setup's downloader and the checksums of its manifest.
-//!   Kandinsky ImageSR also gets its node pack, pinned in [`photocraft_aigen::upscale::KSR_NODES`],
-//!   into each engine the setup installed; the engine is restarted to load it.
+//!   Kandinsky ImageSR and Steppe also get their node packs, pinned in
+//!   [`photocraft_aigen::upscale`], into each engine the setup installed; the engine is restarted
+//!   to load them.
 //!
 //! Sending the colours with the empty part filled and taking transparency from the layer is the
 //! approach of Daniel's upscale proposal (PR #13 of the fork), reused with his permission.
@@ -438,6 +439,11 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     crate::ai_bg_cmds::refresh_engine_paths(s)?;
+    // Said in the result: it runs all the same, but what comes back may be distorted.
+    let small = sources.iter().find(|src| model.too_small((src.area.width(), src.area.height()))).map(|src| {
+        let min = model.min_side().unwrap_or_default();
+        format!("\u{201c}{}\u{201d} is {} \u{d7} {} px: under {min} px {} can distort faces. SeedVR2 handles small pictures", src.name, src.area.width(), src.area.height(), model.name)
+    });
     let ai = settings(s);
     let server = s.ai.server.clone();
     let tiles: usize = sources
@@ -522,6 +528,9 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             });
             if model.has_creativity() {
                 out["creativity"] = json!(creativity);
+            }
+            if let Some(warning) = small {
+                out["warning"] = json!(warning);
             }
             Ok(out)
         },
@@ -619,12 +628,15 @@ fn list_models(s: &mut Session, _: &Value) -> Result<Value> {
             let on = have.iter().any(|(id, yes)| *id == m.id && *yes);
             let kind = match m.kind {
                 upscale::Kind::Network(_) => "network",
-                upscale::Kind::SeedVr2 | upscale::Kind::Kandinsky => "restore",
+                upscale::Kind::SeedVr2 | upscale::Kind::Kandinsky | upscale::Kind::Steppe => "restore",
                 upscale::Kind::Supir => "generate",
             };
             let mut out = json!({"id": m.id, "name": m.name, "role": m.role, "kind": kind, "file": m.file, "folder": m.folder, "size": m.size,
                 "licence": m.licence, "licenceUrl": m.licence_url, "page": m.page, "nonCommercial": m.non_commercial, "installed": on,
                 "scales": m.scales(), "creativity": m.has_creativity()});
+            if let Some(min) = m.min_side() {
+                out["minSide"] = json!(min);
+            }
             if let Some(pack) = m.nodes {
                 out["nodes"] = json!({"name": pack.name, "page": pack.page(), "commit": pack.commit, "licence": pack.licence});
             }
@@ -694,7 +706,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: LABEL,
             menu: &[],
             shortcut: None,
-            params: r##"{"target":"layer|image"="layer" (layer: one pixel layer; image: every pixel layer, the canvas growing),"layer":id? (for target layer; the active one without),"scale":2|3|4=2 (kandinsky: 2|4),"result":"image|layer|free"="image" (for target layer: image grows the canvas and every layer as Image Size does, this layer getting the model's pixels; layer makes the layer alone larger on the same canvas, around its centre; free puts the layer onto the box width,height,x,y (px) on the same canvas: the model runs at the smallest of its scales that reaches the box (scale is ignored) and Lanczos takes it the rest of the way, also to another aspect ratio; the box must be larger than the layer),"width":px?,"height":px?,"x":px?,"y":px? (result free: the box),"from":[x0,y0,x1,y1]? (result free: the frame mapped onto the box, as a Free Transform box's source frame; without, what the layer shows: its pixels at least 2 % opaque),"creativity":0..8=4 (kandinsky only: 0 faithful, keeps faces and fine detail; 8 creative, adds texture),"model":"seedvr2-3b|seedvr2-7b|kandinsky|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"="seedvr2-3b" (SeedVR2 restores detail and keeps faces; Kandinsky ImageSR 2.0 restores from faithful to creative; the networks are fast; UltraSharp V2 (CC BY-NC-SA 4.0) and SUPIR (non-commercial, invents texture) are for non-commercial use)} → {model,scale (the model's),target,result,layers:[id],width,height (the document's, after),tiles,creativity?}: runs on the local engine a tile at a time, which is started if need be. The model gives the colours; transparency, masks and effects follow resampling or the transform. Any colour mode and depth. A background job (cancellable), one undo step. Models: ai.upscaleModels"##,
+            params: r##"{"target":"layer|image"="layer" (layer: one pixel layer; image: every pixel layer, the canvas growing),"layer":id? (for target layer; the active one without),"scale":2|3|4=2 (kandinsky and steppe: 2|4),"result":"image|layer|free"="image" (for target layer: image grows the canvas and every layer as Image Size does, this layer getting the model's pixels; layer makes the layer alone larger on the same canvas, around its centre; free puts the layer onto the box width,height,x,y (px) on the same canvas: the model runs at the smallest of its scales that reaches the box (scale is ignored) and Lanczos takes it the rest of the way, also to another aspect ratio; the box must be larger than the layer),"width":px?,"height":px?,"x":px?,"y":px? (result free: the box),"from":[x0,y0,x1,y1]? (result free: the frame mapped onto the box, as a Free Transform box's source frame; without, what the layer shows: its pixels at least 2 % opaque),"creativity":0..8=4 (kandinsky only: 0 faithful, keeps faces and fine detail; 8 creative, adds texture),"model":"seedvr2-3b|seedvr2-7b|kandinsky|steppe|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"="seedvr2-3b" (SeedVR2 restores detail and keeps faces; Kandinsky ImageSR 2.0 restores from faithful to creative; Steppe adds detail in one quick step on the FLUX.2 VAE, weak on small text and faces; the networks are fast; UltraSharp V2 (CC BY-NC-SA 4.0) and SUPIR (non-commercial, invents texture) are for non-commercial use)} → {model,scale (the model's),target,result,layers:[id],width,height (the document's, after),tiles,creativity?,warning? (the picture is under the model's minSide)}: runs on the local engine a tile at a time, which is started if need be. The model gives the colours; transparency, masks and effects follow resampling or the transform. Any colour mode and depth. A background job (cancellable), one undo step. Models: ai.upscaleModels"##,
             enabled: can_upscale,
             run: upscale_cmd,
             journal: false,
@@ -704,7 +716,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Upscale Models",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {models:[{id,name,role,kind ("network": fast, one pass; "restore": SeedVR2 and Kandinsky; "generate": SUPIR),file,folder,size (bytes),licence,licenceUrl,page,nonCommercial,installed,scales:[n],creativity (takes one),nodes?:{name,page,commit,licence} (the pinned ComfyUI node pack it runs on)}],default,scales}"##,
+            params: r##"{} → {models:[{id,name,role,kind ("network": fast, one pass; "restore": SeedVR2, Kandinsky and Steppe; "generate": SUPIR),file,folder,size (bytes),licence,licenceUrl,page,nonCommercial,installed,scales:[n],creativity (takes one),minSide? (px: a picture with a shorter side under it is distorted),nodes?:{name,page,commit,licence} (the pinned ComfyUI node pack it runs on)}],default,scales}"##,
             enabled: |_| Ok(()),
             run: list_models,
             journal: false,
@@ -714,7 +726,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Install Upscale Model",
             menu: &[],
             shortcut: None,
-            params: r##"{"model":"seedvr2-3b|seedvr2-7b|kandinsky|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"} → {model,installed:true,downloaded (false: it was there already),path?,nodes? (what to add to a ComfyUI of your own)}: downloads a model, and any file it runs with that is missing (SeedVR2's VAE, SUPIR's SDXL checkpoint, Kandinsky's FLUX VAE), into the engine's models folder with the Local AI setup's downloader: each file is pinned with its checksum, and a stopped download resumes. Kandinsky also gets its node pack (KSR-Unofficial, pinned by commit and checksum) in the engine the setup installed, which then restarts. A background job (cancellable)"##,
+            params: r##"{"model":"seedvr2-3b|seedvr2-7b|kandinsky|steppe|nomos-webphoto|nomos-hat|realesrgan|nomos-span|ultrasharp-v2|supir"} → {model,installed:true,downloaded (false: it was there already),path?,nodes? (what to add to a ComfyUI of your own)}: downloads a model, and any file it runs with that is missing (SeedVR2's VAE, SUPIR's SDXL checkpoint, Kandinsky's FLUX VAE, Steppe's FLUX.2 VAE), into the engine's models folder with the Local AI setup's downloader: each file is pinned with its checksum, and a stopped download resumes. Kandinsky and Steppe also get their node packs (KSR-Unofficial, ComfyUI-Steppe; pinned by commit and checksum) in the engine the setup installed, which then restarts. A background job (cancellable)"##,
             enabled: can_install,
             run: install,
             journal: false,

@@ -223,6 +223,11 @@
       "size": 8334897976,
       "sha256": "5aa0d25fc9d35e449b659d0c9a5dcb22e2a4fa04032101b95a39da42b32c1be6"
     },
+    "latent_upscale_models/steppe_flux2_200M_1step.safetensors": {
+      "url": "https://huggingface.co/TensorForger/Steppe-Flux.2/resolve/ed6867c62927f79fc6d1d5b3ab0aad33d1e2aa71/steppe_flux_2_200M_1step.safetensors",
+      "size": 385123048,
+      "sha256": "66adb14dab1db5115f3db3d9ee439ca528d630c92734ecc6542c8284b48a092a"
+    },
     "diffusion_models/kandinsky_imagesr_2.0.safetensors": {
       "url": "https://huggingface.co/hmdlsk/Kandinsky-ImageSR-2.0-ComfyUI-Unofficial/resolve/42c2565e8a03ba0ae5d9d496e6714170710eddd0/kandinsky_imagesr_2.0.safetensors",
       "size": 10250310160,

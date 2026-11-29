@@ -513,7 +513,7 @@ rather than the 2048 px it was trained at, so it needs a side-by-side test first
 
 Makes the active pixel layer, or every pixel layer of the image, 2, 3 or 4 times larger on this
 computer, with detail a model adds instead of the blur of resampling. It runs on nodes that ship
-with ComfyUI (Kandinsky ImageSR on a pinned node pack, below); nothing is uploaded. One undo takes
+with ComfyUI (Kandinsky ImageSR and Steppe on pinned node packs, below); nothing is uploaded. One undo takes
 it away. Image › AI Upscale… opens the tab on the whole image.
 
 Under the model menu, a card says what the chosen model is for; a non-commercial one adds a warning
@@ -567,6 +567,7 @@ new size. An image with no pixel layer is refused and pointed at Image Size.
 | SeedVR2 3B (default) | Restores as it enlarges: one diffusion step, faces kept | 3.46 GB, plus its 501 MB VAE | Apache-2.0 |
 | SeedVR2 7B | The same, more faithful; a 12 GB card | 8.33 GB, plus the VAE | Apache-2.0 |
 | Kandinsky ImageSR 2.0 | Restores, 2× or 4×, from faithful to creative; a 12 GB card | 10.25 GB, plus the FLUX.1 VAE (335 MB) | MIT (the VAE Apache-2.0) |
+| Steppe | Adds detail in one quick step on FLUX.2 VAE latents, 2× or 4×; for pictures from 256 px up | 385 MB, plus the FLUX.2 VAE (336 MB) | MIT (the VAE Apache-2.0) |
 | Nomos WebPhoto (RealPLKSR) | Fast: photos from the web or a phone, cleans compression | 30 MB | CC-BY-4.0 |
 | Nomos HAT-L | Fast: the sharpest of the networks, slower than the others | 165 MB | CC-BY-4.0 |
 | Real-ESRGAN x4plus | Fast: anything, on a small card | 67 MB | BSD-3-Clause |
@@ -592,8 +593,9 @@ and `KandinskySRUpscale`, on ComfyUI's own memory management, no Python packages
 weights are hmdlsk's single-file merge of the official release, byte for byte, and the VAE is the
 FLUX.1 one Z-Image already pins.
 
-This is the one install that adds code to the engine. Its files come from `raw.githubusercontent.com`,
-which the downloader allows beside Hugging Face and GitHub releases; each is checked against its pin. The fork owner chose it (2026-11-28) over a
+Its node pack is one of the two installs that add code to the engine (Steppe's is the other). Its
+files come from `raw.githubusercontent.com`, which the downloader allows beside Hugging Face and
+GitHub releases; each is checked against its pin. The fork owner chose it (2026-11-28) over a
 GPL-3.0 pack, which the clean-room rule keeps us from reading. The pack is pinned in
 `photocraft_aigen::upscale::KSR_NODES`: one commit, and each of its ten runtime files with its size
 and SHA-256 (pictures, workflows and tools are not installed). It was read before it was pinned: it
@@ -605,9 +607,29 @@ with the nodes; an engine upgrade shows Kandinsky as not installed until Install
 again. A ComfyUI of the user's own gets no nodes from LayerShop: Install says to add KSR-Unofficial
 with its manager, and a run without it says so too.
 
+**Steppe** (TensorForger, November 2026, MIT) is a small generative upscaler that works on the
+latents of the FLUX.2 VAE rather than on pixels. The engine encodes the tile (`VAEEncode`), runs one
+`SteppeUpscaleLatent` pass for 2× or two on the latent for 4×, and decodes once (`VAEDecode`; a
+tiled decode took about three times as long).
+Each pass is one step at the maker's recommended detail (`hff` 0.9); there is no slider. The answer
+drifts in colour and contrast, so it is matched back to the picture's in Lab, as SeedVR2's is. It uses the
+200M one-step weights and runs on its maker's node pack **ComfyUI-Steppe** (MIT), pinned in
+`photocraft_aigen::upscale::STEPPE_NODES` and installed as Kandinsky's is. The pack was read before
+it was pinned: it imports only torch, safetensors and ComfyUI. It would reach Hugging Face to fetch
+a missing released model, or to look for a newer one whenever a file under its released name is
+loaded, so the weights are saved as `latent_upscale_models/steppe_flux2_200M_1step.safetensors`,
+a name of LayerShop's own, and it does neither.
+
+What it does here (2026-11-29, one portrait): from 256 px up it keeps a face; on a 128 px one it
+breaks the eyes, nose and mouth, at 2× as at 4×, where SeedVR2 restores them. Enlarging such a
+picture first only gives a blur. So under 256 px on its shorter side (`UpscaleModel::min_side`)
+the panel's model card and Free Transform's note warn, and `ai.upscale` returns a `warning`; it
+runs all the same. The maker reports that small text is a weak spot too (not tried
+here).
+
 **How a layer is sent.** A model has no transparency and a card has a limit, so the engine sends
 the layer a tile at a time: up to 4096 px of answer for a network (ComfyUI tiles again inside),
-2048 for SeedVR2, 1280 for SUPIR. Tiles overlap by 16 px (networks) or 32 px (diffusion) of the
+2048 for SeedVR2 and Steppe, 1280 for SUPIR. Tiles overlap by 16 px (networks) or 32 px (diffusion) of the
 picture sent, are blended across the overlap, and are sent at the same seed. Each tile is the
 layer's colours with its empty part filled by the colours around it, its sides padded to multiples
 of 16 so neither SeedVR2 nor SDXL changes its size. The model's answer gives only the colours:
@@ -617,9 +639,9 @@ sees 8-bit sRGB, and its colours are written back in the layer's own mode and de
 image, only what shows on the canvas goes to the model; pixels past the canvas are resampled.
 
 The models are installed from Preferences › Generative AI › Upscale, pinned with checksums in the
-setup's manifest (they are not in the wizard's presets). The engine reads two more folders for
-them, `upscale_models` and `model_patches`; an engine installed before gets its model paths
-rewritten on the first upscale, as Remove BG does.
+setup's manifest (they are not in the wizard's presets). The engine reads three more folders for
+them, `upscale_models`, `model_patches` and `latent_upscale_models`; an engine installed before
+gets its model paths rewritten on the first upscale, as Remove BG does.
 
 UltraSharp V2 and SUPIR are outside the Craft licence allowlist. They are in this fork at the fork
 owner's decision (2026-11-27), optional and never the default, marked non-commercial in the panel

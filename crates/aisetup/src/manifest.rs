@@ -18,7 +18,8 @@ use crate::{Error, Result};
 /// The manifest format this build reads.
 pub const VERSION: u32 = 1;
 /// The folders of a ComfyUI `models` directory a file may go to.
-pub const FOLDERS: [&str; 9] = ["diffusion_models", "text_encoders", "vae", "checkpoints", "loras", "controlnet", "background_removal", "upscale_models", "model_patches"];
+pub const FOLDERS: [&str; 10] =
+    ["diffusion_models", "text_encoders", "vae", "checkpoints", "loras", "controlnet", "background_removal", "upscale_models", "model_patches", "latent_upscale_models"];
 /// ComfyUI's older names for two of [`FOLDERS`], which it still reads as those (models folders
 /// made for older versions keep their diffusion models in `unet`).
 pub const LEGACY_FOLDERS: [(&str, &str); 2] = [("diffusion_models", "unet"), ("text_encoders", "clip")];

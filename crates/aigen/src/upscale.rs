@@ -1,6 +1,6 @@
 //! Upscaling on the local engine (ComfyUI), with nodes that ship with it.
 //!
-//! Three kinds of model make a picture larger:
+//! These kinds of model make a picture larger:
 //!
 //! - **Upscaling networks** (Real-ESRGAN, Phips' Nomos models, UltraSharp V2) run in one pass on
 //!   `ImageUpscaleWithModel`. They are fast and never invent a face: what they add is edge and
@@ -10,15 +10,18 @@
 //!   detail and stays close to the picture. Its colours are matched back to the picture's own.
 //! - **Kandinsky ImageSR 2.0** is a one-step diffusion model too, 2× or 4×, with a calibrated
 //!   control from faithful (keeps faces and fine detail) to creative (adds texture). ComfyUI has
-//!   no nodes of its own for it: it runs on the KSR-Unofficial node pack ([`KSR_NODES`]), the one
-//!   install that adds code to the engine, pinned file by file.
+//!   no nodes of its own for it: it runs on the KSR-Unofficial node pack ([`KSR_NODES`]).
+//! - **Steppe** (TensorForger) is a small one-step generative upscaler that works on the FLUX.2
+//!   VAE's latents, 2× a pass: the picture is encoded, upscaled once or twice and decoded. It
+//!   runs on its maker's node pack ([`STEPPE_NODES`]).
 //! - **SUPIR** paints new texture with SDXL under the picture's control: the most detail, and the
 //!   most change. It is optional and non-commercial.
 //!
 //! The engine sends one tile at a time ([`tile_side`]): a whole picture at four times its size
 //! would be too large for the graphics card and for one answer. The weights are pinned with
-//! checksums in the Local AI setup's manifest; Kandinsky's node pack is pinned here, by commit and
-//! checksum, and installed only with Kandinsky.
+//! checksums in the Local AI setup's manifest. The two node packs, the only installs that add code
+//! to the engine, are pinned here, file by file with commit and checksum, and each is installed
+//! only with its model.
 //!
 //! The way the picture is sent and transparency rebuilt follows Daniel's upscale proposal
 //! (PR #13 of the fork), with his permission.
@@ -73,6 +76,8 @@ const CLIENT: &str = "photocraft-upscale";
 const UPLOAD: &str = "photocraft_upscale.png";
 /// The seed every tile is rendered with, so neighbouring tiles agree.
 const SEED: u64 = 42;
+/// Steppe's target amount of fine detail, 0 to 1 (its `hff`): the maker's recommended value.
+const STEPPE_DETAIL: f64 = 0.9;
 /// What SUPIR is asked for, the same for every picture: it describes quality, not content.
 const SUPIR_PROMPT: &str = "high quality, highly detailed, sharp focus, clean, natural texture, professional photograph";
 const SUPIR_NEGATIVE: &str = "blurry, low quality, out of focus, jpeg artifacts, noise, oversmoothed, painting, cartoon, deformed, watermark, text";
@@ -88,6 +93,8 @@ pub enum Kind {
     Supir,
     /// Kandinsky ImageSR 2.0 on the KSR-Unofficial nodes: one step, 2× or 4×, with a creativity.
     Kandinsky,
+    /// Steppe on its own nodes: one step on FLUX.2 VAE latents, 2× a pass, 4× in two.
+    Steppe,
 }
 
 /// `integrations.ai.upscale` in the preferences: AI upscaling in Free Transform.
@@ -173,6 +180,34 @@ pub const KSR_NODES: NodePack = NodePack {
     ],
 };
 
+/// TensorForger's ComfyUI-Steppe (MIT): Steppe's latent upscaler on ComfyUI's own memory
+/// management, with no Python packages of its own. Reviewed at this commit (2026-11-29): it
+/// imports only torch, safetensors and ComfyUI, and loads weights with safetensors. It reaches the
+/// network (huggingface_hub) only to fetch a released model that is missing, or, for a weight file
+/// under its released name, to look for a newer one: the weights are saved under LayerShop's own
+/// name, so it does neither. A new commit is reviewed again before it is pinned.
+pub const STEPPE_NODES: NodePack = NodePack {
+    name: "ComfyUI-Steppe",
+    folder: "ComfyUI-Steppe",
+    repo: "TensorForger/ComfyUI-Steppe",
+    commit: "df0ab4ba218e5b7509a6c30ecf0db55a0b17ab83",
+    licence: "MIT",
+    files: &[
+        PackFile { path: "__init__.py", size: 132, sha256: "4c0f96b0f0006df5a559d09d44b8d521a32d7992383223310b5ba2a3f88e3e42" },
+        PackFile { path: "nodes.py", size: 15_573, sha256: "3f2ecada467a8a29fd35fcc8d4c0889691108408912b34ea5eafe4bfc28e9c27" },
+        PackFile { path: "steppe/__init__.py", size: 1_173, sha256: "ac930ae845a95ee9a0d2b60424376ebfe85d7bbefe781567f892add6a683f718" },
+        PackFile { path: "steppe/catalog.py", size: 4_398, sha256: "99f5b803d6acb163e4defbd9fce1a8ac2788d8f833120109c761ac65e9e1d4ae" },
+        PackFile { path: "steppe/flux_transformer.py", size: 16_924, sha256: "5d09b9a8e38bd54d4b900d7dccb62857a07e4a2c742708397f761ae449e603d7" },
+        PackFile { path: "steppe/hff.py", size: 3_725, sha256: "e6f5cf4d795ebb612138b7fd1525d4289875d37b78e7221ec0fa1a3cfdfdb04b" },
+        PackFile { path: "steppe/latent_spaces.py", size: 5_347, sha256: "1110fee43c64ecbaf3f0da22e0b0875ce4d602444b7aca19962afb9e2743d237" },
+        PackFile { path: "steppe/model.py", size: 8_341, sha256: "6b5a282a06da64a45e889169a3003ef32a87f0b583fb3e7e53ceb86608404faa" },
+        PackFile { path: "steppe/sampling.py", size: 11_486, sha256: "3a09881aee5f0f3a2d3c106952c12d232e1ca716f9d49b47b75983dfb341169c" },
+        PackFile { path: "steppe/wan_transformer.py", size: 23_089, sha256: "e2bbb2fa77e26fda7d44c0d23a6677428b7e984674b7010680429113eddc732d" },
+        PackFile { path: "LICENSE", size: 1_069, sha256: "a4ad169ad362f28bac97c03ebec4fbb520b9f51a4a3ad8770672ad9bcdf06767" },
+        PackFile { path: "NOTICE", size: 1_455, sha256: "ee5c699111de60ab30102630df03953be1a3dcaf7b8ef13435afc9c618882ece" },
+    ],
+};
+
 /// A model upscaling can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpscaleModel {
@@ -212,9 +247,20 @@ impl UpscaleModel {
     /// The scales it makes.
     pub fn scales(&self) -> &'static [u32] {
         match self.kind {
-            Kind::Kandinsky => &TWO_AND_FOUR,
+            Kind::Kandinsky | Kind::Steppe => &TWO_AND_FOUR,
             _ => &SCALES,
         }
+    }
+
+    /// The shortest side a picture needs: under it the model distorts what it is sent (faces
+    /// first). Steppe was trained on 256 px and up.
+    pub fn min_side(&self) -> Option<u32> {
+        (self.kind == Kind::Steppe).then_some(256)
+    }
+
+    /// Is a picture of `size` too small for it ([`Self::min_side`])?
+    pub fn too_small(&self, size: (u32, u32)) -> bool {
+        self.min_side().is_some_and(|min| size.0.min(size.1) < min)
     }
 
     /// Does it take a creativity ([`CREATIVITY`])?
@@ -235,12 +281,14 @@ impl UpscaleModel {
 const SEEDVR2_VAE: [Shared; 1] = [Shared { folder: "vae", file: "seedvr2_ema_vae_fp16.safetensors", size: 501_324_814 }];
 /// The FLUX.1 autoencoder Kandinsky ImageSR was trained with (FLUX and Z-Image use it too).
 const FLUX_VAE: [Shared; 1] = [Shared { folder: "vae", file: "ae.safetensors", size: 335_304_388 }];
+/// The FLUX.2 autoencoder, whose latents Steppe upscales (Remove BG and several models use it too).
+const FLUX2_VAE: [Shared; 1] = [Shared { folder: "vae", file: "flux2-vae.safetensors", size: 336_213_556 }];
 /// The SDXL checkpoint SUPIR controls.
 const SUPIR_BASE: [Shared; 1] = [Shared { folder: "checkpoints", file: "sd_xl_base_1.0.safetensors", size: 6_938_078_334 }];
 
 /// Every model, in the order the panel and the settings list them: the free ones first, the
 /// default at their head.
-pub const MODELS: [UpscaleModel; 9] = [
+pub const MODELS: [UpscaleModel; 10] = [
     UpscaleModel {
         id: DEFAULT,
         name: "SeedVR2 3B",
@@ -285,6 +333,22 @@ pub const MODELS: [UpscaleModel; 9] = [
         shared: &FLUX_VAE,
         non_commercial: false,
         nodes: Some(&KSR_NODES),
+    },
+    UpscaleModel {
+        id: "steppe",
+        name: "Steppe",
+        role: "Pictures from 256 px up, 2× or 4×: adds detail in one quick step. On smaller ones it distorts faces: use SeedVR2.",
+        kind: Kind::Steppe,
+        folder: "latent_upscale_models",
+        // The released file under a name of LayerShop's own (see STEPPE_NODES).
+        file: "steppe_flux2_200M_1step.safetensors",
+        size: 385_123_048,
+        licence: "MIT",
+        licence_url: "https://huggingface.co/TensorForger/Steppe-Flux.2",
+        page: "https://github.com/TensorForger/ComfyUI-Steppe",
+        shared: &FLUX2_VAE,
+        non_commercial: false,
+        nodes: Some(&STEPPE_NODES),
     },
     UpscaleModel {
         id: "nomos-webphoto",
@@ -389,7 +453,7 @@ pub fn find(id: &str) -> Option<&'static UpscaleModel> {
 pub fn tile_side(model: &UpscaleModel, scale: u32) -> u32 {
     let answer = match model.kind {
         Kind::Network(_) => 4096,
-        Kind::SeedVr2 => 2048,
+        Kind::SeedVr2 | Kind::Steppe => 2048,
         Kind::Supir => 1280,
         // Its node cuts 1024 px tiles of its own and blends them.
         Kind::Kandinsky => 4096,
@@ -481,6 +545,33 @@ pub fn workflow(model: &UpscaleModel, image: &str, size: (u32, u32), pass: Pass)
             }});
             "4"
         }
+        Kind::Steppe => {
+            nodes["2"] = json!({"class_type": "VAELoader", "inputs": {"vae_name": model.shared[0].file}});
+            nodes["3"] = json!({"class_type": "VAEEncode", "inputs": {"pixels": link("1", 0), "vae": link("2", 0)}});
+            nodes["4"] = json!({"class_type": "SteppeLoadUpscaler", "inputs": {"model_name": model.file, "dtype": "auto"}});
+            let doubled = |latent: Value| {
+                json!({"class_type": "SteppeUpscaleLatent", "inputs": {
+                    "upscaler": link("4", 0), "latent": latent, "spatial": true, "temporal": false,
+                    "hff": STEPPE_DETAIL, "guidance": 1.0, "steps": 0, "seed": SEED,
+                }})
+            };
+            nodes["5"] = doubled(link("3", 0));
+            // A pass doubles: 4× is a second one on the latent, decoded once.
+            let last = if scale == 4 {
+                nodes["6"] = doubled(link("5", 0));
+                "6"
+            } else {
+                "5"
+            };
+            // A plain decode: tiled, it took about three times as long at 2048 px (ComfyUI falls back
+            // to tiles by itself when the card runs out of memory).
+            nodes["7"] = json!({"class_type": "VAEDecode", "inputs": {"samples": link(last, 0), "vae": link("2", 0)}});
+            // Steppe drifts in colour and contrast: match it back to the picture's own, as SeedVR2's
+            // is (a core node, whatever its name says).
+            nodes["8"] = resized(size, scale, link("1", 0));
+            nodes["9"] = json!({"class_type": "SeedVR2PostProcessing", "inputs": {"images": link("7", 0), "original_resized_images": link("8", 0), "color_correction_method": "lab"}});
+            "9"
+        }
     };
     nodes["99"] = json!({"class_type": "PreviewImage", "inputs": {"images": link(out, 0)}});
     nodes
@@ -504,6 +595,7 @@ fn explained(model: &UpscaleModel, e: Error) -> Error {
                 Kind::SeedVr2 => "SeedVR2",
                 Kind::Supir => "SUPIR",
                 Kind::Kandinsky => "Kandinsky ImageSR",
+                Kind::Steppe => "Steppe",
             }
         )),
         Error::Server(msg) if ["model_name", "unet_name", "vae_name", "ckpt_name", "\"name\"", "name:", model.file].iter().any(|w| msg.contains(w)) => Error::Server(format!(
@@ -658,6 +750,24 @@ mod tests {
         assert!(pack.url(&pack.files[1]).ends_with(&format!("{}/nodes.py", pack.commit)) && pack.commit.len() == 40);
         assert!(pack.files.iter().all(|f| f.sha256.len() == 64), "every file is pinned");
         assert!(MODELS.iter().filter(|m| m.nodes.is_some()).all(|m| !m.non_commercial));
+    }
+
+    #[test]
+    fn steppe_doubles_the_latent_once_or_twice_decodes_the_last_and_matches_its_colours() {
+        let m = find("steppe").unwrap();
+        assert_eq!(m.scales(), &[2, 4]);
+        let two = workflow(m, "in.png", (64, 32), Pass::at(2));
+        assert_eq!(two["5"]["inputs"]["latent"], json!(["3", 0]), "the encoded picture");
+        assert!(two.get("6").is_none());
+        assert_eq!(two["7"]["inputs"]["samples"], json!(["5", 0]));
+        let four = workflow(m, "in.png", (64, 32), Pass::at(4));
+        assert_eq!(four["6"]["inputs"]["latent"], json!(["5", 0]));
+        assert_eq!(four["7"]["inputs"]["samples"], json!(["6", 0]));
+        assert_eq!((&four["9"]["inputs"]["images"], &four["9"]["inputs"]["original_resized_images"]), (&json!(["7", 0]), &json!(["8", 0])));
+        assert_eq!((&four["8"]["inputs"]["width"], &four["8"]["inputs"]["height"]), (&json!(256), &json!(128)));
+        assert_eq!(four["99"]["inputs"]["images"], json!(["9", 0]));
+        // Under its released name the node pack would ask Hugging Face for a newer file on every load.
+        assert_ne!(four["4"]["inputs"]["model_name"], "steppe_flux_2_200M_1step.safetensors");
     }
 
     #[test]

@@ -345,7 +345,13 @@ pub(crate) fn box_note(ui: &mut egui::Ui, t: &FreeTransform, ai: &AiScale) {
     } else if box_params(t, ai).is_err() {
         tr(crate::transform_tool::AI_ONLY_SCALES).to_string()
     } else {
-        format!("{} {}\u{00d7} \u{00b7} {}", model.name, model.scale_for(need), tr("Enter upscales"))
+        let line = format!("{} {}\u{00d7} \u{00b7} {}", model.name, model.scale_for(need), tr("Enter upscales"));
+        let frame = t.session.rect();
+        if model.too_small((frame.width().max(0.0) as u32, frame.height().max(0.0) as u32)) {
+            format!("{line} \u{00b7} {}", crate::i18n::fmt(tl!("under {min} px: faces may distort"), &[("min", &model.min_side().unwrap_or_default().to_string())]))
+        } else {
+            line
+        }
     };
     ui.label(RichText::new(text).color(colours.text_dim).size(11.5));
 }
@@ -469,13 +475,49 @@ fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, label: &str, value:
     ui.add_space(6.0);
 }
 
+/// The warning when what would be upscaled is under the model's smallest side
+/// ([`UpscaleModel::min_side`]): the active layer as it shows, or the whole image.
+fn small_warning(app: &PhotocraftApp, ui: &egui::Ui, model: &UpscaleModel) -> Option<String> {
+    let min = model.min_side()?;
+    let d = app.session.active()?;
+    let layer_target = app.ui.ai_gen.upscale.target == Target::Layer;
+    let (w, h) = if layer_target {
+        let layer = d.active_layer.and_then(|id| d.doc.layer(id))?;
+        let pixels = layer.surface()?;
+        // What the layer shows is read pixel by pixel: once for each state of the document.
+        let id = egui::Id::unique("ai-upscale-shown");
+        let key = (d.path.clone(), d.revision, layer.id.0);
+        let seen = ui.data(|data| data.get_temp::<((Option<String>, u64, u64), (u32, u32))>(id));
+        match seen {
+            Some((k, size)) if k == key => size,
+            _ => {
+                let area = photocraft_engine::ai_upscale_cmds::shown_area(pixels);
+                let size = (area.width(), area.height());
+                ui.data_mut(|data| data.insert_temp(id, (key, size)));
+                size
+            }
+        }
+    } else {
+        (d.doc.size.width, d.doc.size.height)
+    };
+    if w == 0 || h == 0 || !model.too_small((w, h)) {
+        return None;
+    }
+    let template = if layer_target {
+        tl!("This layer is {w} \u{d7} {h} px. Under {min} px {model} can distort faces: SeedVR2 handles small pictures.")
+    } else {
+        tl!("This image is {w} \u{d7} {h} px. Under {min} px {model} can distort faces: SeedVR2 handles small pictures.")
+    };
+    Some(crate::i18n::fmt(template, &[("w", &w.to_string()), ("h", &h.to_string()), ("min", &min.to_string()), ("model", model.name)]))
+}
+
 /// What the chosen model is for, in a card with an info mark; a model only for non-commercial use
-/// adds a warning line with its licence. Below, a link to the guide that compares the models;
+/// adds a warning line with its licence, and `small` one about the picture's size. Below, a link to the guide that compares the models;
 /// returns its click.
-fn model_note(ui: &mut egui::Ui, model: &UpscaleModel) -> bool {
+fn model_note(ui: &mut egui::Ui, model: &UpscaleModel, small: Option<&str>) -> bool {
     let t = Tokens::get(ui.ctx());
     ui.add_space(8.0);
-    let stroke = Stroke::new(1.0, if model.non_commercial { t.warning } else { t.card_border });
+    let stroke = Stroke::new(1.0, if model.non_commercial || small.is_some() { t.warning } else { t.card_border });
     let mut guide = false;
     egui::Frame::new().fill(t.card).stroke(stroke).corner_radius(t.radius).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -483,6 +525,10 @@ fn model_note(ui: &mut egui::Ui, model: &UpscaleModel) -> bool {
         if model.non_commercial {
             ui.add_space(6.0);
             note_line(ui, "triangle-alert", t.warning, &format!("{} ({})", tr("Non-commercial use only"), model.licence), t.warning);
+        }
+        if let Some(small) = small {
+            ui.add_space(6.0);
+            note_line(ui, "triangle-alert", t.warning, small, t.warning);
         }
         ui.add_space(6.0);
         // Under the role's text, past the info mark.
@@ -661,7 +707,8 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     model_row(app, ui, busy);
     let picked = app.ui.ai_gen.upscale.model != was;
     let model = app.ui.ai_gen.upscale.chosen();
-    if model_note(ui, model) {
+    let small = small_warning(app, ui, model);
+    if model_note(ui, model, small.as_deref()) {
         crate::links::open(app, &ui.ctx().clone(), crate::links::UPSCALE_GUIDE);
     }
     let before = app.ui.ai_gen.upscale.clone();
@@ -848,7 +895,7 @@ fn free_line(app: &PhotocraftApp, model: &UpscaleModel) -> Option<String> {
 }
 
 /// The offscreen snapshot's Upscale (`--ai-setup-demo upscale…`): the tab, with no model
-/// (`-none`), on the whole image (`-image`), with Kandinsky (`-kandinsky`), with a
+/// (`-none`), on the whole image (`-image`), with Kandinsky (`-kandinsky`) or Steppe (`-steppe`), with a
 /// non-commercial model (`-nc`), on Free scale (`-free`), or the page (`-prefs`, with an install
 /// error: `-prefs-error`). False for anything else.
 pub fn demo(app: &mut PhotocraftApp, what: &str) -> bool {
@@ -870,6 +917,7 @@ pub fn demo(app: &mut PhotocraftApp, what: &str) -> bool {
         }
         "-image" => st.target = Target::Image,
         "-kandinsky" => st.model = "kandinsky".into(),
+        "-steppe" => st.model = "steppe".into(),
         "-nc" => st.model = "ultrasharp-v2".into(),
         "-free" => (st.model, st.grow, st.box_pending) = ("kandinsky".into(), Grow::Free, true),
         _ => return false,
@@ -1032,7 +1080,7 @@ pub(super) fn page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<S
     let set_up = f.get(super::SETUP).and_then(|st| st.get("route")).and_then(Value::as_str).is_some_and(|r| !r.is_empty());
     let mut action = None;
     let groups: [PageGroup; 3] = [
-        ("Restore detail", "SeedVR2 and Kandinsky restore as they enlarge: real detail, faces kept as they are. Slower than the fast models, and they need a graphics card with 8 GB or more (12 GB for SeedVR2 7B and Kandinsky).", |m| m.restores() && !m.non_commercial),
+        ("Restore detail", "SeedVR2, Kandinsky and Steppe rebuild detail as they enlarge, rather than only sharpening. SeedVR2 and Kandinsky are slower than the fast models and need a graphics card with 8 GB or more (12 GB for SeedVR2 7B and Kandinsky); Steppe is small and quick.", |m| m.restores() && !m.non_commercial),
         ("Fast", "Upscaling networks: seconds rather than minutes, on any card. They sharpen edges and texture and never invent a face.", |m| !m.restores() && !m.non_commercial),
         (
             "Non-commercial use only",

@@ -14,7 +14,8 @@ use crate::run::Job;
 use crate::{Error, Result};
 
 /// The folders of `models/` that hold each kind of file, as `GET /models/<folder>` names them.
-pub const FOLDERS: [&str; 9] = ["diffusion_models", "text_encoders", "vae", "checkpoints", "loras", "controlnet", "background_removal", "upscale_models", "model_patches"];
+pub const FOLDERS: [&str; 10] =
+    ["diffusion_models", "text_encoders", "vae", "checkpoints", "loras", "controlnet", "background_removal", "upscale_models", "model_patches", "latent_upscale_models"];
 
 /// A workflow under construction, in ComfyUI's API format: `{"<id>": {class_type, inputs}}`.
 #[derive(Default)]
