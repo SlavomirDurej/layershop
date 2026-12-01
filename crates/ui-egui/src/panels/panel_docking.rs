@@ -212,6 +212,11 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
         // open beside the one-button-wide rail, which its own OS window would clip.
         spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false);
     }
+    // LayerShop #17: an OS window paints above every menu of the main window. AI Gen is large and is
+    // floated over the document and the Layers panel, so it floats in the main window, under them.
+    if panel == crate::ai_gen_ui::ID {
+        spec = spec.allow_native(false);
+    }
     spec
 }
 

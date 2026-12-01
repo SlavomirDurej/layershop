@@ -290,3 +290,15 @@ fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows(
     assert!(desktop.window(TOOLBAR).is_none(), "the toolbar floats in the main window");
     assert!(desktop.window("layers").is_some(), "the Layers panel floats in its own OS window");
 }
+
+/// LayerShop #17: an OS window paints above every menu of the main window, so the AI Gen panel
+/// floats in the main window, where the Layers panel's right-click menu shows over it.
+#[test]
+fn a_floated_ai_gen_panel_stays_under_the_main_windows_menus() {
+    let mut desktop = Desktop::new(app_with_document());
+    desktop.h.state_mut().run("window.panel.window", json!({"panel": crate::ai_gen_ui::ID})).unwrap();
+    desktop.steps(3);
+    let place = desktop.h.state().ui.docking.layout().place(&crate::ai_gen_ui::ID.to_owned());
+    assert!(matches!(place, Some(PanelPlace::Floating { .. })), "AI Gen floats");
+    assert!(desktop.window(crate::ai_gen_ui::ID).is_none(), "and in the main window, not an OS window of its own");
+}
