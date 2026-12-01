@@ -89,6 +89,12 @@ fn is_qwen_edit_aio(n: &str) -> bool {
     n.contains("qwen") && (n.contains("rapid-aio") || n.contains("rapid_aio") || n.contains("edit-aio") || n.contains("edit_aio"))
 }
 
+/// A SenseNova U1.6 file (`sensenova_u1.6_8b_mot_…`). Not U1.5: its settings are not these.
+/// `n` is lowercase.
+fn is_sensenova_u1_6(n: &str) -> bool {
+    ["sensenova_u1.6", "sensenova-u1.6", "sensenova_u1_6", "sensenova-u1-6"].iter().any(|x| n.contains(x))
+}
+
 /// The settings an all-in-one Qwen Image Edit merge renders with: it has the Lightning
 /// accelerator merged in, so four steps without guidance (its author's model card).
 fn qwen_edit_aio_settings(m: &mut Model) {
@@ -380,6 +386,24 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
                 (m.refiner, m.refiner_clip, m.refiner_vae) = (turbo.clone(), clip, vae);
             }
             out.push(m);
+        } else if is_sensenova_u1_6(&n) {
+            let mut m = Family::SenseNovaU1.preset();
+            m.name = title(file);
+            m.checkpoint = file.clone();
+            // With its 8-step LoRA on the server it renders in eight steps without guidance (the
+            // templates' Turbo mode); without it, in their Quality mode.
+            let turbo = get("loras").iter().find(|l| {
+                let l = l.to_ascii_lowercase();
+                is_sensenova_u1_6(&l) && l.contains("8step")
+            });
+            match turbo {
+                Some(lora) => m.lora = lora.clone(),
+                None => {
+                    m.lora.clear();
+                    (m.steps, m.cfg) = crate::model::SENSENOVA_QUALITY;
+                }
+            }
+            out.push(m);
         } else if is_qwen_edit_aio(&n) {
             // All three files in one: loaded whole, with no separate encoder or VAE.
             let mut m = Family::QwenEdit.preset();
@@ -658,6 +682,32 @@ mod tests {
         let listed = Family::MinimaxH3Image.preset();
         assert!(same_variant(&listed, m), "{} / {}", variant(&listed.unet), variant(&m.unet));
         assert_eq!(variant("minimax_h3_image_pruned_bf16.safetensors"), "minimax h3 image pruned");
+    }
+
+    #[test]
+    fn sensenova_u1_6_is_detected_in_turbo_mode_only_with_its_lora() {
+        let mut f = folders();
+        f.get_mut("checkpoints").unwrap().extend([
+            "sensenova_u1.6_8b_mot_bf16.safetensors".into(),
+            // The earlier model: not this one's settings.
+            "sensenova_u1.5_8b_mot_bf16.safetensors".into(),
+        ]);
+        let quality = detect(&f);
+        let found: Vec<&Model> = quality.iter().filter(|m| m.checkpoint.contains("sensenova")).collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        let m = found[0];
+        assert_eq!(m.family, Family::SenseNovaU1);
+        // No LoRA on the server: none is named, and it gets more steps and guidance.
+        let turbo = Family::SenseNovaU1.preset();
+        assert!(m.lora.is_empty() && m.steps > turbo.steps && m.cfg > turbo.cfg, "{m:?}");
+        assert!(m.can_generate() && m.can_edit() && problem(m).is_none());
+        // The listed model (int8) is the same model as this bf16 file: Scan Server points it here.
+        assert!(same_variant(&turbo, m), "{} / {}", variant(&turbo.checkpoint), variant(&m.checkpoint));
+
+        f.entry("loras".into()).or_default().extend(["some_style.safetensors".into(), "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors".into()]);
+        let with_lora = detect(&f);
+        let m = with_lora.iter().find(|m| m.family == Family::SenseNovaU1).unwrap();
+        assert_eq!((m.lora.as_str(), m.steps, m.cfg), ("sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors", turbo.steps, turbo.cfg));
     }
 
     #[test]

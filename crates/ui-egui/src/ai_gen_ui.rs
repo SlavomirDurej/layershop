@@ -4120,6 +4120,17 @@ fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&
                 }
             }
             let takes_loras = family != Family::Custom && (!family.uses_checkpoint() || family == Family::Checkpoint);
+            if family == Family::SenseNovaU1 {
+                // Its Turbo LoRA only: the checkpoint takes no LoRAs of the user's.
+                file_row(ui, m, "lora", "Speed LoRA", folder("loras"), true);
+                ui.label("");
+                ui.label(
+                    RichText::new(tr("Turbo: the 8-step LoRA, 8 steps, CFG 1. Without it: 50 steps, CFG 4."))
+                        .color(t.text_faint)
+                        .size(11.0),
+                );
+                ui.end_row();
+            }
             if takes_loras {
                 file_row(ui, m, "lora", "Speed LoRA", folder("loras"), true);
                 if !text_of(m, "lora").is_empty() {

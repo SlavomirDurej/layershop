@@ -100,7 +100,7 @@ that (see *Regions*).
 - **Change** changes the picture as the prompt says. With a selection only that part changes, and
   the rest stays exactly as it was; without one the whole picture is changed. It lists the models
   that edit or inpaint, and how the model is asked follows from the model:
-  - an **edit model** (Qwen Image 2.1, FIBO 2, MiniMax H3 Image, Ming Image, Qwen Image Edit, FLUX.2, the cloud models) is shown the
+  - an **edit model** (Qwen Image 2.1, FIBO 2, MiniMax H3 Image, SenseNova U1.6, Ming Image, Qwen Image Edit, FLUX.2, the cloud models) is shown the
     picture and told what to change: "make the jacket red leather". See *Changing by
     instruction*.
   - an **inpainting model** (FLUX.1 Fill, Qwen Image with the InstantX ControlNet, or a model
@@ -401,7 +401,7 @@ and renders a new one from it; the result is a new layer, and the source is not 
 - **Image 2, Image 3, …** are pictures the instruction may refer to, chosen from the same list
   (open a file to refer to it). Name them in the instruction as the rows do. A document keeps up
   to fifteen, and their chips wrap onto more rows; most models take three, Qwen Image Edit two
-  and MiniMax H3 Image fifteen. When the document keeps more than the model takes, @mention the
+  SenseNova U1.6 four and MiniMax H3 Image fifteen. When the document keeps more than the model takes, @mention the
   ones to send (Generate says so). They are sent at their own size, brought to between a quarter
   of a megapixel and one.
 - **Quality** (Advanced) is how much of a local model's schedule to run: **Draft** about a quarter of its
@@ -410,7 +410,7 @@ and renders a new one from it; the result is a new layer, and the source is not 
 - **Alpha Channel** as on Create (cloud models that support it; an edit with Ming Image comes
   back opaque).
 - The models offered are the ones that edit: **Qwen Image 2.1**, **FIBO 2**, **MiniMax H3 Image**,
-  **Ming Image** and **FLUX.2** (which also generate), **Qwen Image Edit** 2509 / 2511 (which do nothing else; Scan Server adds them, with
+  **SenseNova U1.6**, **Ming Image** and **FLUX.2** (which also generate), **Qwen Image Edit** 2509 / 2511 (which do nothing else; Scan Server adds them, with
   their four-step Lightning LoRA when the server has it), and cloud models (OpenAI's image edit
   endpoint, Gemini with the pictures attached).
 - An all-in-one Qwen Image Edit merge (one file with the diffusion model, text encoder and VAE,
@@ -739,8 +739,9 @@ dialog: the editor stays usable beside it.
   arrives wrong is fetched once more, then refused with both checksums in the message.
 - **Shared files are downloaded once** (Ideogram 4 uses Qwen Image 2.1's text encoder), and the
   totals count them once: Light 13.0 GB, Starter 18.5 GB, Recommended 44.1 GB, Everything
-  239.8 GB. FIBO 2 Dev (13.6 GB alone, 8.4 GB beside FLUX.3 Klein) and MiniMax H3 Image
-  (49.3 GB, sharing no file) are offered unticked: only Everything has them.
+  258.3 GB. FIBO 2 Dev (13.6 GB alone, 8.4 GB beside FLUX.3 Klein), MiniMax H3 Image
+  (49.3 GB, sharing no file) and SenseNova U1.6 (18.4 GB, sharing no file) are offered
+  unticked: only Everything has them.
 - **A small card starts on Light.** With less than 16 GB of video memory
   (`photocraft_aisetup::manifest::LIGHT_BELOW_VRAM_GB`), the Models step starts on the Light
   preset, MOSS Image (13.0 GB, Apache 2.0, ungated), and lists it first; larger cards and
@@ -791,7 +792,7 @@ dialog: the editor stays usable beside it.
     links to Hugging Face's settings, where the app is revoked. **How does this work?** links to
     <https://layershop.aardvarkstudios.net/hugging-face/>.
 - **The engine** is ComfyUI's official Windows portable build, pinned by version and sha256
-  (0.45.0 today, since 2026-11-12 for MiniMax H3 Image; 0.43.0 before, for FIBO 2; 0.42.1 before that, for MOSS Image; NVIDIA, NVIDIA with CUDA 12.6 for older cards and drivers, AMD and Intel
+  (0.46.0 today, since 2026-12-01 for SenseNova U1.6; 0.45.0 before, for MiniMax H3 Image; 0.43.0 before that, for FIBO 2; 0.42.1 before that, for MOSS Image; NVIDIA, NVIDIA with CUDA 12.6 for older cards and drivers, AMD and Intel
   builds, the last two untested). It is unpacked in pure Rust; the archive is refused whole if
   any entry would land outside the engine folder. It gets a port of its own (8190 or the next
   free one), so it never collides with a ComfyUI on 8188 or ComfyUI Desktop on 8000, and it is
@@ -808,14 +809,14 @@ dialog: the editor stays usable beside it.
   ComfyUI's release tags: the newest of its architecture, its nodes and its weight format):
   Ernie 0.19.0, HiDream O1 0.21.1, Ideogram 4 0.24.0, Z-Image Turbo and Krea 2 0.27.0 (int8
   weights), Qwen Image 2.1 0.37.0, Ming Image 0.38.0, FLUX.3 Klein 0.41.0, MOSS Image 0.42.0,
-  FIBO 2 0.43.0, MiniMax H3 Image 0.45.0. None may be later than the pinned engine (the manifest is refused otherwise).
+  FIBO 2 0.43.0, MiniMax H3 Image 0.45.0, SenseNova U1.6 0.46.0. None may be later than the pinned engine (the manifest is refused otherwise).
   The version is what the ComfyUI says when Connect reaches it (`ai.comfyModels` › `version`),
   else, before that, what the first look found (the running one's `/system_stats`, or the
   installed ComfyUI Desktop's `comfyui_version.py`; the first screen's row reads "ComfyUI 0.41.0
   detected"). When it is older than the pinned engine, the Your ComfyUI screen says so under
   the address, names the offered models it can't run with the version each needs, and says
   other features may not work, to update ComfyUI or install a new one instead; the Models page
-  says "needs ComfyUI 0.45.0 (yours is 0.41.0)" beside each such model. They can still be
+  says "needs ComfyUI 0.46.0 (yours is 0.41.0)" beside each such model. They can still be
   ticked: ComfyUI can be updated later. A version that can't be read claims nothing.
 - **Its models folder is filled in.** The folders a ComfyUI reads models from come from the
   ComfyUI itself when it runs (`GET /experiment/models`), else from how it is started: its base
@@ -934,6 +935,7 @@ ones follow as that comparison left them (our own judgement: the board ranks one
 | MOSS Image | local | 25 steps, CFG 2.5, `er_sde`, the selection's own size |
 | FIBO 2 Dev | local | 50 steps, CFG 5, structured negative, 1 MP |
 | MiniMax H3 Image | local | 6 steps, CFG 1, 4 MP |
+| SenseNova U1.6 | local | Turbo LoRA, 8 steps, CFG 1, 4 MP |
 | Ideogram 4 | local | 28 steps, CFG 5, shift 5, 1 MP |
 | HiDream O1 | local | 40 steps, CFG 5, `dpmpp_2m_sde_gpu`, noise scale 8, its trained sizes; prompt written by Gemma 4, result refined by Z-Image Turbo at 0.35 |
 | Ernie Image Turbo | local | 8 steps, CFG 1, 2 MP |
@@ -997,6 +999,7 @@ loads. The workflows follow ComfyUI's own text-to-image templates and use only b
 | MOSS Image (SFT, Base) | diffusion model, text encoder (`moss_image`, Qwen 3.5 9B), the small FLUX.2 VAE | skip layer guidance (layer 22), KSampler; a layout prompt; see below |
 | FIBO 2 (Dev, Edit Turbo) | diffusion model, text encoder (`fibo2`, Qwen 3 VL 4B), the FLUX.2 VAE | its own prompt node, KSampler; see below |
 | MiniMax H3 Image | diffusion model, text encoder (`minimax`, Qwen 3 VL 32B), its own VAE | its own conditioning node, KSampler; edges in multiples of 32; see below |
+| SenseNova U1.6 | one checkpoint, its 8-step LoRA | KSampler (Turbo: 8 steps, CFG 1); edits through its own conditioning node; edges in multiples of 32; see below |
 | FLUX.1 Fill (inpainting only) | diffusion model, two text encoders, VAE | Inpaint Model Conditioning, FLUX guidance, KSampler |
 | Qwen Image + InstantX ControlNet (inpainting only) | diffusion model, text encoder (`qwen_image`), VAE, ControlNet | ControlNet Inpainting Apply, AuraFlow shift, KSampler |
 | Checkpoint (SD / SDXL) | one checkpoint | KSampler |
@@ -1128,7 +1131,7 @@ rewriting the prompt as a caption), which can rewrite a layout away.
 
 MOSS Image came to ComfyUI on 2026-10-16, after its 0.41.0 release, so it needs a later
 ComfyUI (ComfyUI Desktop has it); an older server rejects its text encoder type, and the error
-says to update. The Local AI setup pins ComfyUI 0.45.0, which has it, and offers it (the Light
+says to update. The Local AI setup pins ComfyUI 0.46.0, which has it, and offers it (the Light
 preset on a small card); Scan Server finds it on a ComfyUI that has its files (`moss_image_sft_…` or
 `moss_image_base_…`, `qwen3.5_9b_w4a8_gptq…`, `flux2-vae_small…`).
 
@@ -1166,7 +1169,7 @@ of a white canvas, margins selected, "extend the photo outwards" came back with 
 meadow all round and no seam, in 54 s (one seed).
 
 FIBO 2 came to ComfyUI with its 0.43.0 release: an older server rejects its prompt node, and
-the error says to update. The Local AI setup (pinned at 0.43.0 for it, 0.45.0 since) offers FIBO 2 Dev unticked (only
+the error says to update. The Local AI setup (pinned at 0.43.0 for it, 0.46.0 since) offers FIBO 2 Dev unticked (only
 the Everything preset has it), from Comfy-Org's repack (`Comfy-Org/Fibo-2.0`, which ComfyUI's
 template downloads): Bria's own repository holds only the diffusers weights, behind a form. Its
 row says "non-commercial use only" and links Bria's page. The weights are licensed CC BY-NC 4.0
@@ -1194,8 +1197,8 @@ It follows ComfyUI's MiniMax H3 Image templates (Text to Image, Image Edit):
   rewriting the prompt as a detailed caption); use the panel's Enhance instead.
 
 MiniMax H3 Image came to ComfyUI with its 0.45.0 release (2026-11-10): an older server rejects
-its conditioning node, and the error says to update. The Local AI setup pins 0.45.0 for it
-(2026-11-12) and offers it unticked (only Everything has it), with the files of ComfyUI's
+its conditioning node, and the error says to update. The Local AI setup pinned 0.45.0 for it
+(2026-11-12; 0.46.0 since 2026-12-01) and offers it unticked (only Everything has it), with the files of ComfyUI's
 templates from `Comfy-Org/MiniMax-H3-Image` (ungated, as MiniMax's own repository is): 49.3 GB,
 none shared with another model. A setup that installed an older engine adds 0.45.0 beside it
 (about 2 GB) the next time it installs anything; the older engine's folder stays. Every graph
@@ -1204,6 +1207,32 @@ validation (the NVIDIA build, unpacked by the setup and started on the processor
 2026-11-12. Not yet rendered with a real model here. The weights are under
 MiniMax's community licence, which asks for MiniMax's written permission above US$1M annual
 revenue or for hosted services.
+
+**SenseNova U1.6** (from SenseNova) generates and edits with one checkpoint that holds the
+model, its text encoder and its decoder. It follows ComfyUI's SenseNova U1.6 templates (Text to
+Image, Image Edit) in their Turbo mode:
+
+- **Files** (`Comfy-Org/SenseNova-U1`): the checkpoint `sensenova_u1.6_8b_mot_int8_convrot`
+  (17.6 GB; `_bf16`, 35.1 GB, is the same model) and the 8-step LoRA
+  `sensenova_u1.6_8b_mot_8step_lora_bf16` (0.8 GB). Scan Server finds either checkpoint, and
+  sets the model up in Turbo mode only when the LoRA is on the server.
+- **Turbo and Quality.** With the LoRA (its settings' **Speed LoRA**): 8 steps, CFG 1. Clear it
+  for the templates' Quality mode, 50 steps at CFG 4.
+- **Four megapixels**, as the templates render; edges are multiples of 32, at most 4096.
+- **An edit** attaches the picture and the references, in order, to both prompts
+  (*HiDream-O1 Reference Images*), and *SenseNova Conditioning* encodes them with the prompt.
+  It takes four references, five pictures in all (ComfyUI's guide: up to five reference images).
+  The instruction is sent as typed.
+- Not run: the templates' prompt writer (Qwen 3.5 9B, a different file for text to image and for
+  edits), use the panel's Enhance instead; and their self-correction passes (the model reviews
+  and redraws its picture up to five times). A LayerShop render is the templates' with both
+  switched off, so it can differ from what the templates make with their defaults.
+
+SenseNova U1.6 came to ComfyUI with its 0.46.0 release (2026-11-18): an older server rejects
+its conditioning node, and the error says to update. The Local AI setup pins 0.46.0 for it
+(2026-12-01) and offers it unticked (only Everything has it): 18.4 GB, none shared with another
+model. Code and weights are Apache 2.0. Not yet rendered through LayerShop; masked edits
+(a selection) are untested with it.
 
 It loads the int8 Qwen 3 VL 4B (`qwen3vl_4b_int8_convrot`, FLUX.3 Klein's), not the template's
 bf16 one: the deer and the hat edits came out the same at the same speed (52 s, 50 s), and the

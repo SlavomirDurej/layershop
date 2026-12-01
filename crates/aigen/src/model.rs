@@ -101,6 +101,10 @@ pub enum Family {
     /// node, which is given the pictures it may refer to as `<Picture 1>`, `<Picture 2>`, … It
     /// was tuned at about four megapixels and does poorly much below that.
     MinimaxH3Image,
+    /// SenseNova U1.6: one checkpoint (model, text encoder and pixel decoder) that generates and
+    /// edits, through its own conditioning node. Its 8-step LoRA ([`Model::lora`]) makes it
+    /// fast; without it the model runs 50 steps with guidance.
+    SenseNovaU1,
     /// FLUX.1 Fill (Fill Dev, OneReward): BFL's inpainting model. It is given the picture and
     /// the mask as conditioning, so it knows where it paints; it can't generate from text alone.
     Flux1Fill,
@@ -117,7 +121,7 @@ pub enum Family {
 }
 
 impl Family {
-    pub const ALL: [Family; 20] = [
+    pub const ALL: [Family; 21] = [
         Family::ZImage,
         Family::Krea2,
         Family::Flux3,
@@ -133,6 +137,7 @@ impl Family {
         Family::MossImage,
         Family::Fibo2,
         Family::MinimaxH3Image,
+        Family::SenseNovaU1,
         Family::Flux1Fill,
         Family::QwenInpaint,
         Family::QwenEdit,
@@ -157,6 +162,7 @@ impl Family {
             Family::MossImage => "mossImage",
             Family::Fibo2 => "fibo2",
             Family::MinimaxH3Image => "minimaxH3Image",
+            Family::SenseNovaU1 => "senseNovaU1",
             Family::Flux1Fill => "flux1Fill",
             Family::QwenInpaint => "qwenInpaint",
             Family::QwenEdit => "qwenEdit",
@@ -186,6 +192,7 @@ impl Family {
             Family::MossImage => "MOSS Image",
             Family::Fibo2 => "FIBO 2",
             Family::MinimaxH3Image => "MiniMax H3 Image",
+            Family::SenseNovaU1 => "SenseNova U1.6",
             Family::Flux1Fill => "FLUX.1 Fill (inpainting)",
             Family::QwenInpaint => "Qwen Image + InstantX ControlNet (inpainting)",
             Family::QwenEdit => "Qwen Image Edit (editing)",
@@ -196,13 +203,13 @@ impl Family {
 
     /// Loads everything from one checkpoint file instead of separate model / encoder / VAE files.
     pub fn uses_checkpoint(self) -> bool {
-        matches!(self, Family::HidreamO1 | Family::Checkpoint)
+        matches!(self, Family::HidreamO1 | Family::SenseNovaU1 | Family::Checkpoint)
     }
 
     /// How many text encoder files the family loads (0: they come with the checkpoint).
     pub fn text_encoders(self) -> usize {
         match self {
-            Family::HidreamO1 | Family::Checkpoint | Family::Custom => 0,
+            Family::HidreamO1 | Family::SenseNovaU1 | Family::Checkpoint | Family::Custom => 0,
             Family::Flux1 | Family::Flux1Fill => 2,
             Family::HidreamI1 => 4,
             _ => 1,
@@ -217,8 +224,9 @@ impl Family {
     /// The multiple each edge of the rendered image must be.
     pub fn size_multiple(self) -> u32 {
         // HiDream O1 works on pixels in patches of 32.
-        // MiniMax H3 Image's canvas is a multiple of 32 (its conditioning node's step).
-        if matches!(self, Family::QwenImage21 | Family::HidreamO1 | Family::MinimaxH3Image) { 32 } else { 16 }
+        // MiniMax H3 Image's canvas is a multiple of 32 (its conditioning node's step), and
+        // SenseNova's (the step of its empty latent node).
+        if matches!(self, Family::QwenImage21 | Family::HidreamO1 | Family::MinimaxH3Image | Family::SenseNovaU1) { 32 } else { 16 }
     }
 
     /// The size a text-to-image for a `width` × `height` selection is rendered at:
@@ -307,7 +315,7 @@ impl Family {
 
     /// Edits a picture following an instruction (the panel's Edit tab): the edit models, and
     /// the models that generate and edit with the same weights (Qwen Image 2.1, Ming Image,
-    /// FLUX.2, FIBO 2, MiniMax H3 Image). They are shown the picture whole, as a reference, and
+    /// FLUX.2, FIBO 2, MiniMax H3 Image, SenseNova U1.6). They are shown the picture whole, as a reference, and
     /// render a new one from it.
     ///
     /// Not FLUX.3 Klein, though its templates edit: asked to add a deer to a meadow (2026-10-16,
@@ -315,7 +323,7 @@ impl Family {
     /// rocks turned half into animals at CFG 3.5, and at the template's CFG 1 no deer or a
     /// shapeless one.
     pub fn edits(self) -> bool {
-        matches!(self, Family::QwenImage21 | Family::MingImage | Family::QwenEdit | Family::Flux2 | Family::Fibo2 | Family::MinimaxH3Image)
+        matches!(self, Family::QwenImage21 | Family::MingImage | Family::QwenEdit | Family::Flux2 | Family::Fibo2 | Family::MinimaxH3Image | Family::SenseNovaU1)
     }
 
     /// Places what a prompt describes in boxes ("regions", the panel's Create › Regions tab): the
@@ -335,12 +343,14 @@ impl Family {
 
     /// How many pictures an edit takes besides the one it edits. Qwen Image Edit's encoder has
     /// three image inputs in all; MiniMax H3 Image was trained on up to 16 pictures (its authors'
-    /// card), the one it edits and fifteen more. The others take [`DEFAULT_REFERENCES`]: what
-    /// they were tried with.
+    /// card), the one it edits and fifteen more. SenseNova U1.6 takes up to five pictures (its
+    /// ComfyUI guide), the one it edits and four more. The others take [`DEFAULT_REFERENCES`]:
+    /// what they were tried with.
     pub fn max_references(self) -> usize {
         match self {
             Family::QwenEdit => 2,
             Family::MinimaxH3Image => MAX_REFERENCES,
+            Family::SenseNovaU1 => 4,
             _ => DEFAULT_REFERENCES,
         }
     }
@@ -526,6 +536,22 @@ impl Family {
                 megapixels: 4.0,
                 ..base
             },
+            // ComfyUI's SenseNova U1.6 templates in their Turbo mode: the int8 checkpoint with the
+            // 8-step LoRA, without guidance, at the templates' four megapixels. Without the LoRA
+            // (their Quality mode) it is 50 steps at CFG 4. The templates' prompt writer and
+            // self-correction passes are left out: the panel's Enhance does the first.
+            Family::SenseNovaU1 => Model {
+                name: "SenseNova U1.6".into(),
+                checkpoint: SENSENOVA_CHECKPOINT.into(),
+                lora: SENSENOVA_TURBO_LORA.into(),
+                lora_strength: 1.0,
+                steps: 8,
+                cfg: 1.0,
+                sampler: "euler".into(),
+                scheduler: "simple".into(),
+                megapixels: 4.0,
+                ..base
+            },
             Family::MingImage => Model {
                 name: "Ming Image 0.2 Design".into(),
                 unet: "ming_image_0.2_design_int8_convrot.safetensors".into(),
@@ -575,6 +601,12 @@ impl Family {
         }
     }
 }
+
+/// SenseNova U1.6's checkpoint as ComfyUI's templates name it, and its 8-step LoRA.
+pub const SENSENOVA_CHECKPOINT: &str = "sensenova_u1.6_8b_mot_int8_convrot.safetensors";
+pub const SENSENOVA_TURBO_LORA: &str = "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors";
+/// SenseNova U1.6's steps and CFG without its 8-step LoRA (the templates' Quality mode).
+pub const SENSENOVA_QUALITY: (u32, f64) = (50, 4.0);
 
 /// The sizes MOSS Image renders well, in megapixels: its authors' range.
 pub const MOSS_MEGAPIXELS: (f64, f64) = (0.25, 4.0);
@@ -911,6 +943,10 @@ impl Model {
             // Added 2026-11-12 (not in that comparison): generates and edits in six steps, with up
             // to three references; Qwen Image 2.1 stays the recommended edit model.
             Some(local(Family::MinimaxH3Image, "MiniMax H3 Image")),
+            // Added 2026-12-01 (not in that comparison): generates and edits in eight steps with
+            // its Turbo LoRA, with up to four references; Qwen Image 2.1 stays the recommended
+            // edit model.
+            Some(local(Family::SenseNovaU1, "SenseNova U1.6")),
             Some(local(Family::Ideogram4, "Ideogram 4")),
             // With its prompt written by Gemma 4 and the result refined by Z-Image Turbo.
             Some(Model {
@@ -955,7 +991,7 @@ impl Model {
             "flux-2",
             "grok-imagine",
         ];
-        const LOCAL: [Family; 20] = [
+        const LOCAL: [Family; 21] = [
             Family::QwenImage21,
             Family::Krea2,
             Family::ZImage,
@@ -963,6 +999,7 @@ impl Model {
             Family::MossImage,
             Family::Fibo2,
             Family::MinimaxH3Image,
+            Family::SenseNovaU1,
             Family::Flux2,
             Family::Ideogram4,
             Family::HidreamO1,
@@ -1198,7 +1235,7 @@ mod tests {
     #[test]
     fn editing_follows_the_architecture() {
         for f in Family::ALL {
-            let want = matches!(f, Family::QwenImage21 | Family::MingImage | Family::QwenEdit | Family::Flux2 | Family::Fibo2 | Family::MinimaxH3Image);
+            let want = matches!(f, Family::QwenImage21 | Family::MingImage | Family::QwenEdit | Family::Flux2 | Family::Fibo2 | Family::MinimaxH3Image | Family::SenseNovaU1);
             assert_eq!((f.preset().can_edit(), f.edits()), (want, want), "{f:?}");
             assert!(f.max_references() <= MAX_REFERENCES && (!f.edit_only() || f.edits()), "{f:?}");
         }
@@ -1227,6 +1264,13 @@ mod tests {
         assert_eq!(MAX_REFERENCES, Family::ALL.into_iter().map(Family::max_references).max().unwrap());
         assert_eq!((Family::MinimaxH3Image.source_megapixels(4.0), Family::MinimaxH3Image.size_multiple()), (4.0, 32));
         assert_eq!(Family::from_key("minimaxH3Image"), Some(Family::MinimaxH3Image));
+        // SenseNova U1.6 generates and edits from one checkpoint, through its Turbo LoRA, with
+        // four references besides the picture; it neither inpaints nor takes regions.
+        let sensenova = Family::SenseNovaU1.preset();
+        assert!(sensenova.can_generate() && sensenova.can_edit() && !sensenova.can_inpaint() && sensenova.layout().is_none());
+        assert!(sensenova.loads_checkpoint() && !sensenova.takes_loras() && !sensenova.lora.is_empty());
+        assert!(sensenova.max_references() < MAX_REFERENCES && sensenova.max_references() > DEFAULT_REFERENCES);
+        assert_eq!(Family::from_key("senseNovaU1"), Some(Family::SenseNovaU1));
         // The other local presets don't claim transparency.
         assert!(Family::ALL.into_iter().all(|f| f == Family::MingImage || !f.preset().alpha));
     }
@@ -1273,6 +1317,7 @@ mod tests {
                 "moss-image",
                 "fibo-2-dev",
                 "minimax-h3-image",
+                "sensenova-u1-6",
                 "ideogram-4",
                 "hidream-o1",
                 "ernie-image-turbo",

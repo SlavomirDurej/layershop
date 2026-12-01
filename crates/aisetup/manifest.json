@@ -1,37 +1,37 @@
 {
   "version": 1,
-  "checked": "2026-11-23",
+  "checked": "2026-12-01",
   "comfy": {
-    "version": "0.45.0",
+    "version": "0.46.0",
     "python": "python_embeded/python.exe",
     "script": "ComfyUI/main.py",
     "assets": {
       "nvidia": {
-        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.45.0/ComfyUI_windows_portable_nvidia.7z",
-        "size": 2071479423,
-        "sha256": "60c12e8c7af778047ad0413722dd3dc0f6ca773a41cbf5cb229ee9bc92c44a6f",
-        "unpackedBytes": 4549125662,
+        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_nvidia.7z",
+        "size": 2085169944,
+        "sha256": "6a5255c7ec01fdc54bdbd8e4507073cf6acda2fbeea74ae1829a50681af5fac6",
+        "unpackedBytes": 4568135813,
         "longestPath": 160
       },
       "nvidia_cu126": {
-        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.45.0/ComfyUI_windows_portable_nvidia_cu126.7z",
-        "size": 1962803660,
-        "sha256": "e7d1be2bd81deec3f46a89e29b8c6826f45c05609f29d6681d7876f687d69d29",
-        "unpackedBytes": 5723981309,
+        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_nvidia_cu126.7z",
+        "size": 1976423950,
+        "sha256": "06ef2069702a7d7db7262e29a70ec524207f86c7bc4212f9dfcb7c977bf3e9ed",
+        "unpackedBytes": 5742990856,
         "longestPath": 160
       },
       "amd": {
-        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.45.0/ComfyUI_windows_portable_amd.7z",
-        "size": 1688825308,
-        "sha256": "636f41a1975ad40cf226868ae06a62f7f5bb157532cc10cf3475ff54547e063e",
-        "unpackedBytes": 6296578293,
+        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_amd.7z",
+        "size": 1702415528,
+        "sha256": "00f42ed58381e194892b74e9085d4d5666fac1aab8f021094c3a745e9b52ad97",
+        "unpackedBytes": 6315590683,
         "longestPath": 191
       },
       "intel": {
-        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.45.0/ComfyUI_windows_portable_intel.7z",
-        "size": 1503750967,
-        "sha256": "89e4e879248ec5165c6fbe69713b23d8d99b3cbb8bf21630a92d494d98cd8db1",
-        "unpackedBytes": 5456417254,
+        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_intel.7z",
+        "size": 1517732941,
+        "sha256": "db902d46c7ccf9627e4e0b7a45d52a2fc2b0b4d5dccb7052acfbc3d6124dc4d8",
+        "unpackedBytes": 5475427405,
         "longestPath": 159
       }
     }
@@ -122,6 +122,16 @@
       "url": "https://huggingface.co/Comfy-Org/Ideogram-4/resolve/main/diffusion_models/ideogram4_unconditional_fp8_scaled.safetensors",
       "size": 9280741293,
       "sha256": "9b359007dae162cca7591d00868feea733eb7c56e56e3a214a4d5a9a2a07cd60"
+    },
+    "checkpoints/sensenova_u1.6_8b_mot_int8_convrot.safetensors": {
+      "url": "https://huggingface.co/Comfy-Org/SenseNova-U1/resolve/main/checkpoints/sensenova_u1.6_8b_mot_int8_convrot.safetensors",
+      "size": 17628895236,
+      "sha256": "f6e5dc3bfb2023c3d009a8134b8dea8481551afb21b4a03b0e40ce7c651b6f78"
+    },
+    "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors": {
+      "url": "https://huggingface.co/Comfy-Org/SenseNova-U1/resolve/main/loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors",
+      "size": 814855596,
+      "sha256": "e37315e45125c53b3aeccaf99a58343409a0b7b344454a8978d29d993bb9b2c5"
     },
     "diffusion_models/ming_image_0.2_design_int8_convrot.safetensors": {
       "url": "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/diffusion_models/ming_image_0.2_design_int8_convrot.safetensors",
@@ -388,6 +398,23 @@
       "minComfy": "0.45.0"
     },
     {
+      "id": "sensenova-u1-6",
+      "name": "SenseNova U1.6",
+      "about": "Makes and edits pictures in eight steps, with up to four pictures to refer to.",
+      "family": "senseNovaU1",
+      "files": [
+        "checkpoints/sensenova_u1.6_8b_mot_int8_convrot.safetensors",
+        "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
+      ],
+      "does": ["create", "edit"],
+      "licence": { "name": "Apache 2.0", "url": "https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT", "commercial": true },
+      "page": "https://huggingface.co/Comfy-Org/SenseNova-U1",
+      "gated": false,
+      "minVramGb": null,
+      "testedVramGb": [],
+      "minComfy": "0.46.0"
+    },
+    {
       "id": "krea-2-turbo",
       "name": "Krea 2 Turbo",
       "about": "Stylish, detailed pictures from a prompt, in eight steps.",
@@ -500,7 +527,8 @@
       "ernie-image-turbo",
       "ming-image-0-2-design",
       "fibo-2-dev",
-      "minimax-h3-image"
+      "minimax-h3-image",
+      "sensenova-u1-6"
     ]
   }
 }

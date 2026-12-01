@@ -69,7 +69,7 @@ fn latent_node(family: Family) -> &'static str {
     match family {
         Family::ZImage | Family::Flux1 | Family::HidreamI1 | Family::QwenImage => "EmptySD3LatentImage",
         Family::Flux3 | Family::Flux2 | Family::Ernie | Family::Ideogram4 | Family::MossImage | Family::Fibo2 => "EmptyFlux2LatentImage",
-        Family::HidreamO1 => "EmptyHiDreamO1LatentImage",
+        Family::HidreamO1 | Family::SenseNovaU1 => "EmptyHiDreamO1LatentImage",
         _ => "EmptyLatentImage",
     }
 }
@@ -370,6 +370,9 @@ pub fn inpaint_workflow(model: &Model, job: &Job, inpaint: &Inpaint<'_>) -> Resu
 /// - MiniMax H3 Image: its conditioning node takes the pictures with the prompt, which names them
 ///   `<Picture N>` ([`minimax_pictures`]), and gives the latent to sample, at the size asked for
 ///   (ComfyUI's MiniMax H3 Image Edit template).
+/// - SenseNova U1.6: the pictures are attached to both prompts (HiDream-O1 Reference Images)
+///   and its conditioning node encodes them together (ComfyUI's SenseNova U1.6 Image Edit
+///   template), at the size asked for.
 ///
 /// With a mask the sampler starts from the encoded picture and denoises only the masked part
 /// (Set Latent Noise Mask, through Differential Diffusion for a soft mask), as an inpainting
@@ -454,6 +457,10 @@ fn build(model: &Model, job: &Job, inpaint: Option<&Inpaint<'_>>) -> Result<Valu
         let negative = if f == Family::MingImage && cfg <= 1.0 {
             // Its guider then takes the prompt alone ([`sample`]): there is nothing to zero.
             positive.clone()
+        } else if f == Family::SenseNovaU1 {
+            // ComfyUI's SenseNova U1.6 templates encode the negative prompt, empty or not, at
+            // any CFG, rather than zero it.
+            g.node("CLIPTextEncode", json!({"text": model.negative_prompt, "clip": clip}))
         } else if cfg <= 1.0 || f == Family::Ideogram4 {
             g.node("ConditioningZeroOut", json!({"conditioning": positive}))
         } else {
@@ -759,7 +766,7 @@ fn build_edit(model: &Model, job: &Job, edit: &Edit<'_>) -> Result<Value> {
     let name = if model.name.is_empty() { f.label() } else { model.name.as_str() };
     if !f.edits() {
         return Err(Error::Config(format!(
-            "{name} can't edit a picture from an instruction: choose an edit model (Qwen Image 2.1, FIBO 2, MiniMax H3 Image, Ming Image, Qwen Image Edit or FLUX.2) on the Edit tab"
+            "{name} can't edit a picture from an instruction: choose an edit model (Qwen Image 2.1, FIBO 2, MiniMax H3 Image, SenseNova U1.6, Ming Image, Qwen Image Edit or FLUX.2) on the Edit tab"
         )));
     }
     if let Some(why) = crate::detect::problem(model) {
@@ -816,6 +823,25 @@ fn build_edit(model: &Model, job: &Job, edit: &Edit<'_>) -> Result<Value> {
             let (positive, latent) = minimax_conditioning(&mut g, &clip, &vae, &prompt, job, &pictures);
             let negative = minimax_negative(&mut g, model, &clip, &vae, job, &positive, &pictures);
             (positive, negative, latent)
+        }
+        Family::SenseNovaU1 => {
+            // ComfyUI's SenseNova U1.6 Image Edit template: both prompts are encoded, the
+            // pictures are attached to them in order, and its conditioning node encodes the
+            // prompt again with the pictures in view. The latent is the size asked for, which is
+            // the picture's.
+            let positive = g.node("CLIPTextEncode", json!({"text": job.prompt, "clip": clip}));
+            let negative = g.node("CLIPTextEncode", json!({"text": model.negative_prompt, "clip": clip}));
+            let mut inputs = json!({"positive": positive, "negative": negative});
+            for (i, picture) in pictures.iter().enumerate() {
+                inputs[format!("images.image_{}", i + 1)] = picture.clone();
+            }
+            let refs = g.add("HiDreamO1ReferenceImages", inputs);
+            let id = g.add(
+                "SenseNovaConditioning",
+                json!({"conditioning": [refs, 0], "negative": [refs, 1], "clip": clip, "task": "image", "max_tokens": 1024}),
+            );
+            // Its outputs: conditioning, generated text, negative, whether an image was asked for.
+            (json!([id, 0]), json!([id, 2]), g.node("EmptyHiDreamO1LatentImage", json!({"width": job.width, "height": job.height, "batch_size": 1})))
         }
         Family::QwenEdit => {
             unet = g.node("CFGNorm", json!({"model": unet, "strength": 1.0}));
@@ -1739,6 +1765,50 @@ mod tests {
         // The others keep their three.
         let e = edit_workflow(&Family::QwenImage21.preset(), &job(), &Edit { image: "src.png", mask: None, shown: None, references: &many[..4] });
         assert!(e.unwrap_err().to_string().contains("3 reference pictures at most"));
+    }
+
+    #[test]
+    fn sensenova_u1_follows_its_templates() {
+        let turbo = Family::SenseNovaU1.preset();
+        let has = |w: &Value, class: &str| classes(w).iter().any(|x| x == class);
+        let linked = |w: &Value, link: &Value| w[link[0].as_str().unwrap()].clone();
+
+        // Text to image, as its template without self-correction: one checkpoint through the
+        // Turbo LoRA, both prompts encoded (not zeroed), its pixel latent at the size asked for.
+        let w = workflow(&turbo, &job()).unwrap();
+        assert_well_formed(&w);
+        let k = &node(&w, "KSampler")["inputs"];
+        let lora = linked(&w, &k["model"]);
+        assert_eq!((lora["class_type"].as_str(), linked(&w, &lora["inputs"]["model"])["class_type"].as_str()), (Some("LoraLoaderModelOnly"), Some("CheckpointLoaderSimple")));
+        assert_eq!(lora["inputs"]["lora_name"], turbo.lora.as_str());
+        for side in ["positive", "negative"] {
+            assert_eq!(linked(&w, &k[side])["class_type"], "CLIPTextEncode", "{side}");
+        }
+        assert_eq!(linked(&w, &k["latent_image"])["class_type"], "EmptyHiDreamO1LatentImage");
+        assert!(!has(&w, "ConditioningZeroOut") && !has(&w, "UNETLoader") && !has(&w, "CLIPLoader") && !has(&w, "ModelNoiseScale"), "{:?}", classes(&w));
+        // Its Quality mode is the checkpoint alone.
+        let quality = Model { lora: String::new(), ..turbo.clone() };
+        assert!(!has(&workflow(&quality, &job()).unwrap(), "LoraLoaderModelOnly"));
+
+        // An edit, as its Image Edit template: the pictures, in order, on both prompts, then its
+        // conditioning node; the sampler's negative is that node's third output.
+        let references = ["hat.png".to_string(), "dog.png".to_string()];
+        let w = edit_workflow(&turbo, &job(), &Edit { image: "src.png", mask: None, shown: None, references: &references }).unwrap();
+        assert_well_formed(&w);
+        let k = &node(&w, "KSampler")["inputs"];
+        let cond = linked(&w, &k["positive"]);
+        assert_eq!((cond["class_type"].as_str(), cond["inputs"]["task"].as_str()), (Some("SenseNovaConditioning"), Some("image")));
+        assert_eq!((&k["positive"][0], &k["positive"][1], &k["negative"][0], &k["negative"][1]), (&k["negative"][0], &json!(0), &k["positive"][0], &json!(2)));
+        let refs = linked(&w, &cond["inputs"]["conditioning"]);
+        assert_eq!(refs["class_type"], "HiDreamO1ReferenceImages");
+        let picture = |i: usize| refs["inputs"].get(format!("images.image_{i}")).map(|link| linked(&w, link)["inputs"]["image"].clone());
+        assert_eq!((picture(1), picture(2), picture(3), picture(4)), (Some(json!("src.png")), Some(json!("hat.png")), Some(json!("dog.png")), None));
+        assert_eq!(linked(&w, &k["latent_image"])["class_type"], "EmptyHiDreamO1LatentImage");
+        // Five pictures in all, as its guide says; not six.
+        let many: Vec<String> = (0..5).map(|i| format!("r{i}.png")).collect();
+        assert!(edit_workflow(&turbo, &job(), &Edit { image: "src.png", mask: None, shown: None, references: &many[..4] }).is_ok());
+        let e = edit_workflow(&turbo, &job(), &Edit { image: "src.png", mask: None, shown: None, references: &many }).unwrap_err().to_string();
+        assert!(e.contains("4 reference pictures at most"), "{e}");
     }
 
     #[test]
