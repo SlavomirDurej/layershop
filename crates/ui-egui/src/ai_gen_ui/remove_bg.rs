@@ -187,6 +187,15 @@ pub fn tab_open(app: &PhotocraftApp) -> bool {
     ui.mode == Mode::Edit && ui.task == EditTask::RemoveBg
 }
 
+/// What the dots draw over the canvas, for the document area's version (`region_versions::canvas`): clicks and the tab
+/// change them without a command run.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> String {
+    if !on_canvas(app) {
+        return String::new();
+    }
+    format!("{:?}", (placing(app), &app.ui.ai_gen.remove_bg.dots))
+}
+
 /// Are the dots on the canvas: the panel showing, on this tab, keeping what is clicked?
 fn on_canvas(app: &PhotocraftApp) -> bool {
     super::shown(app) && tab_open(app) && app.ui.ai_gen.remove_bg.keep == Keep::Points && app.session.active().is_some()

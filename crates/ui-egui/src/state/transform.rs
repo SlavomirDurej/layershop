@@ -104,6 +104,10 @@ pub struct FreeTransform {
     /// AI on (the task bar's toggle, or AI Gen › Upscale's Free scale): the box only scales and
     /// moves, and OK runs `ai.upscale` onto it with this model when it makes the layer larger.
     pub ai_scale: Option<AiScale>,
+    /// Warp mode was entered with the warp toggle of an untouched Free Transform box, not with
+    /// Edit › Transform › Warp: on a pixel layer the commit is one "Free Transform" History step,
+    /// as in the reference (#17579).
+    pub free_transform_warp: bool,
 }
 
 impl FreeTransform {
@@ -191,7 +195,7 @@ impl Default for ContentAwareOptions {
 }
 
 /// Free Transform's AI: on, Done runs AI Upscale onto the box with this model.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiScale {
     /// `ai.upscale`'s model id.

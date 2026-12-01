@@ -210,7 +210,7 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     if panel == TOOLBAR {
         // The toolbar floats in the main window, as production's: its tooltips, tool flyouts and Edit Toolbar drawer
         // open beside the one-button-wide rail, which its own OS window would clip.
-        spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false);
+        spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false).allow_float_resize(false);
     }
     // LayerShop #17: an OS window paints above every menu of the main window. AI Gen is large and is
     // floated over the document and the Layers panel, so it floats in the main window, under them.
@@ -235,6 +235,22 @@ impl DockPanels<String> for Panels<'_> {
             body(self.app, ui, panel);
         } else {
             super::region_versions::show_panel(self.app, ui, panel);
+        }
+    }
+
+    /// The version of what the dock shows for a panel, which keys its column and the docked tree: the canvas's is the
+    /// document area's, which also keys the area's own view (`region_versions::canvas`). A panel whose body does not show
+    /// (a tab behind another, in a minimized group or an icon column without its flyout) shows only its title and icon,
+    /// which every version holds.
+    fn content(&self, panel: &String) -> Option<u64> {
+        match panel.as_str() {
+            CANVAS => Some(super::region_versions::canvas(self.app)),
+            TOOLBAR => Some(super::region_versions::toolbar(self.app)),
+            id if !is_front(self.app, id) => Some(super::region_versions::hidden_panel(self.app)),
+            // LayerShop: AI Gen shows jobs, server answers and its own state, which change without a command, so its
+            // column runs every pass while it shows (as its body does).
+            id if id == crate::ai_gen_ui::ID => None,
+            id => Some(super::region_versions::panel(self.app, id)),
         }
     }
 

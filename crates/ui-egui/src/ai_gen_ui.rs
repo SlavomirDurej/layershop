@@ -2863,7 +2863,8 @@ pub fn prefs_section(ui: &mut egui::Ui, obj: &mut Map<String, Value>, f: &mut Ma
     let height = if height.is_finite() { height.clamp(MIN_PANE_HEIGHT, 4000.0) } else { MIN_PANE_HEIGHT };
     let bottom = ui.cursor().top() + height;
     let mut page = f.get(PAGE).and_then(Value::as_str).filter(|p| PAGES.iter().any(|(k, _)| k == p)).unwrap_or("models").to_string();
-    ui.horizontal(|ui| {
+    // The tabs wrap in a narrow window rather than run past its edge.
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (key, title) in PAGES {
             if widgets::pill_tab(ui, tr(title), page == key).clicked() {
@@ -4593,6 +4594,12 @@ pub fn pointer(app: &mut PhotocraftApp, ev: CanvasEvent, mods: egui::Modifiers, 
     if !regions::pointer(app, ev) {
         remove_bg::pointer(app, ev, mods);
     }
+}
+
+/// What the AI overlays draw over the canvas, which changes without a command run: part of the document area's
+/// version (`region_versions::canvas`), so the area does not replay an old drawing of them.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> (String, String) {
+    (regions::canvas_key(app), remove_bg::canvas_key(app))
 }
 
 /// The AI overlays over the canvas: the Regions boxes and Remove BG's dots. `hover` is the

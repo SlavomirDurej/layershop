@@ -14,7 +14,7 @@ use craft::ui::runtime::access::PopupKind;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::state::{FreeTransform, Tool};
+use crate::state::{FreeTransform, TaskBarContext, Tool};
 
 enum Action {
     Preset(&'static str),
@@ -36,7 +36,6 @@ enum AiPick {
 #[derive(Clone, Copy)]
 struct ShownRect {
     session: u64,
-    pass: u64,
     rect: [f32; 4],
 }
 
@@ -71,14 +70,20 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
 pub(crate) fn shown_rect(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f32; 4]> {
     let session = open_box(app)?.id;
     let shown = ctx.data(|data| data.get_temp::<ShownRect>(shown_id()))?;
-    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
-    (shown.session == session && pass.checked_sub(shown.pass).is_some_and(|age| age <= 1)).then_some(shown.rect)
+    (shown.session == session).then_some(shown.rect)
 }
 
 /// Called on the document's primary canvas, where the framework shows its transform.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
-    let Some(transform) = open_box(app).cloned() else { return };
+    // The canvas run that shows the bar records where; a replay of that run shows it there still.
+    let Some(transform) = open_box(app).cloned() else {
+        ui.ctx().data_mut(|data| data.remove::<ShownRect>(shown_id()));
+        return;
+    };
     let (session, corners) = (transform.id, transform.session.quad());
+    if let Some(doc) = app.session.active().map(|d| d.doc.id.0) {
+        app.ui.enter_task_bar_context(TaskBarContext::Transform { doc, session });
+    }
     let ctx = ui.ctx().clone();
     // AI upscaling: whether it can run on this box, and the models it can run.
     let ai = crate::ai_gen_ui::upscale::bar_ai(app, ui.input(|i| i.time), &transform);
@@ -157,10 +162,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     if shown.output.hide {
         app.ui.panels.context_task_bar = false;
     }
-    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     if open_box(app).is_some_and(|t| t.id == session) {
         let r = shown.output.rect;
-        ctx.data_mut(|data| data.insert_temp(shown_id(), ShownRect { session, pass, rect: [r.min.x, r.min.y, r.max.x, r.max.y] }));
+        ctx.data_mut(|data| data.insert_temp(shown_id(), ShownRect { session, rect: [r.min.x, r.min.y, r.max.x, r.max.y] }));
     } else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
     }

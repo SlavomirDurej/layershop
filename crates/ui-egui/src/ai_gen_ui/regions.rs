@@ -96,6 +96,15 @@ pub fn tab_open(app: &PhotocraftApp) -> bool {
     ui.mode == Mode::Create && ui.create_task == CreateTask::Regions && super::current_model(app).is_some_and(|m| m.layout().is_some())
 }
 
+/// What the boxes draw over the canvas, for the document area's version (`region_versions::canvas`): the regions, the
+/// selected one and the tab's own state change without a command run (a drag, the panel's list).
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> String {
+    if !on_canvas(app) {
+        return String::new();
+    }
+    format!("{:?}", (editing(app), regions_of(app), &app.ui.ai_gen.regions, app.ui.ai_gen.region))
+}
+
 /// Are the boxes on the canvas: the panel showing with the Regions tab in front?
 fn on_canvas(app: &PhotocraftApp) -> bool {
     super::shown(app) && tab_open(app) && app.session.active().is_some()
