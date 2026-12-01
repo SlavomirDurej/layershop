@@ -596,6 +596,10 @@ fn tr_static(s: &'static str) -> &'static str {
 /// The model the panel would run: the one chosen for the task in front while it is still
 /// offered, else [`fallback`].
 fn current_model(app: &PhotocraftApp) -> Option<&Model> {
+    // Create › Regions lists only the models that lay a scene out.
+    if regions::in_front(app) {
+        return regions::runnable(app);
+    }
     let ui = &app.ui.ai_gen;
     let offered: Vec<&Model> = app.session.prefs().integrations.ai.listed().into_iter().filter(|m| fits(m, ui.changing()) && usable(app, m)).collect();
     offered.iter().copied().find(|m| m.id == ui.chosen()).or_else(|| fallback(offered, ui.changing()))
@@ -664,43 +668,28 @@ fn task_row(ui: &mut egui::Ui, task: &mut EditTask, enabled: bool) {
     });
 }
 
-/// Create's ways, under the tabs, as Edit's tasks are drawn. Regions is off for a model that
-/// can't place them, and says which can.
-fn create_row(ui: &mut egui::Ui, task: &mut CreateTask, enabled: bool, model: Option<&Model>, able: &[String]) -> bool {
+/// Create's ways, under the tabs, as Edit's tasks are drawn. Regions lists only the models that
+/// lay a scene out, so it is always there to choose. Returns whether Regions was clicked.
+fn create_row(ui: &mut egui::Ui, task: &mut CreateTask, enabled: bool) -> bool {
     let t = Tokens::get(ui.ctx());
     let mut picked = false;
-    let regions_ok = model.is_some_and(|m| m.layout().is_some());
-    // A model that can't place regions shows Prompt, keeping the choice for one that can.
-    let showing_regions = *task == CreateTask::Regions && regions_ok;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for k in CreateTask::ALL {
-            let allowed = enabled && (k == CreateTask::Prompt || regions_ok);
-            let on = (k == CreateTask::Regions) == showing_regions;
+            let on = *task == k;
             let galley = ui.painter().layout_no_wrap(tr(k.label()).to_owned(), crate::theme::medium(11.5), t.text);
-            let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 24.0), if allowed { egui::Sense::click() } else { egui::Sense::hover() });
-            let color = if !allowed && k == CreateTask::Regions {
-                t.text_faint
-            } else if on || (allowed && resp.hovered()) {
-                t.text
-            } else {
-                t.text_dim
-            };
+            let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 24.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+            let color = if on || (enabled && resp.hovered()) { t.text } else { t.text_dim };
             ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, color);
             if on {
                 let y = rect.bottom() - 1.0;
                 ui.painter().line_segment([egui::pos2(rect.left() + 6.0, y), egui::pos2(rect.right() - 6.0, y)], egui::Stroke::new(2.0, t.accent));
             }
-            let tip = match (k, allowed) {
-                (CreateTask::Prompt, _) => tr("Generate the whole picture from one prompt").to_string(),
-                (CreateTask::Regions, true) => tr("Lay the scene out in boxes: what goes where, and what is in front").to_string(),
-                (CreateTask::Regions, false) => {
-                    let name = model.map_or("This model", |m| m.name.as_str());
-                    let which = if able.is_empty() { "MOSS Image, Ideogram 4, FLUX.3 Klein, FLUX 3 Image or FIBO 2".to_string() } else { able.join(", ") };
-                    format!("{name} {} {which}", tr("can't place regions. Models that can:"))
-                }
+            let tip = match k {
+                CreateTask::Prompt => tr("Generate the whole picture from one prompt"),
+                CreateTask::Regions => tr("Lay the scene out in boxes: what goes where, and what is in front"),
             };
-            if resp.on_hover_text(tip).clicked() && allowed {
+            if resp.on_hover_text(tip).clicked() && enabled {
                 picked |= k == CreateTask::Regions;
                 *task = k;
             }
@@ -741,6 +730,15 @@ pub(crate) fn open_generative_ai(app: &mut PhotocraftApp, set: impl FnOnce(&mut 
 pub fn open_api_keys(app: &mut PhotocraftApp) {
     open_generative_ai(app, |f| {
         f.insert(PAGE.into(), json!("keys"));
+    });
+}
+
+/// Open Preferences on Generative AI › API Keys with `provider`'s key in front.
+pub(crate) fn open_api_key(app: &mut PhotocraftApp, provider: Provider) {
+    open_generative_ai(app, |f| {
+        f.insert(PAGE.into(), json!("keys"));
+        f.insert(KEY_FOCUS.into(), json!(provider.key()));
+        f.insert(KEY_FOCUS_ONCE.into(), json!(true));
     });
 }
 
@@ -885,6 +883,9 @@ const NOTHING_READY_MARGIN: f32 = 20.0;
 /// Start a generation with the panel's model, prompt and options.
 pub fn generate(app: &mut PhotocraftApp) -> Result<Value, String> {
     let Some(model) = current_model(app).cloned() else {
+        if regions::in_front(app) {
+            return Err(tr("The Regions model can't run yet: install it (or add its API key), or choose one that can.").to_string());
+        }
         return Err(tr("No AI model is set up for this.").to_string());
     };
     let ui = &app.ui.ai_gen;
@@ -1601,8 +1602,20 @@ fn model_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, models: &[Model], chose
     let load_w = load_button_width(ui, load_words.then_some(load_label));
     let enhance_w = enhance::button_width(ui, enhance_words);
     let mut enhance_pressed = None;
+    // Regions lists the models that lay a scene out, ready or not: one that can't run yet says so
+    // (choosing it shows the way to it), and only a model picked here becomes Create's choice.
+    let laying_out = regions::in_front(app);
+    let picked_before = chosen.clone();
+    let names: Vec<String> = models
+        .iter()
+        .map(|m| match () {
+            _ if !laying_out || usable(app, m) => m.name.clone(),
+            _ if !m.provider.is_local() => format!("{} \u{b7} {}", m.name, tr("needs an API key")),
+            _ => format!("{} \u{b7} {}", m.name, tr("not installed")),
+        })
+        .collect();
     ui.horizontal(|ui| {
-        let options: Vec<(String, &str)> = models.iter().map(|m| (m.id.clone(), m.name.as_str())).collect();
+        let options: Vec<(String, &str)> = models.iter().zip(&names).map(|(m, name)| (m.id.clone(), name.as_str())).collect();
         let headings = model_headings(models);
         let model_w = (width - fixed - load_w - enhance_w).max(80.0);
         ui.add_enabled_ui(!busy, |ui| {
@@ -1622,7 +1635,9 @@ fn model_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, models: &[Model], chose
         load = ui.add_enabled_ui(!busy && source_layer.is_some(), |ui| load_button(ui, load_label, load_words)).inner.on_hover_text(tr(tip)).clicked();
         settings = crate::ai_widgets::icon_button(ui, "settings", 24.0, false, tr("Model settings…")).clicked();
     });
-    app.ui.ai_gen.chosen_mut().clone_from(chosen);
+    if !laying_out || *chosen != picked_before {
+        app.ui.ai_gen.chosen_mut().clone_from(chosen);
+    }
     if settings {
         open_settings(app, chosen);
     }
@@ -1633,6 +1648,23 @@ fn model_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, models: &[Model], chose
         }
     }
     enhance_pressed
+}
+
+/// The models the model row lists for the task in front, and the one it shows chosen.
+/// Create › Regions lists the models that lay a scene out, ready or not (never none: MOSS Image
+/// is suggested), and picks MOSS Image, else the first that can run ([`regions::pick`]). Else a
+/// model removed or disabled since it was chosen (or none chosen yet) falls back to the first
+/// one, or for Change to Qwen Image 2.1. Change keeps its own choice: it lists other models.
+fn offered_models(app: &PhotocraftApp, changing: bool) -> (Vec<Model>, String) {
+    if regions::in_front(app) {
+        let models = regions::models(app);
+        let chosen = regions::pick(app, &models.iter().collect::<Vec<_>>()).map(|m| m.id.clone()).unwrap_or_default();
+        return (models, chosen);
+    }
+    let models = enabled_models(app);
+    let chosen = app.ui.ai_gen.chosen();
+    let chosen = if models.iter().any(|m| m.id == chosen) { chosen.to_string() } else { fallback(&models, changing).map(|m| m.id.clone()).unwrap_or_default() };
+    (models, chosen)
 }
 
 /// [`panel`]'s content; `room` is the height it has to fill, when it fills one.
@@ -1656,10 +1688,8 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
         app.ui.ai_gen.task = task;
         ui.add_space(6.0);
     } else {
-        let model = current_model(app).cloned();
-        let able: Vec<String> = enabled_models(app).into_iter().filter(|m| m.layout().is_some()).map(|m| m.name).collect();
         let mut task = app.ui.ai_gen.create_task;
-        let picked = create_row(ui, &mut task, !busy, model.as_ref(), &able);
+        let picked = create_row(ui, &mut task, !busy);
         app.ui.ai_gen.create_task = task;
         if picked {
             regions::arm(app);
@@ -1684,18 +1714,12 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
         upscale::body(app, ui, job.as_ref(), left);
         return;
     }
-    let models = enabled_models(app);
+    let laying_out_tab = regions::in_front(app);
+    let (models, mut chosen) = offered_models(app, changing);
     if models.is_empty() {
         let left = room.map(|r| r - (ui.cursor().top() - top));
         nothing_ready(app, ui, changing, left);
         return;
-    }
-    // A model removed or disabled since it was chosen (or none chosen yet) falls back to the
-    // first one, or for Change to Qwen Image 2.1. Change keeps its own choice: it lists other
-    // models.
-    let mut chosen = app.ui.ai_gen.chosen().to_string();
-    if !models.iter().any(|m| m.id == chosen) {
-        chosen = fallback(&models, changing).map(|m| m.id.clone()).unwrap_or_default();
     }
     let width = ui.available_width();
 
@@ -1707,6 +1731,12 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
     let (inpaint, img2img, edit) = (kind == GenerationMode::Inpaint, kind == GenerationMode::Img2img, kind == GenerationMode::ImgEdit);
     if let Some(pressed) = enhance_pressed {
         enhance::act(app, pressed, kind, &current.id);
+    }
+    // A Regions model that can't run yet: the way to it, in the room under the model's row.
+    if laying_out_tab && regions::runnable(app).is_none() {
+        let left = room.map(|r| r - (ui.cursor().top() - top));
+        regions::install_card(app, ui, &current, left);
+        return;
     }
     // A restyle: the picture to redraw. A change by instruction: the picture to change.
     if img2img || edit {

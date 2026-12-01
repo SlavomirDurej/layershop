@@ -13,6 +13,7 @@
 //!   hands the pointer back to it (the boxes stay in view until the tab is left).
 
 use egui::{Color32, Pos2, Rect, RichText, Stroke, vec2};
+use photocraft_aigen::{Family, Model, Provider};
 use photocraft_doc::{AiRegion, AiRegionKind};
 use serde_json::{Value, json};
 
@@ -90,10 +91,147 @@ enum Drag {
     },
 }
 
-/// Is the Regions tab in front, with a model that takes regions?
+/// Is the Regions tab in front, with a model that takes regions and can run?
 pub fn tab_open(app: &PhotocraftApp) -> bool {
+    in_front(app) && super::current_model(app).is_some_and(|m| m.layout().is_some())
+}
+
+/// Is the Regions tab in front, whether or not its model can run yet?
+pub(super) fn in_front(app: &PhotocraftApp) -> bool {
     let ui = &app.ui.ai_gen;
-    ui.mode == Mode::Create && ui.create_task == CreateTask::Regions && super::current_model(app).is_some_and(|m| m.layout().is_some())
+    ui.mode == Mode::Create && ui.create_task == CreateTask::Regions
+}
+
+/// The models the Regions tab lists: those of the panel's list ([`Settings::listed`]) trained on
+/// boxes, whether they can run now or not (one that can't offers the way to it). With none of
+/// them in the list, MOSS Image, to install.
+///
+/// [`Settings::listed`]: photocraft_aigen::Settings::listed
+pub(super) fn models(app: &PhotocraftApp) -> Vec<Model> {
+    let listed: Vec<Model> = listed(app).into_iter().cloned().collect();
+    if listed.is_empty() { vec![suggested()] } else { listed }
+}
+
+/// The models of the panel's list that lay a scene out.
+fn listed(app: &PhotocraftApp) -> Vec<&Model> {
+    app.session.prefs().integrations.ai.listed().into_iter().filter(|m| m.layout().is_some() && m.can_generate()).collect()
+}
+
+/// The model the tab suggests when none of the list's can lay a scene out: MOSS Image, as the
+/// Local AI setup installs it.
+fn suggested() -> Model {
+    Model { id: "moss-image".into(), name: "MOSS Image".into(), ..Family::MossImage.preset() }
+}
+
+/// The tab's model of `models` ([`models`]): the one chosen for Create when it is among them;
+/// else MOSS Image when it can run, else the first that can, else MOSS Image to install, else
+/// the first.
+pub(super) fn pick<'a>(app: &PhotocraftApp, models: &[&'a Model]) -> Option<&'a Model> {
+    let chosen = &app.ui.ai_gen.model;
+    let moss = |m: &&&Model| m.provider.is_local() && m.family == Family::MossImage;
+    let runs = |m: &&&Model| super::usable(app, m);
+    models
+        .iter()
+        .find(|m| !chosen.is_empty() && m.id == *chosen)
+        .or_else(|| models.iter().filter(runs).find(moss))
+        .or_else(|| models.iter().find(runs))
+        .or_else(|| models.iter().find(moss))
+        .or_else(|| models.first())
+        .copied()
+}
+
+/// The tab's model when it can run: what [`current_model`](super::current_model) gives while
+/// the tab is in front.
+pub(super) fn runnable(app: &PhotocraftApp) -> Option<&Model> {
+    pick(app, &listed(app)).filter(|m| super::usable(app, m))
+}
+
+/// The way to make the tab's model run.
+enum Way {
+    /// A cloud model: its provider's API key.
+    Key(Provider),
+    /// The Local AI setup is installing: its progress.
+    Progress,
+    /// The Local AI setup's model of this id, of this download size.
+    Install(String, String),
+    /// Manage Models, with the model selected.
+    Manage,
+}
+
+fn way(app: &mut PhotocraftApp, model: &Model) -> Way {
+    if !model.provider.is_local() {
+        return if app.session.ai.key(model.provider).is_empty() { Way::Key(model.provider) } else { Way::Manage };
+    }
+    if crate::ai_setup_ui::running(app) {
+        return Way::Progress;
+    }
+    match crate::ai_setup_ui::wizard_model(app, model) {
+        Some((id, size)) => Way::Install(id, size),
+        None => Way::Manage,
+    }
+}
+
+/// The tab when its model can't run yet: why, and the button to the way on (the Local AI setup
+/// with the model ticked, the API key's page, the setup's progress, or Manage Models). In the
+/// middle of the `room` under the model's row, as the panel's other empty states.
+pub(super) fn install_card(app: &mut PhotocraftApp, ui: &mut egui::Ui, model: &Model, room: Option<f32>) {
+    let t = Tokens::get(ui.ctx());
+    let name = if model.name.trim().is_empty() { model.family.label() } else { model.name.as_str() };
+    let way = way(app, model);
+    let (title, hint, button) = match &way {
+        Way::Key(p) => (
+            format!("{name} {}", tr("needs an API key.")),
+            format!("{} {}. {}", tr("It runs on the servers of"), p.label(), tr("Add your API key from them to lay scenes out with it, or choose another model.")),
+            tr("Add an API Key…").to_string(),
+        ),
+        Way::Progress => {
+            let progress = crate::ai_setup_ui::progress_line(app).map(|(_, line)| format!("{line}. ")).unwrap_or_default();
+            (tr("Local AI is being set up.").to_string(), format!("{progress}{name} {}", tr("can be used here when it has finished.")), tr("Show Progress").to_string())
+        }
+        Way::Install(_, size) => {
+            let size = if size.is_empty() { String::new() } else { format!(" ({size})") };
+            (
+                format!("{name} {}", tr("is not installed.")),
+                format!("{name} {}", tr("places what you describe in the boxes you draw. The Local AI setup downloads it and sets it up; it runs on this computer.")),
+                format!("{}{size}\u{2026}", tr("Install")),
+            )
+        }
+        Way::Manage => (
+            format!("{name} {}", tr("can't run yet.")),
+            tr("Its files aren't on your ComfyUI: download them into ComfyUI's models folder and press Scan Server in Manage Models, or choose another model.").to_string(),
+            tr("Manage Models…").to_string(),
+        ),
+    };
+    // As tall as it was last frame, so the space above it is known before it is drawn.
+    let height_id = ui.scope_id().with("ai-regions-install-height");
+    let height = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(0.0);
+    ui.add_space(room.map_or(16.0, |room| ((room - height) * 0.45).max(16.0)));
+    let full = ui.available_rect_before_wrap();
+    let width = (full.width() - 40.0).clamp(120.0, 340.0);
+    let column = Rect::from_min_size(egui::pos2(full.center().x - width / 2.0, full.top()), vec2(width, f32::INFINITY));
+    let mut clicked = false;
+    let block = ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        ui.label(RichText::new(&title).font(crate::theme::medium(14.0)).color(t.text));
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(RichText::new(&hint).color(t.text_dim).size(12.0)).wrap());
+        ui.add_space(18.0);
+        let w = widgets::button_width(ui, &[button.as_str()]).max(150.0).min(width);
+        clicked = widgets::primary_button(ui, &button, w).clicked();
+    });
+    let drawn = block.response.rect.height();
+    if (drawn - height).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(height_id, drawn));
+        ui.ctx().request_repaint();
+    }
+    if !clicked {
+        return;
+    }
+    match way {
+        Way::Key(p) => super::open_api_key(app, p),
+        Way::Progress => crate::ai_setup_ui::show_progress(app),
+        Way::Install(id, _) => crate::ai_setup_ui::install_from_prefs(app, &id),
+        Way::Manage => super::open_settings(app, &model.id),
+    }
 }
 
 /// What the boxes draw over the canvas, for the document area's version (`region_versions::canvas`): the regions, the
@@ -259,6 +397,34 @@ fn add(app: &mut PhotocraftApp, rect: photocraft_geom::Rect) {
     r.focus = id.is_some();
 }
 
+/// Where a copy of `rect` goes on `canvas`: moved down and right by a little (a fortieth of the
+/// canvas's longer side, 8 px at least), or up or left where that would leave the canvas, so the
+/// two boxes can be told apart.
+fn nudged(rect: photocraft_geom::Rect, canvas: photocraft_geom::Rect) -> photocraft_geom::Rect {
+    let step = i32::try_from(canvas.width().max(canvas.height()) / 40).unwrap_or(8).max(8);
+    let shift = |lo: i32, hi: i32, min: i32, max: i32| if hi.saturating_add(step) <= max || lo.saturating_sub(step) < min { step } else { -step };
+    let (dx, dy) = (shift(rect.x0, rect.x1, canvas.x0, canvas.x1), shift(rect.y0, rect.y1, canvas.y0, canvas.y1));
+    photocraft_geom::Rect::new(rect.x0.saturating_add(dx), rect.y0.saturating_add(dy), rect.x1.saturating_add(dx), rect.y1.saturating_add(dy))
+}
+
+/// Duplicate region `id`: the copy has its type, description, words, colour and fill, sits just
+/// in front of it, a little down and right of it ([`nudged`]), and is selected.
+pub(super) fn duplicate(app: &mut PhotocraftApp, id: u32) {
+    let regions = regions_of(app);
+    let Some(at) = regions.iter().position(|r| r.id == id) else { return };
+    let canvas = app.session.active().map(|d| d.doc.bounds()).unwrap_or_default();
+    let mut copy = photocraft_engine::ai_regions_cmds::region_json(&regions[at]);
+    if let Some(fields) = copy.as_object_mut() {
+        fields.remove("id");
+    }
+    copy["rect"] = rect_json(nudged(regions[at].rect, canvas));
+    let mut entries = ids(&regions);
+    entries.insert(at, copy);
+    let Some(v) = set_all(app, entries) else { return };
+    app.ui.ai_gen.region = v["regions"][at]["id"].as_u64().and_then(|i| u32::try_from(i).ok());
+    app.ui.ai_gen.regions.editor = None;
+}
+
 fn remove(app: &mut PhotocraftApp, id: u32) {
     let regions: Vec<AiRegion> = regions_of(app).into_iter().filter(|r| r.id != id).collect();
     if set_all(app, ids(&regions)).is_some() {
@@ -349,9 +515,10 @@ pub(super) fn section(app: &mut PhotocraftApp, ui: &mut egui::Ui, busy: bool, mo
     for (i, r) in regions.iter().enumerate() {
         let mut edit = false;
         let mut delete = false;
+        let mut copy = false;
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let main_w = (width - 2.0 * 24.0 - 6.0).max(60.0);
+            let main_w = (width - 3.0 * 24.0 - 6.0).max(60.0);
             let sense = if busy { egui::Sense::hover() } else { egui::Sense::click_and_drag() };
             let (rect, resp) = ui.allocate_exact_size(vec2(main_w, ROW_HEIGHT), sense);
             let on = selected == Some(r.id);
@@ -404,6 +571,7 @@ pub(super) fn section(app: &mut PhotocraftApp, ui: &mut egui::Ui, busy: bool, mo
             let _ = resp.on_hover_text(tr(tip));
             ui.add_enabled_ui(!busy, |ui| {
                 let open = app.ui.ai_gen.regions.editor == Some(r.id);
+                copy = crate::ai_widgets::icon_button(ui, "copy", 22.0, false, tr("Duplicate region")).clicked();
                 edit = crate::ai_widgets::icon_button(ui, "pencil", 22.0, open, tr("Edit region")).clicked();
                 delete = crate::ai_widgets::icon_button(ui, "trash", 22.0, false, tr("Remove region")).clicked();
             });
@@ -419,6 +587,10 @@ pub(super) fn section(app: &mut PhotocraftApp, ui: &mut egui::Ui, busy: bool, mo
         }
         if delete {
             remove(app, r.id);
+            return;
+        }
+        if copy {
+            duplicate(app, r.id);
             return;
         }
         if app.ui.ai_gen.regions.editor == Some(r.id) {

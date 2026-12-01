@@ -569,6 +569,21 @@ fn catalog(app: &PhotocraftApp) -> Vec<Value> {
         .collect()
 }
 
+/// The wizard's model that installs `model`, as its id and download size: the one of its id (the
+/// recommended models keep the wizard's), else the one whose main file is `model`'s. `None` where
+/// there is no wizard (the browser) or it doesn't offer the model.
+pub fn wizard_model(app: &mut PhotocraftApp, model: &photocraft_aigen::Model) -> Option<(String, String)> {
+    read_for_prefs(app);
+    let models = catalog(app);
+    let file = model.main_file();
+    let id = |m: &&Value| text(m, "/id").to_string();
+    models
+        .iter()
+        .find(|m| !model.id.is_empty() && id(m) == model.id)
+        .or_else(|| models.iter().find(|m| !file.is_empty() && text(m, "/main") == file))
+        .map(|m| (id(&m), text(m, "/size").to_string()))
+}
+
 /// Read what [`summary`] tells Manage Models, once, without opening the wizard: the setup's
 /// status and the wizard's models.
 pub fn read_for_prefs(app: &mut PhotocraftApp) {

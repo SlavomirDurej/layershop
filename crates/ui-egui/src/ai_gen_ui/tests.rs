@@ -2426,18 +2426,19 @@ fn regions_are_drawn_on_the_canvas_and_sent_to_a_model_trained_on_boxes() {
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     crate::panel_docking::show_panel(&mut app, ID, Some(true)).unwrap();
     app.ui.ai_gen.prompt = "a reading nook".into();
-    // Z-Image reads a layout as words: the Regions tab stays shut, the choice kept for later.
+    // Off the Regions tab the boxes don't take the pointer.
     app.ui.ai_gen.model = "z".into();
-    app.ui.ai_gen.create_task = CreateTask::Regions;
     app.ui.tool = Tool::Brush;
     draw_panel(&mut app);
     assert!(!regions::tab_open(&app) && !regions::editing(&app) && app.ui.tool == Tool::Brush);
     let down = |x, y| ToolEvent::Down { x, y };
     assert!(!regions::pointer(&mut app, down(5.0, 5.0)), "the brush keeps the pointer");
-    // MOSS Image takes them: the tab opens and gives the pointer to the boxes.
-    app.ui.ai_gen.model = "moss".into();
+    // Z-Image reads a layout as words: Regions lists MOSS Image only and runs it, and Prompt
+    // keeps Z-Image. The tab gives the pointer to the boxes.
+    app.ui.ai_gen.create_task = CreateTask::Regions;
     draw_panel(&mut app);
     assert!(regions::tab_open(&app) && regions::editing(&app) && app.ui.tool == Tool::Move);
+    assert_eq!((current_model(&app).map(|m| m.id.as_str()), app.ui.ai_gen.model.as_str()), (Some("moss"), "z"));
     let rect = |app: &PhotocraftApp| app.session.active().unwrap().doc.ai_regions.iter().map(|r| r.rect).collect::<Vec<_>>();
     let gesture = |app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]| {
         assert!(regions::pointer(app, down(from[0], from[1])));
@@ -2491,6 +2492,76 @@ fn regions_are_drawn_on_the_canvas_and_sent_to_a_model_trained_on_boxes() {
     // The state reads and loads like the rest of the panel's.
     let state = serde_json::to_value(&app.ui.ai_gen).unwrap();
     assert_eq!(state["createTask"], "regions");
+}
+
+#[test]
+fn regions_lists_only_models_that_lay_a_scene_out_and_shows_the_way_to_one_not_installed() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut app = app();
+    add_model(&mut app, z_image("z"));
+    add_model(&mut app, Model { id: "fibo".into(), ..Family::Fibo2.preset() });
+    add_model(&mut app, Model { id: "moss".into(), ..Family::MossImage.preset() });
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    crate::panel_docking::show_panel(&mut app, ID, Some(true)).unwrap();
+    let on_server = |app: &mut PhotocraftApp, models: &[&str]| {
+        let files: Vec<String> = models.iter().filter_map(|id| app.session.prefs().integrations.ai.model(id)).map(|m| m.main_file().to_string()).collect();
+        app.ui.ai_gen.server_files = Some(["diffusion_models", "checkpoints"].into_iter().map(|f| (f.to_string(), files.clone())).collect());
+    };
+    app.ui.ai_gen.model = "z".into();
+    app.ui.ai_gen.create_task = CreateTask::Regions;
+    // Only FIBO 2 is installed: Regions picks it over MOSS Image, which isn't.
+    on_server(&mut app, &["z", "fibo"]);
+    assert_eq!(regions::models(&app).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["fibo", "moss"]);
+    assert_eq!(current_model(&app).map(|m| m.id.as_str()), Some("fibo"));
+    // With MOSS Image there too, it is the one picked.
+    on_server(&mut app, &["z", "fibo", "moss"]);
+    assert_eq!(current_model(&app).map(|m| m.id.as_str()), Some("moss"));
+    // None installed: MOSS Image is suggested, the tab can't run it, and Generate says why.
+    on_server(&mut app, &["z"]);
+    assert!(current_model(&app).is_none() && !regions::tab_open(&app));
+    assert!(generate(&mut app).unwrap_err().contains("Regions"));
+    // The panel shows the way to it, and Prompt still runs Z-Image.
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_context(ctx).build_eframe(move |_| app);
+    h.run_steps(8);
+    assert!(h.query_by_label("MOSS Image can't run yet.").is_some() || h.query_by_label("MOSS Image is not installed.").is_some());
+    assert!(h.query_by_label("Generate").is_none(), "no Generate for a model that can't run");
+    h.state_mut().ui.ai_gen.create_task = CreateTask::Prompt;
+    h.run_steps(4);
+    assert_eq!(current_model(h.state()).map(|m| m.id.as_str()), Some("z"));
+}
+
+#[test]
+fn a_duplicated_region_keeps_its_content_and_sits_a_little_aside() {
+    let mut app = app();
+    add_model(&mut app, Model { id: "moss".into(), ..Family::MossImage.preset() });
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let region = json!({"kind": "text", "text": "OPEN", "caption": "neon sign", "color": "#00ff80", "fill": false});
+    let mut inner = region.clone();
+    inner["rect"] = json!([20, 20, 40, 30]);
+    let mut corner = region.clone();
+    corner["rect"] = json!([150, 70, 50, 30]);
+    app.run("ai.setRegions", json!({"regions": [inner, corner]})).unwrap();
+    let regions = |app: &PhotocraftApp| app.session.active().unwrap().doc.ai_regions.clone();
+    let canvas = app.session.active().unwrap().doc.bounds();
+    // One in the middle, one in the bottom-right corner (its copy can't go further down or right).
+    for rect in [photocraft_geom::Rect::new(20, 20, 60, 50), photocraft_geom::Rect::new(150, 70, 200, 100)] {
+        let before = regions(&app);
+        let source = before.iter().find(|r| r.rect == rect).unwrap().clone();
+        regions::duplicate(&mut app, source.id);
+        let after = regions(&app);
+        assert_eq!(after.len(), before.len() + 1);
+        let copy = after.iter().find(|r| Some(r.id) == app.ui.ai_gen.region).unwrap();
+        assert_ne!(copy.id, source.id);
+        assert_eq!((copy.kind, &copy.text, &copy.caption, copy.color, copy.fill), (source.kind, &source.text, &source.caption, source.color, source.fill));
+        // As large, moved off it, and still on the canvas.
+        assert_eq!((copy.rect.width(), copy.rect.height()), (source.rect.width(), source.rect.height()));
+        assert!(copy.rect != source.rect && copy.rect.x0 != source.rect.x0 && copy.rect.y0 != source.rect.y0);
+        assert!(copy.rect.x0 >= canvas.x0 && copy.rect.y0 >= canvas.y0 && copy.rect.x1 <= canvas.x1 && copy.rect.y1 <= canvas.y1);
+        // Just in front of its source.
+        let (c, s) = (after.iter().position(|r| r.id == copy.id).unwrap(), after.iter().position(|r| r.id == source.id).unwrap());
+        assert_eq!(c + 1, s);
+    }
 }
 
 #[test]
