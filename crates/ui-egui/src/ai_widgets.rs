@@ -393,6 +393,13 @@ pub(crate) struct Typed {
 pub(crate) fn show_text(ui: &mut Ui, key: impl egui::AsIdSalt, width: f32, field: craft::ui::text::TextField<'_>) -> Typed {
     use craft::ui::contract::{Props as _, Show as _, Sizing};
     let width = if width > 0.0 { width } else { ui.available_width() };
+    // A measuring run of a panel shows its popups (a dropdown's list, a menu) too, and a popup's id is
+    // the same in that run and the real one: the framework allows a field's id once in a pass. The
+    // measuring run only keeps the field's room there.
+    if craft::ui::runtime::measure::active(ui.ctx()) && !matches!(ui.layer_id().order, egui::Order::Background | egui::Order::Middle) {
+        let response = ui.allocate_response(vec2(width, ui.spacing().interact_size.y), egui::Sense::hover());
+        return Typed { changed: false, submitted: false, left: false, response };
+    }
     let room = ui.available_size_before_wrap().y.max(ui.spacing().interact_size.y);
     let field = field.keeps_on_escape().id_salt(("ai-text", key)).sizing(Sizing::FillWidth);
     let out = ui.allocate_ui_with_layout(vec2(width, room), egui::Layout::top_down(egui::Align::Min), |ui| {

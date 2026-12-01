@@ -1617,6 +1617,23 @@ mod clicks {
         assert_eq!(NAMES[picked.get()], "lima");
     }
 
+    /// The model dropdown of the docked panel opens with its search field (12 models): the dock's measuring run shows
+    /// the open list too, and the field was shown twice with one id, which the framework refuses in a debug build.
+    #[test]
+    fn the_docked_panels_model_list_opens_with_its_search_field() {
+        let mut app = app();
+        for n in 0..12 {
+            add_model(&mut app, Model { name: format!("Model {n:02}"), ..z_image(&format!("z{n}")) });
+        }
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        let mut h = showing(app);
+        let at = h.get_by_label("Model").rect().center();
+        click(&mut h, at);
+        h.run_steps(4);
+        assert!(h.query_by_label("Model 11").is_some(), "the list is open");
+        assert!(h.query_by_label("Search").is_some(), "with its search field");
+    }
+
     #[test]
     fn shift_click_on_enhance_prompt_restores_the_prompt_typed() {
         let mut app = app();
