@@ -1860,21 +1860,17 @@ fn shown_page(app: &PhotocraftApp) -> String {
     dialog.json_fields().and_then(|fields| fields["page"].as_str().map(str::to_string)).unwrap_or_default()
 }
 
+/// LayerShop keeps the Paged layout, not upstream's Classic one (#17014, buttons in a column at the right, which took
+/// a third of the window from the Generative AI page): OK, Apply and Cancel sit along the bottom, under the page list.
 #[test]
-fn preferences_steps_pages_with_prev_and_next_and_has_no_apply() {
+fn preferences_has_ok_apply_and_cancel_along_the_bottom() {
     use egui_kittest::kittest::Queryable;
     let (_, files) = app_with_store();
-    let mut h = prefs_harness(&files, "general", vec2(1280.0, 800.0), |_| {});
-    assert!(h.query_by_label("Apply").is_none(), "the reference application's window has no Apply button");
-    h.get_by_label("Next").click();
-    h.run_steps(2);
-    let next = shown_page(h.state());
-    assert_ne!(next, "general", "Next leaves the first page");
-    h.get_by_label("Prev").click();
-    h.run_steps(2);
-    assert_eq!(shown_page(h.state()), "general");
-    h.get_by_label("Prev").click();
-    h.run_steps(2);
-    assert_ne!(shown_page(h.state()), next, "Prev on the first page wraps to the last, not the second");
-    assert_ne!(shown_page(h.state()), "general");
+    let h = prefs_harness(&files, "general", vec2(1280.0, 800.0), |_| {});
+    let list_bottom = h.query_all_by_label("Generative AI").map(|node| node.rect().bottom()).fold(f32::MIN, f32::max);
+    for name in ["OK", "Apply", "Cancel"] {
+        let button = h.get_by_label(name).rect();
+        assert!(button.top() >= list_bottom, "{name} {button:?} is under the page list (its last row ends at {list_bottom})");
+    }
+    assert!(h.query_by_label("Next").is_none() && h.query_by_label("Prev").is_none(), "no Prev and Next");
 }

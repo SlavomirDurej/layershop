@@ -191,12 +191,10 @@ impl StackDialog for PrefsDialog {
             |set| set.words = Some(WordsOverride::Replace(words)),
             |ui| {
                 PreferencesWindow::new(Bind::bound(&mut self.state))
-                    // The reference application's layout: framed page list and groups, OK, Cancel, Prev and Next
-                    // in a column at the right (#17014).
-                    .layout(PreferencesLayout::Classic)
-                    // LayerShop: wider than the layout's own, for the Generative AI page's model list beside the
-                    // selected model's settings (the buttons' column takes the right of the window).
-                    .size(egui::vec2(1320.0, 760.0))
+                    // LayerShop keeps the page list beside the page with OK, Apply and Cancel along the bottom
+                    // (upstream's Classic layout, #17014, puts its buttons in a column at the right, which takes a
+                    // third of the window from the Generative AI page).
+                    .layout(PreferencesLayout::Paged)
                     .remember(SaveKey::new("photocraft.preferences"))
                     .show(ui, &mut with_custom)
             },

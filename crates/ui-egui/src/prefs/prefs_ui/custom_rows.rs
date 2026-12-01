@@ -94,21 +94,22 @@ impl PrefsCustom {
 /// leaves, read as `photocraft_aigen::Settings` (what the preferences store).
 #[cfg(not(target_arch = "wasm32"))]
 fn generative_ai_page(ui: &mut egui::Ui, draft: &mut SettingsDraft, fields: &mut serde_json::Map<String, Value>) {
-    // A measuring run of the window takes no input: the page's plain egui widgets would act on a
-    // click in it and again in the run that shows them.
-    if craft::ui::runtime::measure::active(ui.ctx()) {
-        ui.disable();
-    }
-    let page = super::fields::GENERATIVE_AI_PAGE;
-    let current: Value = draft.get(page).unwrap_or_else(|| json!({}));
-    super::dialogs::sync_generative_ai(fields, &current);
-    let mut integrations = fields.get("values").and_then(|v| v.get("integrations")).and_then(Value::as_object).cloned().unwrap_or_default();
     // The page lays itself out in a height of its own: its list and the selected model's settings
     // side by side, each scrolling by itself. The window sizes a custom page to its content, so the
     // height comes from the app's window: what is left under the page's top once the window's
     // margins, the Reset Section row and the OK / Cancel row are taken off.
     let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - 190.0;
     let height = if room.is_finite() { room.clamp(240.0, 2000.0) } else { 480.0 };
+    // A measuring run of the window, in the same pass as the run that shows it, only learns the page's size: drawing
+    // its plain egui widgets there too would give every one of them a second use of its id and act on a click twice.
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        ui.allocate_space(egui::vec2(ui.available_width(), height));
+        return;
+    }
+    let page = super::fields::GENERATIVE_AI_PAGE;
+    let current: Value = draft.get(page).unwrap_or_else(|| json!({}));
+    super::dialogs::sync_generative_ai(fields, &current);
+    let mut integrations = fields.get("values").and_then(|v| v.get("integrations")).and_then(Value::as_object).cloned().unwrap_or_default();
     crate::ai_gen_ui::prefs_section(ui, &mut integrations, fields, height);
     if let Some(edited) = integrations.get("ai").cloned() {
         fields.insert("values".into(), json!({"integrations": {"ai": edited.clone()}}));
