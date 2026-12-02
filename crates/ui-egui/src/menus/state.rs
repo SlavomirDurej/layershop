@@ -62,7 +62,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
-    if crate::analysis::handles(id) || crate::ai_gen_ui::handles(id) {
+    // LayerShop: Window › AI Gen shows or hides a registered panel, with or without a document. The engine has no
+    // such command, so it would fall through to the engine's "unknown id" and be greyed.
+    if crate::analysis::handles(id) || crate::ai_gen_ui::handles(id) || id == crate::ai_gen_ui::PANEL {
         return true;
     }
     if crate::ai_setup_ui::handles(id) {

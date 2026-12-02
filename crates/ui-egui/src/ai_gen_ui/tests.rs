@@ -112,6 +112,10 @@ fn the_window_menu_item_shows_the_panel_and_reports_it() {
     assert!(crate::panels::registry::LEGACY_GROUPS.iter().any(|(group, panels)| *group == "properties" && panels.contains(&ID)));
     crate::panel_docking::show_panel(&mut app, ID, Some(false)).unwrap();
     assert!(!shown(&app));
+    // Live with the panel closed, with and without a document: it is the only way back to a closed panel.
+    assert!(crate::menus::is_enabled(&app, PANEL), "no document");
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    assert!(crate::menus::is_enabled(&app, PANEL), "a document open");
     crate::menus::invoke(&mut app, &ctx, PANEL, json!({})).unwrap();
     assert!(shown(&app));
     // In front: the item closes it, like the other Window › <panel> items.
