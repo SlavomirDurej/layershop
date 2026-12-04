@@ -279,7 +279,7 @@ pub fn layout(regions: &[AiRegion], area: Rect) -> Vec<Region> {
 pub(crate) fn format_of(model: &Model, settings: &photocraft_aigen::Settings) -> Result<LayoutFormat> {
     model.layout().ok_or_else(|| {
         let able: Vec<&str> = settings.listed().into_iter().filter(|m| m.layout().is_some()).map(|m| m.name.as_str()).collect();
-        let which = if able.is_empty() { "MOSS Image, Ideogram 4, FLUX.3 Klein, FLUX 3 Image or FIBO 2".to_string() } else { able.join(", ") };
+        let which = if able.is_empty() { "MOSS Image, Ideogram 4, Ideogram 4.6, FLUX.3 Klein, FLUX 3 Image or FIBO 2".to_string() } else { able.join(", ") };
         EngineError::Other(format!("{} can't place regions: it reads a layout as words. Models trained on boxes: {which}", model.name))
     })
 }

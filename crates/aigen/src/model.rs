@@ -85,6 +85,10 @@ pub enum Family {
     HidreamO1,
     HidreamI1,
     Ideogram4,
+    /// Ideogram 4.6 dev: Ideogram 4's network, without guidance in 12 steps on its own schedule
+    /// (one model, no unconditional one). Text to image only here: its reference-image input
+    /// needs ComfyUI nodes that are not out yet.
+    Ideogram46,
     QwenImage,
     /// Qwen Image 2.1: a different text encoder, VAE and prompt node from Qwen Image.
     QwenImage21,
@@ -121,7 +125,7 @@ pub enum Family {
 }
 
 impl Family {
-    pub const ALL: [Family; 21] = [
+    pub const ALL: [Family; 22] = [
         Family::ZImage,
         Family::Krea2,
         Family::Flux3,
@@ -131,6 +135,7 @@ impl Family {
         Family::HidreamO1,
         Family::HidreamI1,
         Family::Ideogram4,
+        Family::Ideogram46,
         Family::QwenImage,
         Family::QwenImage21,
         Family::MingImage,
@@ -156,6 +161,7 @@ impl Family {
             Family::HidreamO1 => "hidreamO1",
             Family::HidreamI1 => "hidreamI1",
             Family::Ideogram4 => "ideogram4",
+            Family::Ideogram46 => "ideogram46",
             Family::QwenImage => "qwenImage",
             Family::QwenImage21 => "qwenImage21",
             Family::MingImage => "mingImage",
@@ -186,6 +192,7 @@ impl Family {
             Family::HidreamO1 => "HiDream O1",
             Family::HidreamI1 => "HiDream I1",
             Family::Ideogram4 => "Ideogram 4",
+            Family::Ideogram46 => "Ideogram 4.6",
             Family::QwenImage => "Qwen Image",
             Family::QwenImage21 => "Qwen Image 2.1",
             Family::MingImage => "Ming Image",
@@ -334,7 +341,7 @@ impl Family {
         use crate::layout::LayoutFormat;
         match self {
             Family::MossImage => Some(LayoutFormat::Moss),
-            Family::Ideogram4 => Some(LayoutFormat::Ideogram),
+            Family::Ideogram4 | Family::Ideogram46 => Some(LayoutFormat::Ideogram),
             Family::Flux3 => Some(LayoutFormat::Flux3),
             Family::Fibo2 => Some(LayoutFormat::Fibo),
             _ => None,
@@ -461,6 +468,18 @@ impl Family {
                 // 5, not the template's 7: the setting the comparison of 2026-10-13 was judged at.
                 cfg: 5.0,
                 shift: 5.0,
+                ..base
+            },
+            // Ideogram's sampler preset for 4.6 dev: 12 steps without guidance. Its schedule
+            // ([`IDEOGRAM_46_SCHEDULE`]) is built by the graph, not picked as a scheduler.
+            Family::Ideogram46 => Model {
+                name: "Ideogram 4.6".into(),
+                unet: IDEOGRAM_46_UNET.into(),
+                clip: "qwen3vl_8b_fp8_scaled.safetensors".into(),
+                vae: "flux2-vae.safetensors".into(),
+                steps: 12,
+                cfg: 1.0,
+                sampler: "euler".into(),
                 ..base
             },
             Family::QwenImage => Model {
@@ -601,6 +620,14 @@ impl Family {
         }
     }
 }
+
+/// Ideogram 4.6 dev's diffusion model in ComfyUI's Ideogram 4 layout: one file, fp8 with one
+/// scale per tensor, named like Comfy-Org's Ideogram 4 file. No published file has this layout
+/// yet.
+pub const IDEOGRAM_46_UNET: &str = "ideogram4.6_dev_fp8_scaled.safetensors";
+/// Ideogram 4.6 dev's schedule, its `V4_6_TURBO_12` preset as `(mu, std, alpha)`: a logit-normal
+/// schedule whose mean is `mu` plus `alpha` times the log of the pixel count over 512².
+pub const IDEOGRAM_46_SCHEDULE: (f64, f64, f64) = (1.25, 2.25, 0.25);
 
 /// SenseNova U1.6's checkpoint as ComfyUI's templates name it, and its 8-step LoRA.
 pub const SENSENOVA_CHECKPOINT: &str = "sensenova_u1.6_8b_mot_int8_convrot.safetensors";
@@ -991,7 +1018,7 @@ impl Model {
             "flux-2",
             "grok-imagine",
         ];
-        const LOCAL: [Family; 21] = [
+        const LOCAL: [Family; 22] = [
             Family::QwenImage21,
             Family::Krea2,
             Family::ZImage,
@@ -1001,6 +1028,7 @@ impl Model {
             Family::MinimaxH3Image,
             Family::SenseNovaU1,
             Family::Flux2,
+            Family::Ideogram46,
             Family::Ideogram4,
             Family::HidreamO1,
             Family::Ernie,
@@ -1426,7 +1454,13 @@ mod tests {
         let local: Vec<(Family, LayoutFormat)> = Family::ALL.into_iter().filter_map(|f| f.preset().layout().map(|l| (f, l))).collect();
         assert_eq!(
             local,
-            [(Family::Flux3, LayoutFormat::Flux3), (Family::Ideogram4, LayoutFormat::Ideogram), (Family::MossImage, LayoutFormat::Moss), (Family::Fibo2, LayoutFormat::Fibo)]
+            [
+                (Family::Flux3, LayoutFormat::Flux3),
+                (Family::Ideogram4, LayoutFormat::Ideogram),
+                (Family::Ideogram46, LayoutFormat::Ideogram),
+                (Family::MossImage, LayoutFormat::Moss),
+                (Family::Fibo2, LayoutFormat::Fibo)
+            ]
         );
         let cloud: Vec<String> = Model::cloud_presets().into_iter().filter(|m| m.layout().is_some()).map(|m| m.api_model).collect();
         assert_eq!(cloud, ["flux-3-image"]);

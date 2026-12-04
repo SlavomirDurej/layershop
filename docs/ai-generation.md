@@ -199,8 +199,8 @@ Some models were trained on prompts that place what they describe in boxes. For 
 has a second tab beside **Prompt**: **Regions**. It lays the scene out in boxes ("regions"),
 each with what goes in it, and the model is told both.
 
-- **Which models.** Only models trained on boxes: **MOSS Image**, **Ideogram 4**, **FLUX.3
-  Klein**, **FLUX 3 Image** (Black Forest Labs' API) and **FIBO 2**. For any other model the
+- **Which models.** Only models trained on boxes: **MOSS Image**, **Ideogram 4** and **4.6**,
+  **FLUX.3 Klein**, **FLUX 3 Image** (Black Forest Labs' API) and **FIBO 2**. For any other model the
   tab is off, and its tooltip names the ones that can. FLUX.2, Qwen Image, GPT Image, Nano
   Banana and the like read a layout as words ("on the left"); they get the Prompt tab only. The
   choice of tab is kept: pick a model that takes regions and they are back as they were.
@@ -993,6 +993,7 @@ loads. The workflows follow ComfyUI's own text-to-image templates and use only b
 | HiDream O1 | one checkpoint | noise scale, patch seam smoothing, KSampler; edges in multiples of 32; see below |
 | HiDream I1 | diffusion model, four text encoders, VAE | SD3 shift, KSampler |
 | Ideogram 4 | diffusion model + unconditional model, text encoder (`ideogram4`), VAE | AuraFlow shift, dual-model guider |
+| Ideogram 4.6 | diffusion model, text encoder (`ideogram4`), the FLUX.2 VAE | Ideogram's own schedule (Manual Sigmas), a guider without CFG, 12 steps; see below |
 | Qwen Image | diffusion model, text encoder (`qwen_image`, Qwen 2.5 VL), VAE | AuraFlow shift, KSampler |
 | Qwen Image 2.1 | diffusion model, text encoder (`qwen_image`, Qwen 3 VL 8B), the 2.1 VAE | its own prompt node, KSampler; edges in multiples of 32 |
 | Ming Image (0.2 Design) | diffusion model, text encoder (`qwen_image`, Ling mini 2.0), its own VAE | FLUX shift by size, a guider without CFG, 12 steps; see below |
@@ -1020,6 +1021,20 @@ no colour; real images are at most 20% flat), never puts it on a layer, and rend
 new random seed, up to three more times, saying so in the progress line. If every seed is refused,
 or the seed was fixed in the model's settings or the `seed` parameter, `ai.generate` fails with an
 error that says so and the document is untouched. Rewording the prompt is the only other remedy.
+
+**Ideogram 4.6** (dev) is Ideogram 4's network with an added input for reference pictures, so
+ComfyUI loads it as an Ideogram 4 model: one file in ComfyUI's Ideogram 4 layout
+(`ideogram4.6_dev_fp8_scaled.safetensors`), Ideogram 4's text encoder (Qwen 3 VL 8B) and the
+full FLUX.2 VAE. It runs without guidance, so there is no unconditional model and no negative
+prompt: 12 steps at CFG 1, on the schedule of Ideogram's own sampler (logit-normal, mean 1.25
+moved up by a quarter of the log of the pixel count over 512², spread 2.25), which PhotoCraft
+works out for each size and passes as Manual Sigmas. ComfyUI's Ideogram 4 scheduler has no
+setting for how far the size moves the schedule. Scan Server recognises a file named
+`ideogram4.6…`, `ideogram-4.6…` or `ideogram46…` as this model, and any other `ideogram` file as
+Ideogram 4. It reads Ideogram 4's structured captions, so Regions work as they do with Ideogram 4.
+It creates only: editing needs its reference-picture input, which ComfyUI's Ideogram 4 nodes
+don't have. Asked for a transparent background, it paints a checkerboard; use **Remove
+Background** after it.
 
 **HiDream O1** follows ComfyUI's two HiDream O1 templates (2026-10-12):
 

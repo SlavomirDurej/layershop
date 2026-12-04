@@ -61,6 +61,8 @@ fn family_of(file: &str) -> Option<Family> {
         Family::Ernie
     } else if n.contains("hidream_i1") || n.contains("hidream-i1") {
         Family::HidreamI1
+    } else if is_ideogram_4_6(&n) {
+        Family::Ideogram46
     } else if n.contains("ideogram") {
         Family::Ideogram4
     } else if n.contains("ming_image") || n.contains("ming-image") {
@@ -87,6 +89,12 @@ fn family_of(file: &str) -> Option<Family> {
 /// holds the diffusion model, the text encoder and the VAE in one file. `n` is lowercase.
 fn is_qwen_edit_aio(n: &str) -> bool {
     n.contains("qwen") && (n.contains("rapid-aio") || n.contains("rapid_aio") || n.contains("edit-aio") || n.contains("edit_aio"))
+}
+
+/// An Ideogram 4.6 file (`ideogram4.6_…`, `ideogram-4.6-…`, `ideogram46_…`), not Ideogram 4's
+/// (`ideogram4_…`): it samples without guidance on its own schedule. `n` is lowercase.
+fn is_ideogram_4_6(n: &str) -> bool {
+    n.contains("ideogram") && ["4.6", "4_6", "4-6", "ideogram46"].iter().any(|x| n.contains(x))
 }
 
 /// A SenseNova U1.6 file (`sensenova_u1.6_8b_mot_…`). Not U1.5: its settings are not these.
@@ -301,7 +309,7 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
             Family::Flux2 => &["mistral_3_small_flux2", "mistral"],
             Family::Flux1 | Family::Flux1Fill | Family::HidreamI1 => &["clip_l"],
             Family::Ernie => &["ministral"],
-            Family::Ideogram4 => &["qwen3vl_8b"],
+            Family::Ideogram4 | Family::Ideogram46 => &["qwen3vl_8b"],
             Family::QwenImage | Family::QwenEdit => &["qwen_2.5_vl"],
             Family::QwenImage21 => &["qwen3vl_8b"],
             Family::MingImage => &["ling_mini", "ming_image"],
@@ -330,6 +338,8 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
             Family::MinimaxH3Image => &["minimax_h3_image_vae", "minimax_h3_image"],
             // The full VAE, not the small decoder beside it.
             Family::Fibo2 => &["flux2-vae.", "flux2_vae.", "flux2-vae", "flux2"],
+            // The full VAE, not the small decoder beside it.
+            Family::Ideogram46 => &["flux2-vae.", "flux2_vae.", "flux2-vae", "flux2"],
             Family::Flux3 | Family::Flux2 | Family::Ernie | Family::Ideogram4 => &["flux2-vae", "flux2"],
             Family::Krea2 | Family::QwenImage | Family::QwenEdit => &["qwen_image_vae"],
             _ => &["ae.safetensors"],
@@ -708,6 +718,27 @@ mod tests {
         let with_lora = detect(&f);
         let m = with_lora.iter().find(|m| m.family == Family::SenseNovaU1).unwrap();
         assert_eq!((m.lora.as_str(), m.steps, m.cfg), ("sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors", turbo.steps, turbo.cfg));
+    }
+
+    #[test]
+    fn ideogram_4_6_is_not_ideogram_4() {
+        let mut f = folders();
+        f.get_mut("diffusion_models").unwrap().extend(["ideogram4.6_dev_fp8_scaled.safetensors".into(), "Ideogram-4.6-dev-bf16.safetensors".into()]);
+        f.get_mut("vae").unwrap().extend(["flux2-vae_small.safetensors".into(), "flux2-vae.safetensors".into()]);
+        let found = detect(&f);
+        let i46: Vec<&Model> = found.iter().filter(|m| m.family == Family::Ideogram46).collect();
+        assert_eq!(i46.len(), 2, "{i46:?}");
+        for m in i46 {
+            // One model, no unconditional one, without guidance; Ideogram 4's encoder and the full VAE.
+            assert!(m.unet2.is_empty() && m.cfg <= 1.0 && m.layout().is_some() && problem(m).is_none(), "{m:?}");
+            assert_eq!((m.clip.as_str(), m.vae.as_str()), ("qwen3vl_8b_int8_convrot.safetensors", "flux2-vae.safetensors"));
+        }
+        // Ideogram 4 stays Ideogram 4, with its unconditional model.
+        let i4 = found.iter().find(|m| m.unet == "ideogram4_fp8_scaled.safetensors").unwrap();
+        assert_eq!((i4.family, i4.unet2.as_str()), (Family::Ideogram4, "ideogram4_unconditional_fp8_scaled.safetensors"));
+        // The listed model is the same model as the file the server has.
+        let listed = Family::Ideogram46.preset();
+        assert!(found.iter().any(|m| same_variant(&listed, m)));
     }
 
     #[test]

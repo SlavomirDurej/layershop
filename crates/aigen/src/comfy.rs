@@ -56,7 +56,8 @@ fn clip_type(family: Family) -> &'static str {
         Family::Flux2 | Family::Ernie => "flux2",
         Family::Flux3 => "flux3",
         Family::MossImage => "moss_image",
-        Family::Ideogram4 => "ideogram4",
+        // Ideogram 4.6 reads the same encoder the same way as Ideogram 4.
+        Family::Ideogram4 | Family::Ideogram46 => "ideogram4",
         Family::Fibo2 => "fibo2",
         Family::MinimaxH3Image => "minimax",
         // Ming Image's encoder is recognised by its weights; its templates load it as this type.
@@ -68,7 +69,7 @@ fn clip_type(family: Family) -> &'static str {
 fn latent_node(family: Family) -> &'static str {
     match family {
         Family::ZImage | Family::Flux1 | Family::HidreamI1 | Family::QwenImage => "EmptySD3LatentImage",
-        Family::Flux3 | Family::Flux2 | Family::Ernie | Family::Ideogram4 | Family::MossImage | Family::Fibo2 => "EmptyFlux2LatentImage",
+        Family::Flux3 | Family::Flux2 | Family::Ernie | Family::Ideogram4 | Family::Ideogram46 | Family::MossImage | Family::Fibo2 => "EmptyFlux2LatentImage",
         Family::HidreamO1 | Family::SenseNovaU1 => "EmptyHiDreamO1LatentImage",
         _ => "EmptyLatentImage",
     }
@@ -673,6 +674,59 @@ fn loaders(g: &mut Graph, model: &Model, job: &Job) -> Result<(Link, Link, Link)
     Ok((unet, clip, vae))
 }
 
+/// The noise levels Ideogram 4.6 dev is sampled at for a `width` × `height` image in `steps`
+/// steps, from pure noise down: its logit-normal schedule ([`crate::model::IDEOGRAM_46_SCHEDULE`]),
+/// the mean moved up for bigger images, at evenly spaced quantiles, clamped as Ideogram's sampler
+/// clamps it (log-SNR -15 to 18). Ideogram counts time from noise (0) to picture (1); ComfyUI's
+/// noise level is one minus that.
+fn ideogram_46_sigmas(steps: u32, width: u32, height: u32) -> Vec<f64> {
+    let (mu, std, alpha) = crate::model::IDEOGRAM_46_SCHEDULE;
+    let pixels = f64::from(width.max(1)) * f64::from(height.max(1));
+    let mean = mu + alpha * (pixels / (512.0 * 512.0)).ln();
+    let (lowest, highest) = (1.0 / (1.0 + 9f64.exp()), 1.0 / (1.0 + (-7.5f64).exp()));
+    let steps = steps.max(1);
+    (0..=steps)
+        .rev()
+        .map(|i| {
+            let q = f64::from(i) / f64::from(steps);
+            // The picture's share at quantile q: all of it at q = 1, none at 0.
+            let picture = if q >= 1.0 {
+                0.0
+            } else if q <= 0.0 {
+                1.0
+            } else {
+                1.0 - 1.0 / (1.0 + (-(mean + std * normal_quantile(q))).exp())
+            };
+            1.0 - picture.clamp(lowest, highest)
+        })
+        .collect()
+}
+
+/// The standard normal distribution's quantile function (inverse CDF) for `p` in (0, 1), by
+/// Acklam's rational approximation (relative error under 1.2e-9).
+fn normal_quantile(p: f64) -> f64 {
+    const A: [f64; 6] =
+        [-39.696_830_286_653_76, 220.946_098_424_520_5, -275.928_510_446_968_7, 138.357_751_867_269, -30.664_798_066_147_16, 2.506_628_277_459_239];
+    const B: [f64; 5] = [-54.476_098_798_224_06, 161.585_836_858_040_9, -155.698_979_859_886_6, 66.801_311_887_719_72, -13.280_681_552_885_72];
+    const C: [f64; 6] =
+        [-0.007_784_894_002_430_293, -0.322_396_458_041_136_5, -2.400_758_277_161_838, -2.549_671_010_139_107, 4.374_664_141_464_968, 2.938_163_982_698_783];
+    const D: [f64; 4] = [0.007_784_695_709_041_462, 0.322_467_129_070_039_8, 2.445_134_137_142_996, 3.754_408_661_907_416];
+    const LOW: f64 = 0.024_25;
+    let tail = |q: f64| {
+        let r = (-2.0 * q.ln()).sqrt();
+        (((((C[0] * r + C[1]) * r + C[2]) * r + C[3]) * r + C[4]) * r + C[5]) / ((((D[0] * r + D[1]) * r + D[2]) * r + D[3]) * r + 1.0)
+    };
+    if p < LOW {
+        tail(p)
+    } else if p > 1.0 - LOW {
+        -tail(1.0 - p)
+    } else {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    }
+}
+
 /// What a sampler is given.
 struct Sampling {
     unet: Link,
@@ -713,6 +767,20 @@ fn sample(g: &mut Graph, model: &Model, job: &Job, with: &Sampling) -> Link {
                 }
                 (sigmas, g.node("DualModelGuider", inputs))
             };
+            g.node("SamplerCustomAdvanced", json!({"noise": noise, "guider": guider, "sampler": select, "sigmas": sigmas, "latent_image": latent}))
+        }
+        // Ideogram 4.6 dev runs as an Ideogram 4 model, without guidance (one pass a step, the
+        // prompt alone), on the schedule of Ideogram's own sampler. ComfyUI's Ideogram 4
+        // scheduler can't give it: it has no setting for how far the size moves the schedule.
+        Family::Ideogram46 => {
+            let noise = g.node("RandomNoise", json!({"noise_seed": job.seed}));
+            let select = g.node("KSamplerSelect", json!({"sampler_name": sampler}));
+            let list = ideogram_46_sigmas(steps, job.width, job.height).iter().map(|s| format!("{s:.6}")).collect::<Vec<_>>().join(", ");
+            let mut sigmas = g.node("ManualSigmas", json!({"sigmas": list}));
+            if denoise < 1.0 {
+                sigmas = json!([g.add("SplitSigmasDenoise", json!({"sigmas": sigmas, "denoise": denoise})), 1]);
+            }
+            let guider = g.node("BasicGuider", json!({"model": unet, "conditioning": positive}));
             g.node("SamplerCustomAdvanced", json!({"noise": noise, "guider": guider, "sampler": select, "sigmas": sigmas, "latent_image": latent}))
         }
         // ComfyUI's Ming Image templates: FLUX's shift, which follows the size, and a guider
@@ -1483,6 +1551,34 @@ mod tests {
         let guider = w.as_object().unwrap().values().find(|n| n["class_type"] == "DualModelGuider").unwrap();
         assert!(guider["inputs"]["model_negative"].is_array());
         assert_eq!(classes(&w).iter().filter(|x| *x == "UNETLoader").count(), 2);
+    }
+
+    #[test]
+    fn ideogram_4_6_samples_one_model_without_guidance_on_its_own_schedule() {
+        let has = |w: &Value, class: &str| classes(w).iter().any(|x| x == class);
+        let w = workflow(&Family::Ideogram46.preset(), &job()).unwrap();
+        assert_well_formed(&w);
+        let c = classes(&w);
+        assert_eq!(c.iter().filter(|x| *x == "UNETLoader").count(), 1, "{c:?}");
+        assert!(has(&w, "BasicGuider") && has(&w, "ManualSigmas") && !has(&w, "DualModelGuider") && !has(&w, "SplitSigmasDenoise"), "{c:?}");
+        assert!(!c.iter().any(|x| x.starts_with("ModelSampling")), "{c:?}");
+        assert_eq!(node(&w, "CLIPLoader")["inputs"]["type"], "ideogram4");
+        let sigmas: Vec<f64> = node(&w, "ManualSigmas")["inputs"]["sigmas"].as_str().unwrap().split(", ").map(|s| s.parse().unwrap()).collect();
+        assert_eq!(sigmas.len(), Family::Ideogram46.preset().steps as usize + 1);
+        assert!(sigmas.windows(2).all(|p| p[0] > p[1]) && sigmas[0] > 0.99 && *sigmas.last().unwrap() < 0.01, "{sigmas:?}");
+        // From a picture, only the tail of the schedule runs.
+        assert_eq!(node(&inpaint_workflow(&Family::Ideogram46.preset(), &job(), &IMG2IMG).unwrap(), "SplitSigmasDenoise")["inputs"]["denoise"], 0.6);
+    }
+
+    #[test]
+    fn ideogram_4_6_schedule_is_ideogram_s() {
+        // Ideogram's own sampler (ideogram4.scheduler, V4_6_TURBO_12) at 1024 x 1024, 12 steps.
+        let theirs = [0.999877, 0.991061, 0.977539, 0.957474, 0.928622, 0.887957, 0.831539, 0.754565, 0.651908, 0.519733, 0.358904, 0.180175, 0.000553];
+        let ours = ideogram_46_sigmas(12, 1024, 1024);
+        assert!(ours.iter().zip(theirs).all(|(a, b)| (a - b).abs() < 1e-5), "{ours:?}");
+        // A bigger picture keeps more noise for longer.
+        let big = ideogram_46_sigmas(12, 2048, 2048);
+        assert!(big[1..12].iter().zip(&ours[1..12]).all(|(b, s)| b > s), "{big:?}");
     }
 
     #[test]
