@@ -27,6 +27,7 @@ pub mod launch;
 pub mod layout;
 mod live;
 pub mod model;
+pub mod nodes;
 pub mod pricing;
 mod run;
 pub mod size;

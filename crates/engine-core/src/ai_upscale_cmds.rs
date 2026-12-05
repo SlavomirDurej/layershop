@@ -537,36 +537,10 @@ fn upscale_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
-/// Where a model's node pack goes: its folder under `custom_nodes` in each engine File › Set Up
-/// Local AI installed. `None` for a ComfyUI of the user's own, which LayerShop doesn't change:
-/// its nodes are the user's to add.
+/// The files of `model`'s node pack missing from `dirs` (see [`crate::ai_nodes::missing`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn pack_dirs(s: &Session, pack: &upscale::NodePack) -> Option<Vec<std::path::PathBuf>> {
-    use photocraft_aisetup::{plan, runtime, state};
-    let record = s.ai_setup.record();
-    let engine_dir = record.choices.engine_dir.trim().to_string();
-    if record.phase != state::Phase::Done || record.choices.route != plan::Route::Managed || engine_dir.is_empty() {
-        return None;
-    }
-    let engines = runtime::installed_engines(std::path::Path::new(&engine_dir));
-    Some(engines.into_iter().map(|(root, _)| root.join("ComfyUI").join("custom_nodes").join(pack.folder)).collect())
-}
-
-/// The files of `model`'s node pack missing from `dirs` (or not at their pinned size): where each
-/// goes, and what it is.
-#[cfg(not(target_arch = "wasm32"))]
-fn pack_missing(model: &UpscaleModel, dirs: Option<&[std::path::PathBuf]>) -> Vec<(std::path::PathBuf, &'static upscale::PackFile)> {
-    let (Some(pack), Some(dirs)) = (model.nodes, dirs) else { return Vec::new() };
-    let mut out = Vec::new();
-    for dir in dirs {
-        for file in pack.files {
-            let path = file.path.split('/').fold(dir.clone(), |p, part| p.join(part));
-            if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(file.size) {
-                out.push((path, file));
-            }
-        }
-    }
-    out
+fn pack_missing(model: &UpscaleModel, dirs: Option<&[std::path::PathBuf]>) -> Vec<(std::path::PathBuf, &'static photocraft_aigen::nodes::PackFile)> {
+    model.nodes.map(|pack| crate::ai_nodes::missing(pack, dirs)).unwrap_or_default()
 }
 
 /// Is `model` ready to run: its file, those it shares with other models, and its node pack in
@@ -588,10 +562,10 @@ fn left_to_fetch(model: &UpscaleModel, dirs: &[std::path::PathBuf], server: Opti
     own + nodes + model.shared.iter().filter(|f| !has_file(f.folder, f.file, None, dirs, server)).map(|f| f.size).sum::<u64>()
 }
 
-/// Each model with the engine folders for its node pack (see [`pack_dirs`]).
+/// Each model with the engine folders for its node pack (see [`crate::ai_nodes::pack_dirs`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn with_packs(s: &Session) -> Vec<(&'static UpscaleModel, Option<Vec<std::path::PathBuf>>)> {
-    upscale::MODELS.iter().map(|m| (m, m.nodes.and_then(|pack| pack_dirs(s, pack)))).collect()
+    upscale::MODELS.iter().map(|m| (m, m.nodes.and_then(|pack| crate::ai_nodes::pack_dirs(s, pack)))).collect()
 }
 
 /// Which of the models are installed, by id. It reads the disk: not for every frame.
@@ -654,7 +628,7 @@ fn install(s: &mut Session, p: &Value) -> Result<Value> {
     let model = upscale::find(id).ok_or_else(|| bad(cmd, format!("`model` must be {ids}")))?;
     let dirs = crate::ai_enhance_cmds::model_dirs(s);
     let server = s.ai_setup.record().choices.server_files;
-    let packs = model.nodes.and_then(|pack| pack_dirs(s, pack));
+    let packs = model.nodes.and_then(|pack| crate::ai_nodes::pack_dirs(s, pack));
     if on_disk(model, &dirs, server.as_ref(), packs.as_deref()) {
         return Ok(json!({"model": model.id, "installed": true, "downloaded": false}));
     }
