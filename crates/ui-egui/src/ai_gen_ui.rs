@@ -1105,21 +1105,22 @@ const PROMPT_HEIGHT: f32 = 84.0;
 const SCENE_HEIGHT: f32 = 64.0;
 /// The least the prompt box shrinks to in a short panel: two lines.
 const MIN_PROMPT_HEIGHT: f32 = 40.0;
-/// What the rows under the prompt need besides the notes: spacing and the Generate row.
-const BELOW_PROMPT: f32 = 6.0 + 32.0 + 3.0 + 6.0;
+/// What the rows under the prompt need besides the notes: spacing and the action bar.
+const BELOW_PROMPT: f32 = 6.0 + BAR_PAD + 32.0 + BAR_PAD + 3.0;
 /// One of the panel's rows of controls (Edit's tasks, a picture to choose, the mask tools, the
 /// Advanced heading and what it opens), with its spacing.
 const ROW: f32 = 24.0 + 6.0;
 /// The brush the mask tools start with when the session's is smaller: a mask is painted broadly.
 const MASK_BRUSH_MIN: f32 = 40.0;
-/// Size of the status bar's text, and of the panel's other notes.
+/// Size of the info line's text, and of the panel's other notes.
 const NOTE_SIZE: f32 = 11.0;
-/// The status bar's icons, each in a square this wide.
+/// The info line's icons, each in a square this wide.
 const STATUS_ICON: f32 = 18.0;
 
-/// The rows the Advanced section opens for a generation of `kind` with `model`: the seed, for a
-/// change also its strength or quality with the context, the method when the model leaves that
-/// open, and Alpha Channel for a new picture or an edit.
+/// The rows the Advanced section opens for a generation of `kind` with `model`: the seed (with,
+/// for a new picture, the render size beside it), for a change also its strength or quality with
+/// the context, the method when the model leaves that open, and Alpha Channel for a new picture
+/// or an edit.
 fn advanced_rows(model: Option<&Model>, kind: GenerationMode) -> usize {
     match kind {
         GenerationMode::Txt2img => 2,
@@ -1281,7 +1282,7 @@ fn edit_source(app: &PhotocraftApp) -> Option<SourceRef> {
     app.ui.ai_gen.edit_source.filter(|s| offered.iter().any(|(o, _)| o == s)).or_else(|| photocraft_engine::ai_cmds::default_img2img_source(&app.session))
 }
 
-/// Width of the labels of the panel's labelled rows (Source, Image 2, Method, Seed), so their
+/// Width of the labels of the panel's labelled rows (Source, Image 2, Method, Frames), so their
 /// fields line up.
 const EDIT_LABEL: f32 = 54.0;
 
@@ -1294,20 +1295,43 @@ fn edit_label(ui: &mut egui::Ui, text: &str) {
     });
 }
 
-/// The Alpha Channel box. The choice is kept across models; one that can't return transparency
-/// ([`Model::can_alpha`]) shows it off and ignores it.
-fn alpha_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model) {
+/// Advanced's last row: a transparency checkerboard and the Use Alpha Channel box. The choice
+/// is kept across models; one that can't return transparency ([`Model::can_alpha`]) shows it off
+/// and ignores it.
+fn alpha_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, enabled: bool) {
     let can = current.can_alpha();
-    ui.add_enabled_ui(can, |ui| {
-        let mut on = app.ui.ai_gen.alpha && can;
-        let resp = widgets::checkbox(ui, &mut on, tr("Alpha Channel"));
-        if can {
-            app.ui.ai_gen.alpha = on;
-            resp.on_hover_text(tr("Ask the model for a transparent background"));
-        } else {
-            resp.on_disabled_hover_text(tr("This model can't generate a transparent background"));
-        }
+    ui.add_enabled_ui(enabled && can, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+            paint_checkerboard(ui, rect);
+            let mut on = app.ui.ai_gen.alpha && can;
+            let resp = widgets::checkbox(ui, &mut on, tr("Use Alpha Channel"));
+            if can {
+                app.ui.ai_gen.alpha = on;
+                resp.on_hover_text(tr("Ask the model for a transparent background"));
+            } else {
+                resp.on_disabled_hover_text(tr("This model can't generate a transparent background"));
+            }
+        });
     });
+    ui.add_space(6.0);
+}
+
+/// The transparency checkerboard: three by three squares in two of the theme's greys, framed.
+fn paint_checkerboard(ui: &egui::Ui, rect: egui::Rect) {
+    let t = Tokens::get(ui.ctx());
+    let (light, dark) = if ui.is_enabled() { (t.text_dim, t.field) } else { (t.text_faint, t.field) };
+    let cell = rect.width() / 3.0;
+    let painter = ui.painter();
+    for row in 0..3 {
+        for col in 0..3 {
+            let min = rect.min + vec2(col as f32 * cell, row as f32 * cell);
+            let color = if (row + col) % 2 == 0 { light } else { dark };
+            painter.rect_filled(egui::Rect::from_min_size(min, vec2(cell, cell)), 0.0, color);
+        }
+    }
+    painter.rect_stroke(rect, 1.0, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
 }
 
 /// The selected layer is an animation, and nothing plays it: the document has no timeline.
@@ -1364,9 +1388,9 @@ const ANIMATION_FRAMES: [(u32, &str); 7] = [(2, "2"), (4, "4"), (6, "6"), (8, "8
 const ANIMATION_FRAME_MS: [(u32, &str); 7] =
     [(50, "50 ms"), (80, "80 ms"), (100, "100 ms"), (150, "150 ms"), (200, "200 ms"), (300, "300 ms"), (500, "500 ms")];
 
-/// Animate (GIF) in Advanced: the box, and while it is ticked a row with how many frames, how
-/// long each shows (the interval) and how long the loop plays.
-fn animate_rows_ui(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
+/// Advanced, for a model that makes animations: the Animate (GIF) box and, at the row's end when
+/// the selected layer is an animation, Play / Stop and Save GIF for it.
+fn animate_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
             let mut on = app.ui.ai_gen.animate;
@@ -1374,41 +1398,64 @@ fn animate_rows_ui(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
                 "Make a short animated GIF instead of a still: it becomes a video layer on the Timeline, to play, paint on and export (File > Export > Render Video, GIF). Say in the prompt what moves and that it loops",
             ));
             app.ui.ai_gen.animate = on;
-            // At the row's end (the frames row has no room for them): how long the loop plays, and,
-            // when the selected layer is an animation, Play / Stop and Save GIF for it.
-            let selected = active_animation(app);
-            if on || selected.is_some() {
-                let t = Tokens::get(ui.ctx());
+            if let Some((frames, fps)) = active_animation(app) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    if let Some((frames, fps)) = selected {
-                        // Right to left: Save GIF sits after Play.
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if crate::ai_widgets::icon_button(ui, "download", 24.0, false, tr("Save the selected animation as a GIF…")).clicked() {
-                            save_animation(app, frames, fps);
-                        }
-                        let playing = app.ui.timeline.playing();
-                        let (icon, tip) = if playing { ("square", tr("Stop")) } else { ("play", tr("Play the selected animation on the canvas")) };
-                        if crate::ai_widgets::icon_button(ui, icon, 24.0, playing, tip).clicked() {
-                            play_animation(app, ui.ctx(), frames, fps, !playing);
-                        }
-                        ui.add_space(4.0);
+                    // Right to left: Save GIF sits after Play.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if crate::ai_widgets::icon_button(ui, "download", 24.0, false, tr("Save the selected animation as a GIF…")).clicked() {
+                        save_animation(app, frames, fps);
                     }
-                    if on {
-                        let seconds = f64::from(app.ui.ai_gen.frames()) * f64::from(app.ui.ai_gen.frame_ms()) / 1000.0;
-                        ui.label(RichText::new(format!("{} {seconds:.1} s", tr("Time"))).color(t.text_dim)).on_hover_text(tr("How long the loop plays"));
+                    let playing = app.ui.timeline.playing();
+                    let (icon, tip) = if playing { ("square", tr("Stop")) } else { ("play", tr("Play the selected animation on the canvas")) };
+                    if crate::ai_widgets::icon_button(ui, icon, 24.0, playing, tip).clicked() {
+                        play_animation(app, ui.ctx(), frames, fps, !playing);
                     }
                 });
             }
         });
-        ui.add_space(6.0);
-        if !app.ui.ai_gen.animate {
-            return;
-        }
+    });
+    ui.add_space(6.0);
+}
+
+/// Which of the Frames row's labels fit beside its lists in `room` points: Time goes first, then
+/// Interval, then Frames (each list and the time keep their tooltips). `label` is a label's
+/// width, `time` the loop's time as shown.
+fn frames_labels(room: f32, label: impl Fn(&str) -> f32, time: f32) -> [bool; 3] {
+    const LISTS: f32 = FRAMES_LIST + INTERVAL_LIST;
+    // The gaps between the three groups, and between a label and what it names.
+    let need = |shown: [bool; 3]| {
+        let labels: f32 = ["Frames", "Interval", "Time"].iter().zip(shown).filter(|(_, on)| *on).map(|(l, _)| label(l) + LABEL_GAP).sum();
+        LISTS + time + 2.0 * GROUP_GAP + labels
+    };
+    [[true; 3], [true, true, false], [true, false, false], [false; 3]].into_iter().find(|shown| need(*shown) <= room).unwrap_or([false; 3])
+}
+
+const FRAMES_LIST: f32 = 48.0;
+const INTERVAL_LIST: f32 = 76.0;
+/// Between a label of the Frames row and its list; between the row's groups.
+const LABEL_GAP: f32 = 4.0;
+const GROUP_GAP: f32 = 12.0;
+
+/// Advanced, while Animate (GIF) is ticked: Frames, Interval (how long each shows) and the Time
+/// the loop plays, in one row; a narrow panel drops their labels ([`frames_labels`]). Under it, a
+/// warning when nothing can play it.
+fn frames_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
+    ui.add_enabled_ui(enabled, |ui| {
+        let t = Tokens::get(ui.ctx());
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let width_of = |text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), t.text_dim).size().x;
+        let seconds = f64::from(app.ui.ai_gen.frames()) * f64::from(app.ui.ai_gen.frame_ms()) / 1000.0;
+        let time = format!("{seconds:.1} s");
+        let [frames_label, interval_label, time_label] = frames_labels(ui.available_width(), |l| width_of(tr(l)), width_of(&time));
+        let frames_tip = tr("Frames: how many images the animation has");
+        let interval_tip = tr("Interval: how long each frame shows");
+        let time_tip = tr("Time: how long the loop plays");
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let t = Tokens::get(ui.ctx());
-            edit_label(ui, tr("Frames"));
+            ui.spacing_mut().item_spacing.x = LABEL_GAP;
+            if frames_label {
+                ui.label(RichText::new(tr("Frames")).color(t.text_dim)).on_hover_text(frames_tip);
+            }
             let mut frames = app.ui.ai_gen.frames();
             // A count or time set elsewhere (the control channel) is offered as it is.
             let custom_frames = frames.to_string();
@@ -1416,23 +1463,29 @@ fn animate_rows_ui(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
             if !frame_options.iter().any(|(v, _)| *v == frames) {
                 frame_options.push((frames, custom_frames.as_str()));
             }
-            widgets::dropdown(ui, "ai-gen-frames", tr("Frames"), &mut frames, &frame_options, 48.0);
+            ui.horizontal(|ui| widgets::dropdown(ui, "ai-gen-frames", tr("Frames"), &mut frames, &frame_options, FRAMES_LIST)).response.on_hover_text(frames_tip);
             app.ui.ai_gen.frames = frames;
-            ui.add_space(8.0);
-            ui.label(RichText::new(tr("Interval")).color(t.text_dim)).on_hover_text(tr("How long each frame shows"));
+            ui.add_space(GROUP_GAP - LABEL_GAP);
+            if interval_label {
+                ui.label(RichText::new(tr("Interval")).color(t.text_dim)).on_hover_text(interval_tip);
+            }
             let mut ms = app.ui.ai_gen.frame_ms();
             let custom = format!("{ms} ms");
             let mut options: Vec<(u32, &str)> = ANIMATION_FRAME_MS.to_vec();
             if !options.iter().any(|(v, _)| *v == ms) {
                 options.push((ms, custom.as_str()));
             }
-            widgets::dropdown(ui, "ai-gen-frame-ms", tr("Interval"), &mut ms, &options, 76.0);
+            ui.horizontal(|ui| widgets::dropdown(ui, "ai-gen-frame-ms", tr("Interval"), &mut ms, &options, INTERVAL_LIST)).response.on_hover_text(interval_tip);
             app.ui.ai_gen.frame_ms = ms;
+            ui.add_space(GROUP_GAP - LABEL_GAP);
+            if time_label {
+                ui.label(RichText::new(tr("Time")).color(t.text_dim)).on_hover_text(time_tip);
+            }
+            ui.label(RichText::new(&time).color(t.text)).on_hover_text(time_tip);
         });
         // The timeline was deleted: the animations stay, but nothing plays them until there is one.
         if app.ui.ai_gen.untimed {
             ui.add_space(4.0);
-            let t = Tokens::get(ui.ctx());
             ui.horizontal(|ui| {
                 let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                 crate::ai_widgets::paint_icon(ui, icon, "triangle-alert", 13.0, t.warning);
@@ -1440,8 +1493,8 @@ fn animate_rows_ui(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
                     .on_hover_text(tr("Video layers need the document's timeline to play; deleting it (the Timeline panel's bin) stops them. Play, or the Timeline panel's Create Video Timeline, makes a new one that fits them"));
             });
         }
-        ui.add_space(6.0);
     });
+    ui.add_space(6.0);
 }
 
 /// The heading of the Advanced section: a row that opens and closes it.
@@ -1453,7 +1506,7 @@ fn advanced_heading(ui: &mut egui::Ui, open: &mut bool) {
     crate::ai_widgets::paint_icon(ui, chevron, if *open { "chevron-down" } else { "chevron-right" }, 12.0, color);
     let galley = ui.painter().layout_no_wrap(tr("Advanced").to_owned(), crate::theme::medium(11.5), color);
     ui.painter().galley(egui::pos2(rect.left() + 18.0, rect.center().y - galley.size().y / 2.0), galley, color);
-    if resp.on_hover_text(tr("The settings few generations need: the seed and, for a change, how the model is asked and how much it is shown")).clicked() {
+    if resp.on_hover_text(tr("The settings few generations need: the seed, the render size of a new picture and, for a change, how the model is asked and how much it is shown")).clicked() {
         *open = !*open;
     }
 }
@@ -1465,32 +1518,152 @@ fn typed_seed(text: &str, kept: Option<u64>) -> Option<u64> {
     if digits.is_empty() { None } else { digits.parse::<u64>().ok().filter(|s| *s <= SEED_MASK).or(kept) }
 }
 
-/// Advanced: the seed. Empty, the model's own setting applies (a new seed each time, unless it
-/// has a fixed one); the lock keeps the seed of the last image, to change the prompt and nothing
-/// else.
-fn seed_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, enabled: bool) {
+/// Width of Advanced's seed field: room for ten digits (a longer seed scrolls in it).
+const SEED_FIELD: f32 = 96.0;
+/// Width of Advanced's render size list.
+const SIZE_LIST: f32 = 76.0;
+
+/// A seed to start from when Random is unticked before any image has one: a new random one, of
+/// at most nine digits so it shows whole in the field.
+fn fresh_seed(ui: &egui::Ui) -> u64 {
+    use std::hash::BuildHasher as _;
+    let time = ui.ctx().input(|i| i.time);
+    std::collections::hash_map::RandomState::new().hash_one(time.to_bits()) % 1_000_000_000
+}
+
+/// Advanced: the seed and, with `size` (a new picture), the model's render size beside it.
+/// Random ticked asks for no seed: a new one each time. Unticked, the field's seed is used,
+/// starting from the last image's, to change the prompt and nothing else. A model whose settings
+/// fix its seed has the box off; a seed typed here still overrides it.
+fn seed_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, enabled: bool, size: bool) {
+    let sizes = if size { render_sizes(current) } else { None };
+    let mut resized = None;
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            edit_label(ui, tr("Seed"));
             let kept = app.ui.ai_gen.seed();
-            let mut text = kept.map(|s| s.to_string()).unwrap_or_default();
-            let hint = if current.seed >= 0 { current.seed.to_string() } else { tr("Random").to_string() };
-            let width = (ui.available_width() - 30.0).max(60.0);
-            let field = widgets::show_text(ui, "ai-gen-seed", width, widgets::plain("Seed", &mut text).placeholder(hint));
-            if field.changed {
-                app.ui.ai_gen.seed = typed_seed(&text, kept);
-            }
-            field.response.on_hover_text(tr("The number the image starts from: the same seed, model, prompt and settings give the same image. Empty: the model's own setting, a new one each time unless it has a fixed seed"));
             let last = app.ui.ai_gen.last_seed;
-            let (icon, tip) = if kept.is_some() { ("lock", "A new seed each time") } else { ("lock-open", "Keep the last image's seed") };
-            let lock = ui.add_enabled_ui(kept.is_some() || last.is_some(), |ui| crate::ai_widgets::icon_button(ui, icon, 24.0, kept.is_some(), tr(tip))).inner;
-            if lock.clicked() {
-                app.ui.ai_gen.seed = if kept.is_some() { None } else { last };
+            let fixed = current.seed >= 0;
+            let was_random = kept.is_none() && !fixed;
+            let mut random = was_random;
+            let tip = if fixed {
+                format!("{} {}. {}", tr("This model's settings fix its seed at"), current.seed, tr("Type a seed to use another for this panel."))
+            } else if let Some(last) = last {
+                format!("{} ({last}).", tr("A new seed each time. Untick to keep the last image's seed and change only the prompt"))
+            } else {
+                tr("A new seed each time. Untick to type a seed: the same seed, model, prompt and settings give the same image.").to_string()
+            };
+            let check = ui.add_enabled_ui(!fixed, |ui| widgets::checkbox(ui, &mut random, tr("Random"))).inner;
+            if fixed {
+                check.on_disabled_hover_text(&tip);
+            } else {
+                check.on_hover_text(&tip);
+            }
+            if random != was_random {
+                app.ui.ai_gen.seed = if random { None } else { Some(last.unwrap_or_else(|| fresh_seed(ui))) };
+            }
+            let seed = app.ui.ai_gen.seed();
+            let mut text = seed.map(|s| s.to_string()).unwrap_or_default();
+            let hint = if fixed { current.seed.to_string() } else { last.map(|s| s.to_string()).unwrap_or_default() };
+            let room = ui.available_width() - if sizes.is_some() { SIZE_LIST + 40.0 } else { 0.0 };
+            let width = room.clamp(56.0, SEED_FIELD);
+            let field = ui.add_enabled_ui(seed.is_some() || fixed, |ui| widgets::show_text(ui, "ai-gen-seed", width, widgets::plain("Seed", &mut text).placeholder(hint))).inner;
+            if field.changed {
+                // Emptied while Random is off, the seed stays until another is typed (the box
+                // turns Random back on); for a model with a fixed seed, empty is its own.
+                match typed_seed(&text, seed) {
+                    Some(s) => app.ui.ai_gen.seed = Some(s),
+                    None if fixed => app.ui.ai_gen.seed = None,
+                    None => {}
+                }
+            }
+            field.response.on_hover_text(tr("The seed: the number the image starts from. The same seed, model, prompt and settings give the same image"));
+            if let Some(sizes) = sizes {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    resized = render_size_list(ui, current, sizes);
+                    let t = Tokens::get(ui.ctx());
+                    ui.label(RichText::new(tr("Size")).color(t.text_dim)).on_hover_text(tr(RENDER_SIZE_TIP));
+                });
             }
         });
     });
     ui.add_space(6.0);
+    if let Some(model) = resized
+        && let Err(e) = save_render_size(app, &model)
+    {
+        crate::notices::error(app, format!("{}: {e}", tr("Size")));
+    }
+}
+
+/// What Advanced › Size explains on hover.
+const RENDER_SIZE_TIP: &str = "Render size: about how many megapixels the model renders at, in the selection's shape (the canvas's without one); the result is then fitted to it. Actual renders at the selection's own size. Larger is sharper and slower. It is the model's own setting (its Render size in Preferences › Generative AI)";
+
+/// What Advanced › Size sets for a model: about how many megapixels it renders (local models
+/// and OpenAI's), or one of the provider's named sizes (Gemini, Black Forest Labs, xAI).
+#[derive(Clone, Copy)]
+enum RenderSizes {
+    Megapixels,
+    Named(&'static [&'static str]),
+}
+
+/// The render sizes `model` can be set to; None for one with a single size (Muse Image).
+fn render_sizes(model: &Model) -> Option<RenderSizes> {
+    match model.provider {
+        Provider::Comfy | Provider::Openai => Some(RenderSizes::Megapixels),
+        Provider::Gemini | Provider::Bfl => Some(RenderSizes::Named(&["1K", "2K", "4K"])),
+        Provider::Xai => Some(RenderSizes::Named(&["1K", "2K"])),
+        Provider::Meta => None,
+    }
+}
+
+/// The megapixels Advanced › Size offers; 0 renders at the selection's (or canvas's) own size.
+/// A value set elsewhere (Preferences, the control channel) is offered as it is.
+const RENDER_MEGAPIXELS: [f64; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0];
+
+/// `mp` as Advanced › Size shows it: `1.5 MP`, at most two decimals.
+fn megapixels_label(mp: f64) -> String {
+    let text = format!("{mp:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} MP")
+}
+
+/// Advanced › Size's list: the model's render size. Returns the model with the size chosen, when
+/// one was.
+fn render_size_list(ui: &mut egui::Ui, current: &Model, sizes: RenderSizes) -> Option<Model> {
+    let resp = ui.scope(|ui| match sizes {
+        RenderSizes::Megapixels => {
+            let current_mp = if current.megapixels.is_finite() { current.megapixels.max(0.0) } else { 0.0 };
+            let mut values: Vec<f64> = RENDER_MEGAPIXELS.to_vec();
+            if !values.iter().any(|v| (v - current_mp).abs() < 1e-6) {
+                values.push(current_mp);
+                values.sort_by(f64::total_cmp);
+            }
+            let labels: Vec<String> = values.iter().map(|&v| if v == 0.0 { tr("Actual").to_string() } else { megapixels_label(v) }).collect();
+            let options: Vec<(f64, &str)> = values.iter().copied().zip(labels.iter().map(String::as_str)).collect();
+            let mut mp = values.iter().copied().find(|v| (v - current_mp).abs() < 1e-6).unwrap_or(current_mp);
+            widgets::dropdown_literal(ui, "ai-gen-render-size", tr("Size"), &mut mp, &options, SIZE_LIST).then(|| Model { megapixels: mp, ..current.clone() })
+        }
+        RenderSizes::Named(names) => {
+            let mut size = current.image_size.trim().to_string();
+            let kept = size.clone();
+            let mut options: Vec<(String, &str)> = names.iter().map(|n| (n.to_string(), *n)).collect();
+            if !names.contains(&kept.as_str()) {
+                options.insert(0, (kept.clone(), kept.as_str()));
+            }
+            widgets::dropdown_literal(ui, "ai-gen-render-size", tr("Size"), &mut size, &options, SIZE_LIST).then(|| Model { image_size: size, ..current.clone() })
+        }
+    });
+    resp.response.on_hover_text(tr(RENDER_SIZE_TIP));
+    resp.inner
+}
+
+/// Saves `model`'s render size (its megapixels and image size) as the setting of the model with
+/// its id, through `prefs.set`; the other models and settings stay as they are.
+fn save_render_size(app: &mut PhotocraftApp, model: &Model) -> Result<(), String> {
+    let mut models = app.session.prefs().integrations.ai.models.clone();
+    let slot = models.iter_mut().find(|m| m.id == model.id).ok_or_else(|| format!("{}: {}", tr("No such model"), model.id))?;
+    (slot.megapixels, slot.image_size) = (model.megapixels, model.image_size.clone());
+    app.run("prefs.set", json!({"path": "integrations.ai.models", "value": models})).map(|_| ())
 }
 
 /// Advanced, for a change: how a model that both edits and inpaints is asked.
@@ -1870,7 +2043,8 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
         // grows; a longer prompt scrolls inside it instead of pushing Generate away. Its text starts
         // at the top (craft-libs' `layershop` patch: the framework centred a multi-line field's text).
         // An instruction calls its references `@Name`: typing `@` offers the names.
-        let line = ui.text_style_height(&egui::TextStyle::Body).max(1.0);
+        // (Its rows are laid out on whole points: a fraction left out would add up over a tall box.)
+        let line = ui.text_style_height(&egui::TextStyle::Body).ceil().max(1.0);
         // The field adds its padding to its lines: a little is kept for it, so the box never runs past `height`.
         let most = ((height - 16.0) / line).floor().max(2.0) as usize;
         let names: Vec<String> = if edit { refs::kept(&app.session).into_iter().map(|r| r.name).filter(|n| !n.is_empty()).collect() } else { Vec::new() };
@@ -1912,36 +2086,14 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
     }
 
     // What few generations need.
-    let mut open = app.ui.ai_gen.advanced;
-    advanced_heading(ui, &mut open);
-    app.ui.ai_gen.advanced = open;
-    ui.add_space(6.0);
-    if open {
-        // Each row is the panel's own (not rows of one group), so each is as tall as a row is.
-        if changing && both_ways(&current) {
-            method_row(app, ui, !busy);
-        }
-        if inpaint || edit {
-            change_row(app, ui, &current, inpaint, width, !busy);
-        }
-        seed_row(app, ui, &current, !busy);
-        // Animate (GIF), for a model that makes animations.
-        if animates(&current, kind) {
-            app.ui.ai_gen.untimed = untimed(app);
-            animate_rows_ui(app, ui, !busy);
-        }
-        loras::section(app, ui, &current, !busy);
-        // A transparent background, for a new picture or an edit.
-        if matches!(kind, GenerationMode::Txt2img | GenerationMode::ImgEdit) {
-            ui.add_enabled_ui(!busy, |ui| ui.horizontal(|ui| alpha_box(app, ui, &current)));
-            ui.add_space(6.0);
-        }
+    advanced_section(app, ui, &current, kind, width, busy);
+
+    // A narrow panel's restyle: its strength on a row of its own, above the notes.
+    let option_row = option_row && job.is_none();
+    if option_row {
+        ui.horizontal(|ui| option_of(app, ui, kind, &current));
+        ui.add_space(6.0);
     }
-
-    let rows = ButtonRow { kind, width, option_row: option_row && job.is_none(), generate: why.is_none() && enhancing.is_none() };
-    let clicked = button_row(app, ui, job.as_ref(), &current, rows);
-    ui.add_space(3.0);
-
     // The way into the Local AI wizard: its progress while it runs, an offer until it has.
     if let Some(text) = setup {
         let line = ui.add(egui::Label::new(RichText::new(text).color(t.accent).size(NOTE_SIZE)).wrap().sense(egui::Sense::click()));
@@ -1950,14 +2102,17 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
             crate::ai_setup_ui::open(app);
         }
     }
-    // At the foot: the status bar.
-    match status_bar(ui, &status) {
+    // What will be rendered, how a generation goes or why it can't: the text over the buttons.
+    match info_line(ui, &status) {
         Some(StatusClick::Restore) => {
             enhance::restore(app);
         }
         Some(StatusClick::Again) => enhance::act(app, enhance::Pressed::Again, kind, &current.id),
         None => {}
     }
+    // At the foot, a section of its own: Style, and the batch menu with Generate.
+    let rows = ButtonRow { kind, width, option_row, generate: why.is_none() && enhancing.is_none() };
+    let clicked = button_row(app, ui, job.as_ref(), &current, rows);
     if job.is_none()
         && why.is_none()
         && enhancing.is_none()
@@ -1965,6 +2120,42 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
         && let Err(e) = generate(app)
     {
         crate::notices::error(app, format!("{}: {e}", tr("AI Generate")));
+    }
+}
+
+/// The Advanced section: its heading and, open, the rows of the generation in front (each the
+/// panel's own row, so each is as tall as a row is).
+fn advanced_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, kind: GenerationMode, width: f32, busy: bool) {
+    let changing = app.ui.ai_gen.changing();
+    let (inpaint, edit) = (kind == GenerationMode::Inpaint, kind == GenerationMode::ImgEdit);
+    let mut open = app.ui.ai_gen.advanced;
+    advanced_heading(ui, &mut open);
+    app.ui.ai_gen.advanced = open;
+    ui.add_space(6.0);
+    if open {
+        // Each row is the panel's own (not rows of one group), so each is as tall as a row is.
+        if changing && both_ways(current) {
+            method_row(app, ui, !busy);
+        }
+        if inpaint || edit {
+            change_row(app, ui, current, inpaint, width, !busy);
+        }
+        // The seed, and for a new picture the model's render size beside it (the same setting as
+        // its page in Preferences).
+        seed_row(app, ui, current, !busy, kind == GenerationMode::Txt2img);
+        // Animate (GIF), for a model that makes animations; ticked, its frames under it.
+        if animates(current, kind) {
+            animate_row(app, ui, !busy);
+            if app.ui.ai_gen.animate {
+                app.ui.ai_gen.untimed = untimed(app);
+                frames_row(app, ui, !busy);
+            }
+        }
+        loras::section(app, ui, current, !busy);
+        // A transparent background, for a new picture or an edit: the last row, above the notes.
+        if matches!(kind, GenerationMode::Txt2img | GenerationMode::ImgEdit) {
+            alpha_row(app, ui, current, !busy);
+        }
     }
 }
 
@@ -1978,16 +2169,12 @@ struct ButtonRow {
     generate: bool,
 }
 
-/// Generate on the right, with the batch menu and Style before it, and the task's option on the
-/// left: in one row, so the button stays in view in a short dock group, or with the option on a
-/// row of its own above. A running generation shows its progress and Cancel instead. Returns
-/// whether Generate was pressed.
+/// The action bar at the panel's foot, set apart by a hairline and a tint: Style (and a wide
+/// panel's restyle strength) on the left, the batch menu and Generate on the right. A running
+/// generation shows its progress and Cancel instead. Returns whether Generate was pressed.
 fn button_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&JobInfo>, current: &Model, row: ButtonRow) -> bool {
     let (mut clicked, mut cancel) = (false, None);
-    if row.option_row {
-        ui.horizontal(|ui| option_of(app, ui, row.kind, current));
-    }
-    ui.horizontal(|ui| {
+    action_bar(ui, |ui| {
         if let Some(job) = job {
             widgets::job_bar(ui, job, (row.width - 84.0).max(40.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1997,6 +2184,8 @@ fn button_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&JobInfo>,
             });
             return;
         }
+        // Style says which preset is chosen unless the bar is too narrow for its words.
+        styles::button(app, ui, true, row.width >= STYLE_WORDS);
         if !row.option_row {
             option_of(app, ui, row.kind, current);
         }
@@ -2004,14 +2193,62 @@ fn button_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&JobInfo>,
             clicked = ui.add_enabled_ui(row.generate, |ui| widgets::primary_button(ui, tr("Generate"), 96.0)).inner.clicked();
             let animating = app.ui.ai_gen.animating(current, row.kind);
             ui.add_enabled_ui(!animating, |ui| batch_menu(app, ui));
-            // Style says which preset is chosen unless the row is too narrow for its words.
-            styles::button(app, ui, true, row.width >= STYLE_WORDS);
         });
     });
     if let Some(id) = cancel {
         crate::jobs_ui::cancel(app, id);
     }
     clicked
+}
+
+/// Room above and below the action bar's buttons.
+const BAR_PAD: f32 = 6.0;
+
+/// A section of its own at the panel's foot: a hairline over a band in the panel tab strip's
+/// tint, across the panel's width, holding one row (`add`). When the band ends a little short
+/// of the panel's bottom edge, it is drawn down to it.
+fn action_bar(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let t = Tokens::get(ui.ctx());
+    let clip = ui.clip_rect();
+    let background = ui.painter().add(egui::Shape::Noop);
+    let top = ui.cursor().top();
+    ui.add_space(BAR_PAD);
+    let row = ui.horizontal(add).response.rect;
+    let mut bottom = row.bottom() + BAR_PAD;
+    ui.add_space(BAR_PAD);
+    if (clip.bottom() - bottom).abs() <= 16.0 {
+        bottom = bottom.max(clip.bottom());
+    }
+    let band = egui::Rect::from_x_y_ranges(clip.left()..=clip.right(), top..=bottom);
+    ui.painter().set(background, egui::Shape::rect_filled(band, 0.0, t.tab_strip));
+    ui.painter().line_segment([band.left_top(), band.right_top()], egui::Stroke::new(1.0, t.separator));
+}
+
+/// The foot of a tab with no prompt (Remove BG, Upscale), as Create's: the info line (`text`;
+/// `act`: it says why the button is off) over the action bar (`add`). With the `room` left from
+/// here known, it sits at the panel's bottom.
+fn tab_foot(ui: &mut egui::Ui, room: Option<f32>, text: Option<(String, bool)>, add: impl FnOnce(&mut egui::Ui)) {
+    let height = tab_foot_height(ui);
+    if let Some(above) = room.map(|room| room - height).filter(|above| *above > 0.0) {
+        ui.add_space(above);
+    }
+    let start = ui.cursor().top();
+    if let Some((text, act)) = text {
+        let status = Status { text, tone: if act { Tone::Act } else { Tone::Plain }, cost: None, enhanced: None, again: false };
+        info_line(ui, &status);
+    }
+    action_bar(ui, add);
+    // Kept for the next frame, so the space above is known before the foot is drawn.
+    let drawn = ui.cursor().top() - start;
+    if (drawn - height).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(ui.make_persistent_id("ai-tab-foot"), drawn));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// How tall [`tab_foot`] was last frame: what is drawn above it leaves it this much room.
+fn tab_foot_height(ui: &egui::Ui) -> f32 {
+    ui.ctx().data(|d| d.get_temp::<f32>(ui.make_persistent_id("ai-tab-foot"))).unwrap_or(0.0)
 }
 
 /// Narrower than this, the option beside Generate, the batch menu and Style has a row of its own.
@@ -2102,12 +2339,12 @@ fn reported_price_note(app: &PhotocraftApp, model: &Model) -> Option<(String, St
     Some((text, tip.to_string()))
 }
 
-/// The status bar's warning when a batch would render one seed over and over (the panel's seed
+/// The info line's warning when a batch would render one seed over and over (the panel's seed
 /// is locked, or the model has a fixed one): the same image each time.
 fn batch_warning(app: &PhotocraftApp, model: &Model) -> Option<String> {
     let n = app.ui.ai_gen.batch();
     (n > 1 && (app.ui.ai_gen.seed().is_some() || model.seed >= 0))
-        .then(|| format!("{} {n} {}", tr("The seed is fixed, so all"), tr("images will come out the same. Unlock it (Advanced › Seed) for different ones.")))
+        .then(|| format!("{} {n} {}", tr("The seed is fixed, so all"), tr("images will come out the same. Tick Random (Advanced) for different ones.")))
 }
 
 /// The cost icon's tooltip for a cloud model: what the next image should cost and what the last
@@ -2119,7 +2356,7 @@ fn cost_tip(model: &Model, price: Option<(String, String)>) -> String {
     }
 }
 
-/// How the status bar's text reads.
+/// How the info line's text reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
     /// What will be rendered, or how a generation goes.
@@ -2130,7 +2367,7 @@ enum Tone {
     Warning,
 }
 
-/// The status bar at the panel's foot.
+/// The info line over the action bar at the panel's foot.
 struct Status {
     /// What will be rendered (the area and the size the model is asked for), how the generation
     /// goes, why Generate is off, or a warning.
@@ -2145,7 +2382,7 @@ struct Status {
     again: bool,
 }
 
-/// What was clicked in the status bar.
+/// What was clicked in the info line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StatusClick {
     /// The sparkles: the prompt as it was before Enhance.
@@ -2154,7 +2391,7 @@ enum StatusClick {
     Again,
 }
 
-/// The status bar's Enhance again.
+/// The info line's Enhance again.
 const AGAIN: &str = "Enhance again";
 
 impl Status {
@@ -2163,36 +2400,36 @@ impl Status {
         usize::from(self.cost.is_some()) + usize::from(self.enhanced.is_some())
     }
 
-    /// The room the text has beside the icons (and the warning sign).
+    /// The room the text has beside its icon and the icons on the right.
     fn text_width(&self, width: f32) -> f32 {
-        let warning = if self.tone == Tone::Warning { STATUS_ICON } else { 0.0 };
-        (width - self.icons() as f32 * STATUS_ICON - warning - 4.0).max(40.0)
+        (width - self.icons() as f32 * STATUS_ICON - STATUS_ICON - 4.0).max(40.0)
     }
 
-    /// How tall the bar is in a panel `width` wide: the hairline over it and its text, wrapped.
+    /// How tall the line is in a panel `width` wide: its text, wrapped, and the room under it.
     fn height(&self, ui: &egui::Ui, width: f32) -> f32 {
         let text = ui.painter().layout(self.text.clone(), egui::FontId::proportional(NOTE_SIZE), egui::Color32::WHITE, self.text_width(width)).size().y;
         // Enhance again, on a line of its own under the warning.
         let again = if self.again { NOTE_SIZE + 6.0 + ui.spacing().item_spacing.y } else { 0.0 };
-        // The spaces and the hairline, with the spacing after it.
-        4.0 + 1.0 + ui.spacing().item_spacing.y + 4.0 + text.max(STATUS_ICON - 2.0) + again
+        text.max(STATUS_ICON - 2.0) + again + 6.0
     }
 }
 
-/// The status bar: a hairline, then the text on the left (wrapping; under a style warning,
-/// Enhance again) and the icons on the right. Returns what was clicked.
-fn status_bar(ui: &mut egui::Ui, status: &Status) -> Option<StatusClick> {
+/// The info line over the action bar: an icon (information, or a warning sign), the text
+/// (wrapping; under a style warning, Enhance again) and the icons on the right (the cost, who
+/// enhanced the prompt). Returns what was clicked.
+fn info_line(ui: &mut egui::Ui, status: &Status) -> Option<StatusClick> {
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width();
-    ui.add_space(4.0);
-    widgets::hairline(ui);
-    ui.add_space(4.0);
     let mut clicked = None;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        if status.tone == Tone::Warning {
-            let (r, _) = ui.allocate_exact_size(vec2(STATUS_ICON, STATUS_ICON - 2.0), egui::Sense::hover());
-            crate::ai_widgets::paint_icon(ui, egui::Rect::from_center_size(r.center() - vec2(2.0, 0.0), vec2(14.0, 14.0)), "triangle-alert", 12.0, t.warning);
+        let (r, _) = ui.allocate_exact_size(vec2(STATUS_ICON, STATUS_ICON - 2.0), egui::Sense::hover());
+        let at = egui::Rect::from_center_size(r.center() - vec2(2.0, 0.0), vec2(14.0, 14.0));
+        match status.tone {
+            _ if status.text.is_empty() => {}
+            Tone::Warning => crate::ai_widgets::paint_icon(ui, at, "triangle-alert", 12.0, t.warning),
+            Tone::Act => crate::ai_widgets::paint_icon(ui, at, "info", 12.0, t.text_dim),
+            Tone::Plain => crate::ai_widgets::paint_icon(ui, at, "info", 12.0, t.text_faint),
         }
         let text_width = status.text_width(width);
         let color = match status.tone {
@@ -2230,10 +2467,11 @@ fn status_bar(ui: &mut egui::Ui, status: &Status) -> Option<StatusClick> {
             }
         });
     });
+    ui.add_space(6.0);
     clicked
 }
 
-/// Why Generate can't run now (shown under the disabled button), or `None`.
+/// Why Generate can't run now (shown over the action bar), or `None`.
 fn generate_blocked(app: &PhotocraftApp, model: &Model) -> Option<String> {
     if app.session.active().is_none() {
         return Some(tr("Open a document to generate into.").to_string());

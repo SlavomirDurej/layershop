@@ -555,8 +555,23 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     ui.add_space(8.0);
 
     let why = blocked(app);
+    let wanted = missing(&app.ui.ai_gen.remove_bg);
+    // A model this choice needs and lacks: the way to it, in the room above the foot.
+    if !busy && !wanted.is_empty() {
+        let names: Vec<&str> = wanted.iter().map(|m| m.name).collect();
+        let title = format!("{} {}", names.join(" + "), tr(if wanted.len() == 1 { "isn't installed yet." } else { "aren't installed yet." }));
+        let left = room.map(|r| r - (ui.cursor().top() - top) - super::tab_foot_height(ui));
+        install_prompt(app, ui, &title, tr("This choice needs it. It runs on this computer, and nothing is uploaded."), &wanted, left);
+    }
+    let line = match (job, &why) {
+        (Some(job), _) => if job.message.is_empty() { job.label.clone() } else { job.message.clone() },
+        (None, Some(why)) => why.clone(),
+        (None, None) => tr("Runs on this computer. One undo takes it away.").to_string(),
+    };
+    let text = (busy || wanted.is_empty()).then(|| (line, why.is_some() && !busy));
     let (mut clicked, mut cancel) = (false, None);
-    ui.horizontal(|ui| {
+    let left = room.map(|r| r - (ui.cursor().top() - top));
+    super::tab_foot(ui, left, text, |ui| {
         if let Some(job) = job {
             widgets::job_bar(ui, job, (ui.available_width() - 84.0).max(40.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -573,26 +588,8 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     if let Some(id) = cancel {
         crate::jobs_ui::cancel(app, id);
     }
-    ui.add_space(3.0);
-    widgets::hairline(ui);
-    ui.add_space(4.0);
-    let wanted = missing(&app.ui.ai_gen.remove_bg);
-    let line = match (job, &why) {
-        (Some(job), _) => if job.message.is_empty() { job.label.clone() } else { job.message.clone() },
-        (None, Some(why)) => why.clone(),
-        (None, None) => tr("Runs on this computer. One undo takes it away.").to_string(),
-    };
-    if busy || wanted.is_empty() {
-        ui.add(egui::Label::new(RichText::new(line).color(if why.is_some() && !busy { t.text_dim } else { t.text_faint }).size(11.5)).wrap());
-    }
     if !busy && why.is_none() && (clicked || submit) {
         start(app);
-    }
-    if !busy && !wanted.is_empty() {
-        let names: Vec<&str> = wanted.iter().map(|m| m.name).collect();
-        let title = format!("{} {}", names.join(" + "), tr(if wanted.len() == 1 { "isn't installed yet." } else { "aren't installed yet." }));
-        let left = room.map(|r| r - (ui.cursor().top() - top));
-        install_prompt(app, ui, &title, tr("This choice needs it. It runs on this computer, and nothing is uploaded."), &wanted, left);
     }
 }
 

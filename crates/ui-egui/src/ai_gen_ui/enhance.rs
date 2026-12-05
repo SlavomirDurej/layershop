@@ -141,13 +141,13 @@ pub fn restore(app: &mut PhotocraftApp) -> bool {
 }
 
 /// After an enhancement, while the prompt is as it answered: who wrote it ("Enhanced by OpenAI
-/// (gpt-5.4-nano)"), for the status bar and the button's tooltip.
+/// (gpt-5.4-nano)"), for the info line and the button's tooltip.
 pub(super) fn enhanced_by(app: &PhotocraftApp) -> Option<String> {
     app.ui.ai_gen.before_enhance.as_ref().map(|_| format!("{} {}", tr("Enhanced by"), app.ui.ai_gen.enhanced_by))
 }
 
 /// After an enhancement, when the style preset chosen is not the one the prompt was written for
-/// (chosen, changed or taken away since): the status bar's warning. Enhance again writes it for
+/// (chosen, changed or taken away since): the info line's warning. Enhance again writes it for
 /// the one chosen now, from the prompt as typed.
 pub(super) fn style_mismatch(app: &PhotocraftApp) -> Option<String> {
     let ui = &app.ui.ai_gen;
@@ -207,7 +207,7 @@ pub(super) enum Pressed {
     Enhance,
     /// Shift-click after an enhancement: the prompt as it was.
     Restore,
-    /// Enhance again, from the prompt as typed, for the style now chosen (the status bar's).
+    /// Enhance again, from the prompt as typed, for the style now chosen (the info line's).
     Again,
 }
 
