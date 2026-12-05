@@ -100,7 +100,7 @@ that (see *Regions*).
 - **Change** changes the picture as the prompt says. With a selection only that part changes, and
   the rest stays exactly as it was; without one the whole picture is changed. It lists the models
   that edit or inpaint, and how the model is asked follows from the model:
-  - an **edit model** (Qwen Image 2.1, FIBO 2, MiniMax H3 Image, SenseNova U1.6, Ming Image, Qwen Image Edit, FLUX.2, the cloud models) is shown the
+  - an **edit model** (Qwen Image 2.1, FIBO 2, MiniMax H3 Image, SenseNova U1.6, Ideogram 4.6, Ming Image, Qwen Image Edit, FLUX.2, the cloud models) is shown the
     picture and told what to change: "make the jacket red leather". See *Changing by
     instruction*.
   - an **inpainting model** (FLUX.1 Fill, Qwen Image with the InstantX ControlNet, or a model
@@ -593,7 +593,7 @@ and `KandinskySRUpscale`, on ComfyUI's own memory management, no Python packages
 weights are hmdlsk's single-file merge of the official release, byte for byte, and the VAE is the
 FLUX.1 one Z-Image already pins.
 
-Its node pack is one of the two installs that add code to the engine (Steppe's is the other). Its
+Its node pack is one of the three installs that add code to the engine (Steppe's and Ideogram 4.6's are the others). Its
 files come from `raw.githubusercontent.com`, which the downloader allows beside Hugging Face and
 GitHub releases; each is checked against its pin. The fork owner chose it (2026-11-28) over a
 GPL-3.0 pack, which the clean-room rule keeps us from reading. The pack is pinned in
@@ -993,7 +993,7 @@ loads. The workflows follow ComfyUI's own text-to-image templates and use only b
 | HiDream O1 | one checkpoint | noise scale, patch seam smoothing, KSampler; edges in multiples of 32; see below |
 | HiDream I1 | diffusion model, four text encoders, VAE | SD3 shift, KSampler |
 | Ideogram 4 | diffusion model + unconditional model, text encoder (`ideogram4`), VAE | AuraFlow shift, dual-model guider |
-| Ideogram 4.6 | diffusion model, text encoder (`ideogram4`), its own VAE | Ideogram's own schedule (Manual Sigmas), a guider without CFG, 12 steps; see below |
+| Ideogram 4.6 | diffusion model, text encoder (`ideogram4`), its own VAE; edits also the ComfyUI-Ideogram46 nodes | Ideogram's own schedule (Manual Sigmas), a guider without CFG, 12 steps; edits through the nodes' conditioning and Snapback; see below |
 | Qwen Image | diffusion model, text encoder (`qwen_image`, Qwen 2.5 VL), VAE | AuraFlow shift, KSampler |
 | Qwen Image 2.1 | diffusion model, text encoder (`qwen_image`, Qwen 3 VL 8B), the 2.1 VAE | its own prompt node, KSampler; edges in multiples of 32 |
 | Ming Image (0.2 Design) | diffusion model, text encoder (`qwen_image`, Ling mini 2.0), its own VAE | FLUX shift by size, a guider without CFG, 12 steps; see below |
@@ -1034,9 +1034,43 @@ works out for each size and passes as Manual Sigmas. ComfyUI's Ideogram 4 schedu
 setting for how far the size moves the schedule. Scan Server recognises a file named
 `ideogram4.6…`, `ideogram-4.6…` or `ideogram46…` as this model, and any other `ideogram` file as
 Ideogram 4. It reads Ideogram 4's structured captions, so Regions work as they do with Ideogram 4.
-It creates only: editing needs its reference-picture input, which ComfyUI's Ideogram 4 nodes
-don't have. Asked for a transparent background, it paints a checkerboard; use **Remove
-Background** after it.
+Asked for a transparent background, it paints a checkerboard; use **Remove Background** after
+it.
+
+Creating runs on ComfyUI's own nodes. **Editing** needs its reference-picture input, which
+ComfyUI's Ideogram 4 nodes don't have, so it runs on the community pack **ComfyUI-Ideogram46**
+(Silmas-Labs, Markus Reinke; Apache-2.0), which LayerShop uses with its author's agreement until
+ComfyUI has 4.6 nodes of its own:
+
+- The pack loads 4.6 with its reference-picture weights, from the file its converter writes
+  (`ideogram46_fp8.safetensors`, beside `ideogram46_vae.safetensors`, the same VAE as above).
+  Scan Server finds it by its `ideogram46` name, and Create runs on it as well, so one file
+  serves both. A file without those weights (Ideogram 4's layout) creates but can't edit.
+- An edit encodes the instruction as Ideogram 4's (`CLIPTextEncode`) and hands it to the pack's
+  `Ideogram46Conditioning` with the pictures: the one edited as image 1, then up to four
+  references (image 2 to image 5). The result is image 1's size; edits are worked on at 4
+  megapixels at most, on a grid of 32 pixels (the pack snaps pictures to it). Sampling is as for
+  creating: no guidance, Manual Sigmas.
+- Without a selection, the pack's `Ideogram46Snapback` puts back every pixel the edit left alone
+  (with its sample graph's settings): 73–95% of a 1536×1024 photo came back exact in the
+  edits tried (2026-12-05). With a selection the edit paints inside it alone (Set Latent Noise
+  Mask), as with every edit model, and Snapback is not used.
+- Before an edit is sent, PhotoCraft asks the server for `Ideogram46Conditioning`
+  (`GET /object_info/…`). Without it the edit is refused in words, naming the pack and where it
+  is; creating still works.
+- The pack is pinned in `photocraft_aigen::nodes::IDEOGRAM46_NODES`: one commit and its ten
+  runtime files with their sizes and SHA-256 (the browser script under `web/`, which changes how
+  every node's text box treats a JSON prompt in ComfyUI's own editor, is left out). It was
+  reviewed before it was pinned (2026-12-05), by a reader separate from the one who wrote
+  PhotoCraft's side, so nothing here is built from its source: besides Python's own library it
+  imports only torch, numpy, safetensors, PIL, SciPy, typing_extensions and ComfyUI, loads
+  weights with safetensors, reaches no network, runs no other program, and writes files only
+  when its Convert Weights node is run. Pin a new commit only after it is reviewed again.
+- The Edit tab with 4.6 chosen shows **Install Nodes** when the engine File › Set Up Local AI
+  installed lacks the pack (`ai.modelNodes` says whether it has it; `ai.modelNodesInstall`
+  downloads it from `raw.githubusercontent.com`, each file against its pin, and stops the
+  running engine so the next render starts it with the nodes). A ComfyUI of the user's own gets
+  no nodes from LayerShop: `ai.modelNodesInstall` refuses with the pack's page.
 
 **HiDream O1** follows ComfyUI's two HiDream O1 templates (2026-10-12):
 
@@ -1528,7 +1562,8 @@ as `ai.generate` names its params, so they can be passed straight back to it. In
   `Transport` (`http.rs`; `UreqTransport` on native, none on wasm). Everything but the transport
   is pure and tested without a network. Try a workflow against a real server with
   `cargo run -p photocraft-aigen --example generate -- http://127.0.0.1:8188`; add
-  `inpaint image.png mask.png [strength]` after the output file to try an inpainting.
+  `inpaint image.png mask.png [strength]` after the output file to try an inpainting, or
+  `edit image.png [mask.png]` an edit (`PHOTOCRAFT_REFERENCES=a.png,b.png` adds references).
 - `crates/engine/src/ai_cmds.rs`: the commands. The app shell sets `Session::ai.transport`.
 - Background removal: `crates/aigen/src/bg_removal.rs` (the models and workflows),
   `crates/engine/src/ai_bg_cmds.rs` (`ai.removeBackground`, `ai.removeBackgroundModels`,
@@ -1538,6 +1573,9 @@ as `ai.generate` names its params, so they can be passed straight back to it. In
   `crates/engine-core/src/ai_upscale_cmds.rs` (`ai.upscale`, `ai.upscaleModels`,
   `ai.upscaleInstall`; tiling, and the two results), `crates/ui-egui/src/ai_gen_ui/upscale.rs`
   (the tab, Image › AI Upscale and the Preferences page).
+- Node packs: `crates/aigen/src/nodes.rs` (the pinned packs; the upscalers' are in `upscale.rs`),
+  `crates/engine-core/src/ai_nodes.rs` (`ai.modelNodes`, `ai.modelNodesInstall`),
+  `crates/ui-egui/src/ai_gen_ui/nodes.rs` (the Edit tab's Install Nodes card).
 - Style presets: `crates/aigen/src/style.rs` (the presets and their sentences),
   `crates/ui-egui/src/ai_gen_ui/styles.rs` (the Style button and picker), thumbnails in
   `assets/ai-styles` (512 px JPEGs). `GEMINI_API_KEY=… cargo run -p photocraft-aigen --example

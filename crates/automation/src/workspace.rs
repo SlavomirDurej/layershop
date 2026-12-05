@@ -737,7 +737,9 @@ fn installs_local_ai(id: &str, params: &Value) -> bool {
         // Downloads a background-removal model into the engine's models folder.
         | "ai.removeBackgroundInstall"
         // Downloads an upscaling model (SUPIR with SDXL: 9.6 GB) into the engine's models folder.
-        | "ai.upscaleInstall" => true,
+        | "ai.upscaleInstall"
+        // Adds a model's node pack (code) to the engine and restarts it.
+        | "ai.modelNodesInstall" => true,
         "ai.setup.plan" => ["engineDir", "modelsDir", "serverFiles", "extraModelsDirs"].iter().any(|key| params.get(key).is_some()),
         "ai.setup.manifest" => params.get("extraModelsDirs").is_some(),
         "ai.setup.modelFolders" => params.get("folders").is_some(),

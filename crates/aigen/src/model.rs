@@ -232,8 +232,9 @@ impl Family {
     pub fn size_multiple(self) -> u32 {
         // HiDream O1 works on pixels in patches of 32.
         // MiniMax H3 Image's canvas is a multiple of 32 (its conditioning node's step), and
-        // SenseNova's (the step of its empty latent node).
-        if matches!(self, Family::QwenImage21 | Family::HidreamO1 | Family::MinimaxH3Image | Family::SenseNovaU1) { 32 } else { 16 }
+        // SenseNova's (the step of its empty latent node). Ideogram 4.6's node pack snaps the
+        // pictures it is shown to 32 pixels: a picture already on that grid is taken as it is.
+        if matches!(self, Family::QwenImage21 | Family::HidreamO1 | Family::MinimaxH3Image | Family::SenseNovaU1 | Family::Ideogram46) { 32 } else { 16 }
     }
 
     /// The size a text-to-image for a `width` × `height` selection is rendered at:
@@ -272,6 +273,9 @@ impl Family {
         match self {
             Family::MingImage if megapixels > 2.0 => 2.0,
             Family::Fibo2 if megapixels > 1.0 => 1.0,
+            // Its node pack's author finds 4 to 8 megapixels practical on a 24 GB card; past 4
+            // each step costs much more (attention over every token of the picture and result).
+            Family::Ideogram46 if megapixels > 4.0 => 4.0,
             _ => megapixels,
         }
     }
@@ -279,6 +283,13 @@ impl Family {
     /// Has a distilled-guidance control (FLUX), separate from CFG.
     pub fn has_guidance(self) -> bool {
         matches!(self, Family::Flux1 | Family::Flux2 | Family::Flux1Fill)
+    }
+
+    /// The node pack the family's edits run on when ComfyUI has no nodes of its own for them:
+    /// Ideogram 4.6's reference images ([`crate::nodes::IDEOGRAM46_NODES`]). Its text to image
+    /// runs on ComfyUI's own Ideogram 4 nodes without it.
+    pub fn nodes(self) -> Option<&'static crate::nodes::NodePack> {
+        (self == Family::Ideogram46).then_some(&crate::nodes::IDEOGRAM46_NODES)
     }
 
     /// Answers a prompt its training flags with a picture of the words "Image blocked by safety
@@ -322,15 +333,16 @@ impl Family {
 
     /// Edits a picture following an instruction (the panel's Edit tab): the edit models, and
     /// the models that generate and edit with the same weights (Qwen Image 2.1, Ming Image,
-    /// FLUX.2, FIBO 2, MiniMax H3 Image, SenseNova U1.6). They are shown the picture whole, as a reference, and
-    /// render a new one from it.
+    /// FLUX.2, FIBO 2, MiniMax H3 Image, SenseNova U1.6, Ideogram 4.6). They are shown the picture
+    /// whole, as a reference, and render a new one from it. Ideogram 4.6's edits need its node
+    /// pack ([`Family::nodes`]).
     ///
     /// Not FLUX.3 Klein, though its templates edit: asked to add a deer to a meadow (2026-10-16,
     /// ComfyUI 0.39, the template's graph) it drew heads growing from chests, fused bodies and
     /// rocks turned half into animals at CFG 3.5, and at the template's CFG 1 no deer or a
     /// shapeless one.
     pub fn edits(self) -> bool {
-        matches!(self, Family::QwenImage21 | Family::MingImage | Family::QwenEdit | Family::Flux2 | Family::Fibo2 | Family::MinimaxH3Image | Family::SenseNovaU1)
+        matches!(self, Family::QwenImage21 | Family::MingImage | Family::QwenEdit | Family::Flux2 | Family::Fibo2 | Family::MinimaxH3Image | Family::SenseNovaU1 | Family::Ideogram46)
     }
 
     /// Places what a prompt describes in boxes ("regions", the panel's Create › Regions tab): the
@@ -351,13 +363,14 @@ impl Family {
     /// How many pictures an edit takes besides the one it edits. Qwen Image Edit's encoder has
     /// three image inputs in all; MiniMax H3 Image was trained on up to 16 pictures (its authors'
     /// card), the one it edits and fifteen more. SenseNova U1.6 takes up to five pictures (its
-    /// ComfyUI guide), the one it edits and four more. The others take [`DEFAULT_REFERENCES`]:
-    /// what they were tried with.
+    /// ComfyUI guide), the one it edits and four more. Ideogram 4.6 was trained on more, but its
+    /// node pack takes five pictures in all. The others take [`DEFAULT_REFERENCES`]: what they
+    /// were tried with.
     pub fn max_references(self) -> usize {
         match self {
             Family::QwenEdit => 2,
             Family::MinimaxH3Image => MAX_REFERENCES,
-            Family::SenseNovaU1 => 4,
+            Family::SenseNovaU1 | Family::Ideogram46 => 4,
             _ => DEFAULT_REFERENCES,
         }
     }
@@ -1267,7 +1280,7 @@ mod tests {
     #[test]
     fn editing_follows_the_architecture() {
         for f in Family::ALL {
-            let want = matches!(f, Family::QwenImage21 | Family::MingImage | Family::QwenEdit | Family::Flux2 | Family::Fibo2 | Family::MinimaxH3Image | Family::SenseNovaU1);
+            let want = matches!(f, Family::QwenImage21 | Family::MingImage | Family::QwenEdit | Family::Flux2 | Family::Fibo2 | Family::MinimaxH3Image | Family::SenseNovaU1 | Family::Ideogram46);
             assert_eq!((f.preset().can_edit(), f.edits()), (want, want), "{f:?}");
             assert!(f.max_references() <= MAX_REFERENCES && (!f.edit_only() || f.edits()), "{f:?}");
         }

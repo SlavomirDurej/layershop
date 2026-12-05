@@ -1003,6 +1003,8 @@ ai.removeBackgroundInstall
 ai.upscale
 ai.upscaleModels
 ai.upscaleInstall
+ai.modelNodes
+ai.modelNodesInstall
 ai.enhancePrompt
 ai.enhanceModels
 ai.enhanceLocalModels

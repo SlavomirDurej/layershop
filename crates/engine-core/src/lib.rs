@@ -14,7 +14,7 @@ pub mod ai_bg_cmds;
 pub mod ai_upscale_cmds;
 pub mod ai_cmds;
 pub mod ai_enhance_cmds;
-mod ai_nodes;
+pub mod ai_nodes;
 pub mod ai_refs;
 pub mod ai_refs_cmds;
 pub mod ai_regions_cmds;

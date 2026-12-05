@@ -834,7 +834,7 @@ fn build_edit(model: &Model, job: &Job, edit: &Edit<'_>) -> Result<Value> {
     let name = if model.name.is_empty() { f.label() } else { model.name.as_str() };
     if !f.edits() {
         return Err(Error::Config(format!(
-            "{name} can't edit a picture from an instruction: choose an edit model (Qwen Image 2.1, FIBO 2, MiniMax H3 Image, SenseNova U1.6, Ming Image, Qwen Image Edit or FLUX.2) on the Edit tab"
+            "{name} can't edit a picture from an instruction: choose an edit model (Qwen Image 2.1, FIBO 2, MiniMax H3 Image, SenseNova U1.6, Ideogram 4.6, Ming Image, Qwen Image Edit or FLUX.2) on the Edit tab"
         )));
     }
     if let Some(why) = crate::detect::problem(model) {
@@ -932,6 +932,22 @@ fn build_edit(model: &Model, job: &Job, edit: &Edit<'_>) -> Result<Value> {
             let negative = encode(&mut g, &model.negative_prompt);
             (positive, negative, g.node("EmptySD3LatentImage", json!({"width": job.width, "height": job.height, "batch_size": 1})))
         }
+        Family::Ideogram46 => {
+            // The node pack's conditioning node ([`crate::nodes::IDEOGRAM46_NODES`]) takes the
+            // prompt as ComfyUI encodes Ideogram 4's and the pictures, image 1 the one edited;
+            // the latent it gives is image 1's size, which is the size asked for. Sampled without
+            // guidance ([`sample`]): there is no negative side.
+            let text = g.node("CLIPTextEncode", json!({"text": job.prompt, "clip": clip}));
+            let mut inputs = json!({
+                "clip": clip, "vae": vae, "conditioning": text, "prompt": "",
+                "width": job.width, "height": job.height, "size_from": "first reference", "batch_size": 1,
+            });
+            for (i, picture) in pictures.iter().enumerate() {
+                inputs[format!("image_{}", i + 1)] = picture.clone();
+            }
+            let id = g.add("Ideogram46Conditioning", inputs);
+            (json!([id, 0]), json!([id, 0]), json!([id, 1]))
+        }
         Family::MingImage => {
             // Its encoder shows the pictures to the text encoder and hands them to the model as
             // reference latents (ComfyUI's Image Edit template). The latent to sample is the
@@ -978,8 +994,18 @@ fn build_edit(model: &Model, job: &Job, edit: &Edit<'_>) -> Result<Value> {
         None => latent,
     };
     let samples = sample(&mut g, model, job, &Sampling { unet, positive, negative, latent, denoise: 1.0, from_picture: true });
-    let image = decode(&mut g, model, &samples, &vae, transparent(model, job, Start::Edit));
-    g.add("PreviewImage", json!({"images": image}));
+    let mut result = decode(&mut g, model, &samples, &vae, transparent(model, job, Start::Edit));
+    // Ideogram 4.6 redraws the whole picture: its node pack's Snapback puts back the pixels the
+    // edit left alone, so what wasn't asked to change comes back exactly (80% of a recoloured
+    // sofa's picture against 1% without, 2026-12-03). A masked edit keeps what is outside the
+    // mask already.
+    if f == Family::Ideogram46 && edit.mask.is_none() {
+        result = g.node(
+            "Ideogram46Snapback",
+            json!({"image": result, "reference": image, "enabled": true, "change_threshold": 15.0, "blur": 8.0, "feather": 60.0, "shade_match": true}),
+        );
+    }
+    g.add("PreviewImage", json!({"images": result}));
     Ok(Value::Object(g.nodes))
 }
 
@@ -1579,6 +1605,35 @@ mod tests {
         // A bigger picture keeps more noise for longer.
         let big = ideogram_46_sigmas(12, 2048, 2048);
         assert!(big[1..12].iter().zip(&ours[1..12]).all(|(b, s)| b > s), "{big:?}");
+    }
+
+    #[test]
+    fn ideogram_4_6_edits_on_its_node_pack_and_puts_back_what_it_left_alone() {
+        let m = Family::Ideogram46.preset();
+        let has = |w: &Value, class: &str| classes(w).iter().any(|x| x == class);
+        let id_of = |w: &Value, class: &str, image: Option<&str>| {
+            let found = w.as_object().unwrap().iter().find(|(_, n)| n["class_type"] == class && image.is_none_or(|i| n["inputs"]["image"] == i));
+            json!([found.map(|(id, _)| id.clone()).unwrap(), 0])
+        };
+        let refs = ["shirt.png".to_string(), "hat.png".to_string()];
+        let w = edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: None, shown: None, references: &refs }).unwrap();
+        assert_well_formed(&w);
+        // The picture is image 1, the references follow, and the result is the picture's size.
+        let cond = &node(&w, "Ideogram46Conditioning")["inputs"];
+        assert_eq!(cond["image_1"], id_of(&w, "LoadImage", Some("picture.png")));
+        assert_eq!(cond["image_3"], id_of(&w, "LoadImage", Some("hat.png")));
+        assert_eq!((&cond["size_from"], &cond["conditioning"]), (&json!("first reference"), &id_of(&w, "CLIPTextEncode", None)));
+        assert!(has(&w, "BasicGuider") && has(&w, "ManualSigmas"), "{:?}", classes(&w));
+        // What the edit left alone is put back from the picture.
+        assert_eq!(node(&w, "Ideogram46Snapback")["inputs"]["reference"], id_of(&w, "LoadImage", Some("picture.png")));
+        assert_eq!(node(&w, "PreviewImage")["inputs"]["images"], id_of(&w, "Ideogram46Snapback", None));
+        // A masked edit paints inside the mask alone, so there is nothing to put back.
+        let masked = edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: Some("mask.png"), shown: None, references: &[] }).unwrap();
+        assert!(has(&masked, "SetLatentNoiseMask") && !has(&masked, "Ideogram46Snapback"), "{:?}", classes(&masked));
+        // The node pack takes five pictures in all.
+        let five: Vec<String> = (0..5).map(|i| format!("r{i}.png")).collect();
+        assert!(edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: None, shown: None, references: &five[..4] }).is_ok());
+        assert!(edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: None, shown: None, references: &five }).is_err());
     }
 
     #[test]

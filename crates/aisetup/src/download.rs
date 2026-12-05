@@ -552,12 +552,14 @@ mod tests {
     }
 
     /// The models' node packs from GitHub at their pinned commits, through the real downloader and
-    /// policy: every file arrives at its pinned size and checksum. Needs the network (about 150 KB):
+    /// policy: every file arrives at its pinned size and checksum. Needs the network (about 220 KB):
     /// `cargo test -p photocraft-aisetup --lib node_pack -- --ignored --nocapture`.
     #[test]
     #[ignore = "needs the network"]
     fn the_node_pack_downloads_at_its_pinned_checksums() {
-        let packs: Vec<_> = photocraft_aigen::upscale::MODELS.iter().filter_map(|m| m.nodes).collect();
+        // Ideogram 4.6's pack can only be fetched once its repository is public (after 2026-12-09).
+        let mut packs: Vec<_> = photocraft_aigen::upscale::MODELS.iter().filter_map(|m| m.nodes).collect();
+        packs.extend(photocraft_aigen::Family::ALL.iter().filter_map(|f| f.nodes()));
         let fetch = crate::fetch::UreqFetch::default();
         let ctx = Ctx { fetch: &fetch, cancelled: &|| false, sleep: &|_| {}, free_space: &free_space };
         for pack in packs {

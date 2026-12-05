@@ -12,7 +12,8 @@
 //! The second form renders the detected model with that number at the given selection size and
 //! writes the image. `PHOTOCRAFT_LORAS=file:strength,file:strength` stacks LoRAs from the
 //! server's `loras` on it, and `PHOTOCRAFT_SEED` fixes the seed (to compare with and without).
-//! `PHOTOCRAFT_ALPHA=1` asks an edit for a transparent background.
+//! `PHOTOCRAFT_ALPHA=1` asks an edit for a transparent background, and
+//! `PHOTOCRAFT_REFERENCES=a.png,b.png` gives it reference pictures (image 2, image 3, …).
 
 use std::time::Duration;
 
@@ -122,6 +123,10 @@ fn run() -> Result<(), String> {
         let edge = |at: usize| image.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes).ok_or("the image is not a PNG");
         let (width, height) = (edge(16)?, edge(20)?);
         let strength = args.get(7).and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        let mut references = Vec::new();
+        for path in std::env::var("PHOTOCRAFT_REFERENCES").unwrap_or_default().split(',').filter(|p| edit && !p.trim().is_empty()) {
+            references.push(std::fs::read(path.trim()).map_err(|e| format!("{path}: {e}"))?);
+        }
         Job {
             prompt,
             width,
@@ -129,7 +134,7 @@ fn run() -> Result<(), String> {
             seed,
             // `PHOTOCRAFT_ALPHA=1` asks an edit for a transparent background.
             alpha: edit && std::env::var("PHOTOCRAFT_ALPHA").is_ok_and(|v| v == "1"),
-            source: Some(Source { image, mask, width, height, strength, edit, references: Vec::new(), shown: Vec::new(), outpaint: false }),
+            source: Some(Source { image, mask, width, height, strength, edit, references, shown: Vec::new(), outpaint: false }),
             loras: loras.clone(),
             animation: None,
         }

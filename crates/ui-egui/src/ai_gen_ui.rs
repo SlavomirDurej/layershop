@@ -1738,6 +1738,10 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
         regions::install_card(app, ui, &current, left);
         return;
     }
+    // An edit model whose edits need nodes the engine doesn't have yet: the way to them.
+    if edit && nodes::card(app, ui, &current, room.map(|r| r - (ui.cursor().top() - top))) {
+        return;
+    }
     // A restyle: the picture to redraw. A change by instruction: the picture to change.
     if img2img || edit {
         let offered = if edit { photocraft_engine::ai_cmds::edit_sources(&app.session) } else { photocraft_engine::ai_cmds::img2img_sources(&app.session) };
@@ -4644,6 +4648,7 @@ pub mod enhance;
 pub mod fill;
 pub(crate) mod folders;
 pub(crate) mod loras;
+mod nodes;
 mod refs;
 pub mod regions;
 pub mod remove_bg;

@@ -643,7 +643,7 @@ fn install(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // An engine of the user's own gets no nodes from LayerShop: they add the pack themselves.
     let own_engine = model.nodes.filter(|_| packs.is_none()).map(|pack| pack.name);
-    crate::ai_bg_cmds::fetch_model(s, "Install Upscale Model", model.name, (model.folder, model.file, model.size), &shared, nodes, move |path| {
+    crate::ai_bg_cmds::fetch_model(s, "Install Upscale Model", model.name, Some((model.folder, model.file, model.size)), &shared, nodes, move |path| {
         let mut out = json!({"model": model.id, "installed": true, "downloaded": true, "path": path});
         if let Some(name) = own_engine {
             out["nodes"] = json!(format!("Add the {name} nodes to your ComfyUI (its manager lists them): this model runs on them"));
