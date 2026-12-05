@@ -993,7 +993,7 @@ loads. The workflows follow ComfyUI's own text-to-image templates and use only b
 | HiDream O1 | one checkpoint | noise scale, patch seam smoothing, KSampler; edges in multiples of 32; see below |
 | HiDream I1 | diffusion model, four text encoders, VAE | SD3 shift, KSampler |
 | Ideogram 4 | diffusion model + unconditional model, text encoder (`ideogram4`), VAE | AuraFlow shift, dual-model guider |
-| Ideogram 4.6 | diffusion model, text encoder (`ideogram4`), the FLUX.2 VAE | Ideogram's own schedule (Manual Sigmas), a guider without CFG, 12 steps; see below |
+| Ideogram 4.6 | diffusion model, text encoder (`ideogram4`), its own VAE | Ideogram's own schedule (Manual Sigmas), a guider without CFG, 12 steps; see below |
 | Qwen Image | diffusion model, text encoder (`qwen_image`, Qwen 2.5 VL), VAE | AuraFlow shift, KSampler |
 | Qwen Image 2.1 | diffusion model, text encoder (`qwen_image`, Qwen 3 VL 8B), the 2.1 VAE | its own prompt node, KSampler; edges in multiples of 32 |
 | Ming Image (0.2 Design) | diffusion model, text encoder (`qwen_image`, Ling mini 2.0), its own VAE | FLUX shift by size, a guider without CFG, 12 steps; see below |
@@ -1024,8 +1024,10 @@ error that says so and the document is untouched. Rewording the prompt is the on
 
 **Ideogram 4.6** (dev) is Ideogram 4's network with an added input for reference pictures, so
 ComfyUI loads it as an Ideogram 4 model: one file in ComfyUI's Ideogram 4 layout
-(`ideogram4.6_dev_fp8_scaled.safetensors`), Ideogram 4's text encoder (Qwen 3 VL 8B) and the
-full FLUX.2 VAE. It runs without guidance, so there is no unconditional model and no negative
+(`ideogram4.6_dev_fp8_scaled.safetensors`), Ideogram 4's text encoder (Qwen 3 VL 8B) and its
+own VAE (`ideogram4.6_vae.safetensors`): FLUX.2's weights with Ideogram 4.6's latent statistics,
+in the channel order of ComfyUI's FLUX.2 VAE files. FLUX.2's own VAE loads too but decodes its
+pictures darker and warmer, so Scan Server never picks it for 4.6. It runs without guidance, so there is no unconditional model and no negative
 prompt: 12 steps at CFG 1, on the schedule of Ideogram's own sampler (logit-normal, mean 1.25
 moved up by a quarter of the log of the pixel count over 512², spread 2.25), which PhotoCraft
 works out for each size and passes as Manual Sigmas. ComfyUI's Ideogram 4 scheduler has no

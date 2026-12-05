@@ -338,8 +338,9 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
             Family::MinimaxH3Image => &["minimax_h3_image_vae", "minimax_h3_image"],
             // The full VAE, not the small decoder beside it.
             Family::Fibo2 => &["flux2-vae.", "flux2_vae.", "flux2-vae", "flux2"],
-            // The full VAE, not the small decoder beside it.
-            Family::Ideogram46 => &["flux2-vae.", "flux2_vae.", "flux2-vae", "flux2"],
+            // Its own VAE only: FLUX.2's has other latent statistics, and decodes it darker and
+            // warmer.
+            Family::Ideogram46 => &["ideogram4.6_vae", "ideogram-4.6_vae", "ideogram4_6_vae", "ideogram46_vae"],
             Family::Flux3 | Family::Flux2 | Family::Ernie | Family::Ideogram4 => &["flux2-vae", "flux2"],
             Family::Krea2 | Family::QwenImage | Family::QwenEdit => &["qwen_image_vae"],
             _ => &["ae.safetensors"],
@@ -724,15 +725,19 @@ mod tests {
     fn ideogram_4_6_is_not_ideogram_4() {
         let mut f = folders();
         f.get_mut("diffusion_models").unwrap().extend(["ideogram4.6_dev_fp8_scaled.safetensors".into(), "Ideogram-4.6-dev-bf16.safetensors".into()]);
-        f.get_mut("vae").unwrap().extend(["flux2-vae_small.safetensors".into(), "flux2-vae.safetensors".into()]);
+        f.get_mut("vae").unwrap().extend(["flux2-vae.safetensors".into(), "ideogram46_vae.safetensors".into()]);
         let found = detect(&f);
         let i46: Vec<&Model> = found.iter().filter(|m| m.family == Family::Ideogram46).collect();
         assert_eq!(i46.len(), 2, "{i46:?}");
         for m in i46 {
-            // One model, no unconditional one, without guidance; Ideogram 4's encoder and the full VAE.
+            // One model, no unconditional one, without guidance; Ideogram 4's encoder and its own
+            // VAE, not FLUX.2's beside it.
             assert!(m.unet2.is_empty() && m.cfg <= 1.0 && m.layout().is_some() && problem(m).is_none(), "{m:?}");
-            assert_eq!((m.clip.as_str(), m.vae.as_str()), ("qwen3vl_8b_int8_convrot.safetensors", "flux2-vae.safetensors"));
+            assert_eq!((m.clip.as_str(), m.vae.as_str()), ("qwen3vl_8b_int8_convrot.safetensors", "ideogram46_vae.safetensors"));
         }
+        // Without its VAE on the server it keeps asking for its own rather than take FLUX.2's.
+        f.get_mut("vae").unwrap().retain(|v| !v.starts_with("ideogram"));
+        assert!(detect(&f).iter().filter(|m| m.family == Family::Ideogram46).all(|m| m.vae == crate::model::IDEOGRAM_46_VAE));
         // Ideogram 4 stays Ideogram 4, with its unconditional model.
         let i4 = found.iter().find(|m| m.unet == "ideogram4_fp8_scaled.safetensors").unwrap();
         assert_eq!((i4.family, i4.unet2.as_str()), (Family::Ideogram4, "ideogram4_unconditional_fp8_scaled.safetensors"));

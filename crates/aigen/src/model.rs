@@ -476,7 +476,7 @@ impl Family {
                 name: "Ideogram 4.6".into(),
                 unet: IDEOGRAM_46_UNET.into(),
                 clip: "qwen3vl_8b_fp8_scaled.safetensors".into(),
-                vae: "flux2-vae.safetensors".into(),
+                vae: IDEOGRAM_46_VAE.into(),
                 steps: 12,
                 cfg: 1.0,
                 sampler: "euler".into(),
@@ -625,6 +625,10 @@ impl Family {
 /// scale per tensor, named like Comfy-Org's Ideogram 4 file. No published file has this layout
 /// yet.
 pub const IDEOGRAM_46_UNET: &str = "ideogram4.6_dev_fp8_scaled.safetensors";
+/// Its VAE: FLUX.2's weights with Ideogram 4.6's own latent statistics, in the channel order of
+/// ComfyUI's FLUX.2 VAE files. FLUX.2's own VAE decodes its pictures darker and warmer (a poster
+/// measured 2026-12-05: blue 81 against 103, and 104 from Ideogram's own code).
+pub const IDEOGRAM_46_VAE: &str = "ideogram4.6_vae.safetensors";
 /// Ideogram 4.6 dev's schedule, its `V4_6_TURBO_12` preset as `(mu, std, alpha)`: a logit-normal
 /// schedule whose mean is `mu` plus `alpha` times the log of the pixel count over 512².
 pub const IDEOGRAM_46_SCHEDULE: (f64, f64, f64) = (1.25, 2.25, 0.25);
