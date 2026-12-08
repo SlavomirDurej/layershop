@@ -1,8 +1,8 @@
 //! Where the desktop app keeps its per-user data. This module is the one place that decides it:
 //! preferences, API keys and the Hugging Face sign-in, brush presets, crash-recovery autosaves,
-//! logs, the window layout, the GPU startup marker and the Local AI setup's record all live under
-//! the one directory [`config_dir`] returns; the Local AI engine and models under
-//! [`local_ai_dirs`]. Every folder is named after the product ([`DIR_NAME`], the brand name).
+//! imported ICC profiles, logs, the window layout, the GPU startup marker and the Local AI setup's
+//! record all live under the one directory [`config_dir`] returns; the Local AI engine and models
+//! under [`local_ai_dirs`]. Every folder is named after the product ([`DIR_NAME`], the brand name).
 //!
 //! In order:
 //! 1. `PHOTOCRAFT_CONFIG_DIR`, when set (tests, agents, custom setups).
