@@ -102,7 +102,7 @@ fn undo_and_redo_take_the_main_window_title_prefix_with_them() {
     // The same with the file name hidden.
     app.session.prefs.edit(|p| p.interface.show_file_name_in_title = false);
     assert!(app.session.undo());
-    assert_eq!(window(&app).trim_start_matches('*'), format!("{APP}"));
+    assert_eq!(window(&app).trim_start_matches('*'), APP);
     assert!(app.session.redo());
     assert_eq!(window(&app).trim_start_matches('*'), format!("\u{a9} {APP}"));
 }

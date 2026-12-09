@@ -24,6 +24,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("download", include_bytes!("../../../assets/icons/download.svg")),
     ("ellipsis", include_bytes!("../../../assets/icons/ellipsis.svg")),
     ("external-link", include_bytes!("../../../assets/icons/external-link.svg")),
+    ("fg-bg-colors", include_bytes!("../../../assets/icons/fg-bg-colors.svg")),
     ("file-plus", include_bytes!("../../../assets/icons/file-plus.svg")),
     ("folder-plus", include_bytes!("../../../assets/icons/folder-plus.svg")),
     ("gradient-tool", include_bytes!("../../../assets/icons/gradient-tool.svg")),

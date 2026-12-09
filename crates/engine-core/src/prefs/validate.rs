@@ -43,7 +43,6 @@ pub const GENERATIVE_AI_PATH: &str = "integrations.ai";
 /// preference is read anywhere outside the prefs model (`prefs.rs` except its `impl Session`
 /// blocks), and while an unlisted one is read nowhere.
 pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
-    "general.colorPicker",
     "workspace.autoShowHiddenPanels",
     "workspace.enableFloatingDocumentWindowDocking",
     "performance.legacyCompositing",
