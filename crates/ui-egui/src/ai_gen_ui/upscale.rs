@@ -809,8 +809,23 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     }
 
     let why = blocked(app).or_else(|| (st.free() && !boxed).then(|| tr("The scale transform is closed: Show Scale Transform brings it back.").to_string()));
+    let missing = !has(&app.ui.ai_gen.upscale, model);
+    // The model chosen isn't installed: the way to it, in the room above the foot.
+    if !busy && missing {
+        let title = format!("{} {}", model.name, tr("isn't installed yet."));
+        let left = room.map(|r| r - (ui.cursor().top() - top) - super::tab_foot_height(ui));
+        install_prompt(app, ui, &title, tr("It runs on this computer, and nothing is uploaded."), model, left);
+    }
+    let line = match (job, &why) {
+        (Some(job), _) => if job.message.is_empty() { job.label.clone() } else { job.message.clone() },
+        (None, Some(why)) => why.clone(),
+        (None, None) if boxed => format!("{} {}", crate::i18n::fmt(tl!("Press {key} or Upscale."), &[("key", &crate::shortcuts::pretty("Enter"))]), tr("One undo takes it away.")),
+        (None, None) => tr("Runs on this computer, a tile at a time. One undo takes it away.").to_string(),
+    };
+    let text = (busy || !missing).then(|| (line, why.is_some() && !busy));
     let (mut clicked, mut cancel, mut close) = (false, None, false);
-    ui.horizontal(|ui| {
+    let left = room.map(|r| r - (ui.cursor().top() - top));
+    super::tab_foot(ui, left, text, |ui| {
         if let Some(job) = job {
             widgets::job_bar(ui, job, (ui.available_width() - 84.0).max(40.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -833,26 +848,8 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     if close {
         crate::transform_tool::cancel(app);
     }
-    ui.add_space(3.0);
-    widgets::hairline(ui);
-    ui.add_space(4.0);
-    let missing = !has(&app.ui.ai_gen.upscale, model);
-    let line = match (job, &why) {
-        (Some(job), _) => if job.message.is_empty() { job.label.clone() } else { job.message.clone() },
-        (None, Some(why)) => why.clone(),
-        (None, None) if boxed => format!("{} {}", crate::i18n::fmt(tl!("Press {key} or Upscale."), &[("key", &crate::shortcuts::pretty("Enter"))]), tr("One undo takes it away.")),
-        (None, None) => tr("Runs on this computer, a tile at a time. One undo takes it away.").to_string(),
-    };
-    if busy || !missing {
-        ui.add(egui::Label::new(RichText::new(line).color(if why.is_some() && !busy { t.text_dim } else { t.text_faint }).size(11.5)).wrap());
-    }
     if !busy && why.is_none() && clicked {
         start(app);
-    }
-    if !busy && missing {
-        let title = format!("{} {}", model.name, tr("isn't installed yet."));
-        let left = room.map(|r| r - (ui.cursor().top() - top));
-        install_prompt(app, ui, &title, tr("It runs on this computer, and nothing is uploaded."), model, left);
     }
 }
 

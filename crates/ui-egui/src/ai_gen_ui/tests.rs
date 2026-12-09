@@ -814,7 +814,7 @@ fn the_panel_asks_for_room_for_its_generate_button() {
     app.ui.ai_gen.edit_model = "flux".into();
     app.ui.ai_gen.method = Method::Fill;
     assert_eq!(wanted_height(&app), base + 5.0 * ROW);
-    // Create: the seed, Alpha Channel and the LoRAs heading.
+    // Create: the seed with the render size, Alpha Channel and the LoRAs heading.
     app.ui.ai_gen.mode = Mode::Create;
     assert_eq!(wanted_height(&app), base + 3.0 * ROW);
 }
@@ -1305,7 +1305,7 @@ fn the_advanced_section_opens_the_settings_of_the_task_in_front() {
     let closed = wanted_height(&app);
     app.ui.ai_gen.advanced = true;
     app.ui.ai_gen.seed = Some(7);
-    // (Create: the seed and Alpha Channel.)
+    // (Create: the seed with the render size, and Alpha Channel.)
     assert_eq!((rows(&app), wanted_height(&app)), (2, closed + 2.0 * ROW));
     draw_panel(&mut app);
     (app.ui.ai_gen.mode, app.ui.ai_gen.task) = (Mode::Edit, EditTask::Restyle);
@@ -2810,7 +2810,7 @@ fn loras_are_added_per_model_with_a_strength_and_come_back_with_load_prompt() {
     // Open, Advanced has a LoRAs heading for a local model, and a row for each LoRA added.
     let closed = wanted_height(&app);
     app.ui.ai_gen.advanced = true;
-    // (The seed, Alpha Channel and the LoRAs heading.)
+    // (The seed with the render size, Alpha Channel and the LoRAs heading.)
     assert_eq!(wanted_height(&app), closed + 3.0 * ROW);
     let added = vec![
         PanelLora { file: "ink_v1.safetensors".into(), strength: 0.8, on: true },
@@ -2833,7 +2833,7 @@ fn loras_are_added_per_model_with_a_strength_and_come_back_with_load_prompt() {
 
     // Another model has LoRAs of its own; a cloud model none, and no heading.
     app.ui.ai_gen.model = "gpt".into();
-    // (The seed and Alpha Channel.)
+    // (The seed with the render size, and Alpha Channel.)
     assert_eq!(wanted_height(&app), closed + 2.0 * ROW);
     assert!(loras::param(&app, current_model(&app).unwrap()).is_none());
     draw_panel(&mut app);
@@ -3380,7 +3380,7 @@ fn animate_makes_a_gif_on_the_timeline_with_a_model_that_can() {
     assert_ne!(sent.0.lock().unwrap().last().unwrap()["output_format"], "gif");
 }
 
-/// Play beside Frames and Interval: shown for a selected video layer; the timeline takes its
+/// Play at the end of Animate (GIF)'s row: shown for a selected video layer; the timeline takes its
 /// rate and length and plays it from the first frame, also with the Timeline panel closed.
 #[test]
 fn play_shows_the_selected_animation_on_the_canvas() {
@@ -3447,3 +3447,52 @@ fn save_gif_writes_the_selected_animation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+/// Advanced › Size is the model's own render size: choosing one for a model changes what that
+/// model renders at, and leaves the other models as they were. A model with one size has no row.
+#[test]
+fn the_panels_size_is_the_models_render_size() {
+    let mut app = app();
+    add_model(&mut app, z_image("z"));
+    add_model(&mut app, z_image("other"));
+    add_model(&mut app, Model { id: "gemini".into(), ..Model::cloud(Provider::Gemini, "Gemini", "gemini-3-pro-image-preview", false) });
+    let model = |app: &PhotocraftApp, id: &str| app.session.prefs().integrations.ai.models.iter().find(|m| m.id == id).cloned().unwrap();
+    let before = render_size(&model(&app, "z"), 1600, 900);
+    let other = model(&app, "other");
+
+    let bigger = Model { megapixels: model(&app, "z").megapixels * 4.0, ..model(&app, "z") };
+    save_render_size(&mut app, &bigger).unwrap();
+    let after = render_size(&model(&app, "z"), 1600, 900);
+    assert!(after.0 > before.0 && after.1 > before.1, "{before:?} -> {after:?}");
+    assert_eq!(model(&app, "other").megapixels, other.megapixels);
+
+    let gemini = Model { image_size: "4K".into(), ..model(&app, "gemini") };
+    save_render_size(&mut app, &gemini).unwrap();
+    assert_eq!(model(&app, "gemini").image_size, "4K");
+    // A model that isn't there is an error, and nothing changes.
+    let kept = app.session.prefs().integrations.ai.models.clone();
+    assert!(save_render_size(&mut app, &Model { id: "gone".into(), ..bigger }).is_err());
+    assert_eq!(serde_json::to_value(&app.session.prefs().integrations.ai.models).unwrap(), serde_json::to_value(&kept).unwrap());
+
+    assert!(render_sizes(&model(&app, "z")).is_some() && render_sizes(&model(&app, "gemini")).is_some());
+    assert!(render_sizes(&Model::cloud(Provider::Meta, "Muse", "muse-image-1.0", false)).is_none());
+}
+
+/// The Frames row drops its labels as the panel narrows, Time's first and Frames' last, and
+/// shows all three when there is room.
+#[test]
+fn the_frames_row_drops_its_labels_to_fit() {
+    let label = |l: &str| l.len() as f32 * 7.0;
+    let time = 30.0;
+    let shown = |room: f32| frames_labels(room, label, time);
+    assert_eq!(shown(1000.0), [true; 3]);
+    assert_eq!(shown(0.0), [false; 3]);
+    // Narrowing never brings a label back, and Frames outlasts Interval, which outlasts Time.
+    let mut last = [true; 3];
+    for room in (0..400).rev().map(|r| r as f32) {
+        let now = shown(room);
+        assert!(now.iter().zip(last).all(|(n, l)| !n || l), "{room}: {now:?} after {last:?}");
+        assert!((now[0] || !now[1]) && (now[1] || !now[2]), "{room}: {now:?}");
+        last = now;
+    }
+}
