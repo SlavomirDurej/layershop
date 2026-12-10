@@ -892,13 +892,22 @@ impl Model {
     /// panel's Alpha Channel box). Local: Ming Image and Qwen Image 2.1, the architectures whose
     /// workflows here ask for it in the model's own words (their VAEs decode RGBA); the others'
     /// graphs decode RGB. Cloud: an OpenAI model marked [`Model::alpha`] (the GPT Image models,
-    /// sent `background: transparent`); the other providers' requests have no way to ask.
+    /// sent `background: transparent`), and Nano Banana 3 ([`Model::is_nano_banana_3`]), the
+    /// only Gemini model that takes `background`; the other providers' requests have no way to ask.
     pub fn can_alpha(&self) -> bool {
         match self.provider {
             Provider::Comfy => matches!(self.family, Family::MingImage | Family::QwenImage21),
             Provider::Openai => self.alpha,
-            Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl => false,
+            Provider::Gemini => self.is_nano_banana_3(),
+            Provider::Xai | Provider::Meta | Provider::Bfl => false,
         }
+    }
+
+    /// Google's Nano Banana 3 (`gemini-nano-banana-3`): asked through the Interactions API, which
+    /// returns lossless PNG, takes a transparent background and more aspect ratios, and reports
+    /// the tokens it billed ([`crate::cloud::nano_banana_3_request`]).
+    pub fn is_nano_banana_3(&self) -> bool {
+        self.provider == Provider::Gemini && self.api_model.trim().starts_with("gemini-nano-banana-3")
     }
 
     /// Can return an animated GIF ([`crate::Job::animation`]): OpenAI's GPT Image 2.6 models.
@@ -943,6 +952,7 @@ impl Model {
             Model::cloud(Provider::Openai, "GPT Image 2.5 Sunburst", "gpt-image-2.5-sunburst", true),
             Model::cloud(Provider::Openai, "GPT Image 2.5 Flare", "gpt-image-2.5-flare", true),
             Model::cloud(Provider::Openai, "GPT Image 2", "gpt-image-2", false),
+            Model::cloud(Provider::Gemini, "Nano Banana 3", "gemini-nano-banana-3", true),
             Model::cloud(Provider::Gemini, "Nano Banana 2.1", "gemini-nano-banana-2.1", false),
             Model::cloud(Provider::Gemini, "Nano Banana Pro", "gemini-3-pro-image-preview", false),
             Model::cloud(Provider::Gemini, "Nano Banana 2", "gemini-3.1-flash-image-preview", false),
@@ -1018,13 +1028,15 @@ impl Model {
     /// after the ones it does, among its own kind.
     pub fn rank(&self) -> usize {
         /// Model ids by their beginning: `gemini-3.1-flash-image` is also its `-preview`.
-        const CLOUD: [&str; 14] = [
+        const CLOUD: [&str; 15] = [
             // Released 2026-11-04, after that board: ahead of 2.5, which it follows.
             "gpt-image-2.6-sunburst",
             "gpt-image-2.6-flare",
             "gpt-image-2.5-sunburst",
             "gpt-image-2.5-flare",
             "gpt-image-2",
+            // Released 2026-12-08, after that board: ahead of 2.1, which it follows.
+            "gemini-nano-banana-3",
             "gemini-nano-banana-2.1",
             "grok-imagine-image-2",
             "gemini-3.1-flash-image",
@@ -1330,14 +1342,17 @@ mod tests {
             assert_eq!(Model { alpha: true, ..family.preset() }.can_alpha(), can, "{family:?}");
             assert_eq!(Model { alpha: false, ..family.preset() }.can_alpha(), can, "{family:?}");
         }
-        // Cloud: the OpenAI GPT Image models marked for it (sent `background: transparent`);
-        // the other providers' requests can't ask, whatever their settings say.
+        // Cloud: the OpenAI GPT Image models marked for it (sent `background: transparent`), and
+        // Nano Banana 3, the one Gemini model that takes `background`, marked or not; the other
+        // providers' requests can't ask, whatever their settings say.
         let presets = Model::cloud_presets();
         let alpha: Vec<&str> = presets.iter().filter(|m| m.can_alpha()).map(|m| m.api_model.as_str()).collect();
-        assert_eq!(alpha, ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare"]);
+        assert_eq!(alpha, ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gemini-nano-banana-3"]);
+        assert!(Model::cloud(Provider::Gemini, "Added by hand", "gemini-nano-banana-3", false).can_alpha());
         for provider in [Provider::Gemini, Provider::Xai, Provider::Meta, Provider::Bfl] {
             assert!(!Model::cloud(provider, "Marked", "some-model", true).can_alpha(), "{provider:?}");
         }
+        assert!(!Model::cloud(Provider::Gemini, "Marked", "gemini-nano-banana-2.1", true).can_alpha());
         assert!(Model::cloud(Provider::Openai, "GPT Image 1.5", "gpt-image-1.5", true).can_alpha());
     }
 

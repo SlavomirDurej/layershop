@@ -14,6 +14,10 @@ use crate::{Error, Result};
 const OPENAI_URL: &str = "https://api.openai.com/v1/images/generations";
 const OPENAI_EDIT_URL: &str = "https://api.openai.com/v1/images/edits";
 const GEMINI_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
+/// Google's Interactions API, which Nano Banana 3 is asked through.
+const INTERACTIONS_URL: &str = "https://generativelanguage.googleapis.com/v1beta/interactions";
+/// The revision of the Interactions API these requests are written for (its `Api-Revision`).
+const INTERACTIONS_REVISION: &str = "2026-05-20";
 const XAI_URL: &str = "https://api.x.ai/v1/images/generations";
 const XAI_EDIT_URL: &str = "https://api.x.ai/v1/images/edits";
 const META_URL: &str = "https://api.meta.ai/v1/images/generations";
@@ -28,6 +32,9 @@ const BFL_RATIOS: [(u32, u32); 15] =
 
 /// Aspect ratios the Gemini image models accept.
 const GEMINI_RATIOS: [(u32, u32); 10] = [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9)];
+/// Nano Banana 3's: those, and the long strips it added.
+const NANO_BANANA_3_RATIOS: [(u32, u32); 14] =
+    [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9), (1, 4), (4, 1), (1, 8), (8, 1)];
 
 fn api_model(model: &Model) -> Result<&str> {
     let id = model.api_model.trim();
@@ -192,16 +199,17 @@ pub fn openai_edit_request(model: &Model, job: &Job, source: &Source, key: &str,
     Ok(Request::post_multipart(OPENAI_EDIT_URL, &parts).header("Authorization", &format!("Bearer {key}")).timeout(timeout_seconds))
 }
 
-/// The supported aspect ratio closest to a `width` × `height` selection.
-pub fn gemini_ratio(width: u32, height: u32) -> (u32, u32) {
-    nearest_ratio(width, height, &GEMINI_RATIOS).unwrap_or((1, 1))
+/// The aspect ratio closest to a `width` × `height` selection that `model` accepts.
+pub fn gemini_ratio(model: &Model, width: u32, height: u32) -> (u32, u32) {
+    let ratios: &[(u32, u32)] = if model.is_nano_banana_3() { &NANO_BANANA_3_RATIOS } else { &GEMINI_RATIOS };
+    nearest_ratio(width, height, ratios).unwrap_or((1, 1))
 }
 
 /// The request that renders `job` with a Gemini image model.
 pub fn gemini_request(model: &Model, job: &Job, key: &str, timeout_seconds: u64) -> Result<Request> {
     let id = api_model(model)?;
     let key = key_of(model, key)?;
-    let (rw, rh) = gemini_ratio(job.width, job.height);
+    let (rw, rh) = gemini_ratio(model, job.width, job.height);
     // Given an image to edit, the answer takes that image's shape: asking for one of the fixed
     // ratios would move everything in it.
     let mut image = if job.source.is_some() { json!({}) } else { json!({"aspectRatio": format!("{rw}:{rh}")}) };
@@ -237,6 +245,59 @@ pub fn gemini_request(model: &Model, job: &Job, key: &str, timeout_seconds: u64)
         "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": image},
     });
     Ok(Request::post_json(format!("{GEMINI_URL}/{id}:generateContent"), body.to_string().into_bytes()).header("x-goog-api-key", key).timeout(timeout_seconds))
+}
+
+/// The request that renders `job` with Nano Banana 3, through the Interactions API: the only
+/// way to ask it for a lossless PNG (generateContent answers an opaque picture in JPEG and has no
+/// field to ask otherwise), and with a transparent background when the job asks for one.
+pub fn nano_banana_3_request(model: &Model, job: &Job, key: &str, timeout_seconds: u64) -> Result<Request> {
+    let id = api_model(model)?;
+    let key = key_of(model, key)?;
+    let mut format = json!({"type": "image", "mime_type": "image/png"});
+    let size = model.image_size.trim();
+    if matches!(size, "1K" | "2K" | "4K") {
+        format["image_size"] = json!(size);
+    }
+    // Given a picture, the answer takes its shape: asking for a ratio would move what is in it.
+    let (prompt, sent) = match &job.source {
+        Some(source) => pictures(job, source),
+        None => {
+            let (rw, rh) = gemini_ratio(model, job.width, job.height);
+            format["aspect_ratio"] = json!(format!("{rw}:{rh}"));
+            (job.prompt.clone(), Vec::new())
+        }
+    };
+    if job.alpha && model.can_alpha() {
+        format["background"] = json!("transparent");
+    }
+    // The pictures first, in the order the prompt numbers them, then what to do.
+    let mut input: Vec<Value> = sent.iter().map(|bytes| json!({"type": "image", "mime_type": "image/png", "data": base64_of(bytes)})).collect();
+    input.push(json!({"type": "text", "text": prompt}));
+    let body = json!({"model": id, "input": input, "response_format": format});
+    Ok(Request::post_json(INTERACTIONS_URL, body.to_string().into_bytes())
+        .header("x-goog-api-key", key)
+        .header("Api-Revision", INTERACTIONS_REVISION)
+        .timeout(timeout_seconds))
+}
+
+/// The first image in a Nano Banana 3 answer from the Interactions API (a `model_output` step's
+/// `image` content), and the answer's `usage` (the tokens billed) when it has one.
+pub fn parse_nano_banana_3(status: u16, body: &[u8]) -> Result<(Vec<u8>, Option<Value>)> {
+    let v = json_of(Provider::Gemini, status, body)?;
+    let usage = v.get("usage").filter(|u| u.is_object()).cloned();
+    let steps = v.get("steps").and_then(Value::as_array);
+    let outputs = || steps.into_iter().flatten().filter(|s| s.get("type").and_then(Value::as_str) == Some("model_output"));
+    let content = || outputs().filter_map(|s| s.get("content").and_then(Value::as_array)).flatten();
+    let image = content().find(|c| c.get("type").and_then(Value::as_str) == Some("image")).and_then(|c| c.get("data")?.as_str());
+    if let Some(b64) = image {
+        return Ok((decode(b64, "Gemini")?, usage));
+    }
+    // No image: refused, failed, or the model answered in words.
+    let state = v.get("status").and_then(Value::as_str).filter(|s| *s != "completed").map(|s| format!(" ({})", clip(s, 40)));
+    let said = content()
+        .find_map(|c| (c.get("type").and_then(Value::as_str) == Some("text")).then(|| c.get("text")?.as_str()).flatten())
+        .map(|t| format!(": {}", clip(t, 200)));
+    Err(Error::Server(format!("Gemini returned no image{}{}", state.unwrap_or_default(), said.unwrap_or_default())))
 }
 
 /// What a model without a mask input is told when it is given one as a second picture (Gemini,
@@ -819,6 +880,55 @@ mod tests {
         assert_eq!(b["images"].as_array().unwrap().len(), 2);
         assert!(b["prompt"].as_str().unwrap().starts_with("Edit the first image. Change only the region that is transparent"));
         assert!(xai_request(&m, &job(64, 64, false), "", 60).is_err());
+    }
+
+    #[test]
+    fn nano_banana_3_asks_the_interactions_api_for_a_png_with_alpha_and_its_long_strips() {
+        let mut m = Model::cloud_presets().into_iter().find(Model::is_nano_banana_3).unwrap();
+        m.image_size = "2K".into();
+        let r = nano_banana_3_request(&m, &job(8000, 1000, true), " g-key ", 300).unwrap();
+        assert_eq!((r.url.as_str(), r.timeout_seconds), (INTERACTIONS_URL, 300));
+        assert!(r.headers.contains(&("x-goog-api-key".into(), "g-key".into())) && r.headers.iter().any(|(k, _)| k == "Api-Revision"));
+        assert!(!r.url.contains("g-key") && !format!("{r:?}").contains("g-key"));
+        let b = body(&r);
+        assert_eq!(b["model"], "gemini-nano-banana-3");
+        // Lossless, transparent, and the strip it accepts that the older models don't.
+        let format = &b["response_format"];
+        assert_eq!(
+            (format["mime_type"].as_str(), format["background"].as_str(), format["image_size"].as_str()),
+            (Some("image/png"), Some("transparent"), Some("2K"))
+        );
+        assert_eq!(format["aspect_ratio"], "8:1");
+        let older = Model::cloud(Provider::Gemini, "Nano Banana 2.1", "gemini-nano-banana-2.1", true);
+        assert_ne!(gemini_ratio(&older, 8000, 1000), (8, 1));
+        assert_eq!(b["input"], json!([{"type": "text", "text": "a \"red\" frog"}]));
+        // Not asked for: no background field, so the API's own default.
+        assert!(body(&nano_banana_3_request(&m, &job(500, 500, false), "k", 60).unwrap())["response_format"].get("background").is_none());
+        // An edit: no ratio (the answer takes the picture's shape), the picture then its
+        // references, then the instruction.
+        let b = body(&nano_banana_3_request(&m, &edit_job(b"", &[b"SHIRT"]), "k", 60).unwrap());
+        assert!(b["response_format"].get("aspect_ratio").is_none());
+        let input = b["input"].as_array().unwrap();
+        assert_eq!(input.len(), 3);
+        assert_eq!((input[0]["data"].as_str(), input[1]["data"].as_str()), (Some(b64(b"PICTURE").as_str()), Some(b64(b"SHIRT").as_str())));
+        assert_eq!(input[2], json!({"type": "text", "text": "a \"red\" frog"}));
+        assert!(nano_banana_3_request(&m, &job(64, 64, false), "", 60).is_err());
+    }
+
+    #[test]
+    fn nano_banana_3_answers_give_the_image_and_the_tokens_billed() {
+        let ok = br#"{"status":"completed","usage":{"total_input_tokens":13},"steps":[{"type":"thought"},{"type":"model_output","content":[{"type":"text","text":"Here"},{"type":"image","mime_type":"image/png","data":"aGVsbG8="}]}]}"#;
+        let (bytes, usage) = parse_nano_banana_3(200, ok).unwrap();
+        assert_eq!(bytes, b"hello");
+        assert!(usage.is_some());
+        let refused = br#"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"I can't make that"}]}]}"#;
+        let e = parse_nano_banana_3(200, refused).unwrap_err().to_string();
+        assert!(e.contains("no image") && e.contains("I can't make that"), "{e}");
+        let e = parse_nano_banana_3(400, br#"{"error":{"code":400,"message":"API key not valid"}}"#).unwrap_err().to_string();
+        assert!(e.contains("API key not valid"), "{e}");
+        for bad in [&b"{}"[..], br#"{"steps":7}"#, br#"{"steps":[{"type":"model_output","content":[{"type":"image","data":"***"}]}]}"#, b"[]", b"null"] {
+            assert!(parse_nano_banana_3(200, bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
     }
 
     #[test]

@@ -225,6 +225,7 @@ pub fn generate(transport: &dyn Transport, settings: &Settings, model: &Model, k
                 (None, Provider::Openai) => (cloud::openai_request(model, job, key, timeout)?, cloud::openai_job_size(model, job)),
                 (_, Provider::Xai) => (cloud::xai_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
                 (_, Provider::Meta) => (cloud::meta_request(model, job, key, timeout)?, given.unwrap_or_else(|| cloud::meta_size(job.width, job.height))),
+                (_, _) if model.is_nano_banana_3() => (cloud::nano_banana_3_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
                 (_, _) => (cloud::gemini_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
             };
             // A cloud model says nothing until the image is ready: no fraction (0), so the bar
@@ -259,6 +260,11 @@ pub fn generate(transport: &dyn Transport, settings: &Settings, model: &Model, k
                 Provider::Meta => {
                     let (bytes, _) = cloud::parse_images(Provider::Meta, response.status, &response.body)?;
                     (bytes, model.api_model.trim().starts_with("muse-image").then_some(crate::pricing::MUSE_IMAGE_USD))
+                }
+                // Nano Banana 3's answer says how many tokens it billed.
+                _ if model.is_nano_banana_3() => {
+                    let (bytes, usage) = cloud::parse_nano_banana_3(response.status, &response.body)?;
+                    (bytes, usage.as_ref().and_then(crate::pricing::nano_banana_3_billed))
                 }
                 _ => (cloud::parse_gemini(response.status, &response.body)?, None),
             };
@@ -648,6 +654,27 @@ mod tests {
 
     fn job() -> Job {
         Job { prompt: "a frog".into(), width: 500, height: 500, seed: 7, alpha: false, source: None, loras: Vec::new(), animation: None }
+    }
+
+    #[test]
+    fn nano_banana_3_goes_through_the_interactions_api_and_reports_what_it_billed() {
+        let fake = Fake::new(|r, _| {
+            assert!(r.url.ends_with("/v1beta/interactions"), "{}", r.url);
+            ok(r#"{"status":"completed","usage":{"total_input_tokens":13,"total_output_tokens":1120,"total_thought_tokens":700,
+                "output_tokens_by_modality":[{"modality":"image","tokens":1120}]},
+                "steps":[{"type":"model_output","content":[{"type":"image","data":"aGVsbG8="}]}]}"#)
+        });
+        let m = Model::cloud_presets().into_iter().find(Model::is_nano_banana_3).unwrap();
+        let done = generate(&fake, &settings(), &m, "k", &job(), &control(&|| false)).unwrap();
+        assert_eq!(done.bytes, b"hello");
+        assert!(done.cost.is_some_and(|c| c > 0.0), "{:?}", done.cost);
+        // The other Gemini models stay on generateContent, which reports no cost here.
+        let older = Fake::new(|r, _| {
+            assert!(r.url.ends_with(":generateContent"), "{}", r.url);
+            ok(r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"aGVsbG8="}}]}}]}"#)
+        });
+        let m = Model::cloud(Provider::Gemini, "Nano Banana 2.1", "gemini-nano-banana-2.1", false);
+        assert_eq!(generate(&older, &settings(), &m, "k", &job(), &control(&|| false)).unwrap().cost, None);
     }
 
     const DONE: &str =

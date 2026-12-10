@@ -1991,6 +1991,7 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
     let price = match current.provider {
         Provider::Openai => Some(price_note(app, &current)),
         Provider::Xai | Provider::Meta | Provider::Bfl => reported_price_note(app, &current),
+        Provider::Gemini if current.is_nano_banana_3() => Some(nano_banana_3_price_note(app, &current)),
         Provider::Comfy | Provider::Gemini => None,
     };
     let setup = setup_line(app);
@@ -2324,6 +2325,23 @@ fn price_note(app: &PhotocraftApp, model: &Model) -> (String, String) {
     (text, tip)
 }
 
+/// The price line for Nano Banana 3, which Google prices by the size of the image, and its tooltip.
+fn nano_banana_3_price_note(app: &PhotocraftApp, model: &Model) -> (String, String) {
+    use photocraft_aigen::pricing;
+    let size = model.image_size.trim();
+    let mut text = match pricing::estimate(model, 0, 0) {
+        Some(e) => format!("{} {} ({size})", tr("Est. cost"), e.label()),
+        None => tr("No published price for this model").to_string(),
+    };
+    if let Some(cost) = app.ui.ai_gen.last_cost {
+        text = format!("{text} · {} {}", tr("last"), pricing::format_usd(cost));
+    }
+    let tip = tr(
+        "Google's price for an image of this size. The model's thinking adds about a tenth, and the prompt and pictures sent a fraction of a cent. \"last\" is what the previous image was billed, from the tokens Google reported.",
+    );
+    (text, tip.to_string())
+}
+
 /// The line under Generate for the providers whose answer says what the image cost (xAI, Black
 /// Forest Labs) or that publish one flat price (Meta's Muse Image), with its tooltip. `None`
 /// until there is something to say.
@@ -2552,7 +2570,7 @@ fn render_size(model: &Model, w: u32, h: u32) -> (u32, u32) {
     match model.provider {
         Provider::Comfy => model.family.render_size(w, h, model.megapixels),
         Provider::Openai => cloud::openai_size(model, w, h),
-        Provider::Gemini => cloud::gemini_ratio(w, h),
+        Provider::Gemini => cloud::gemini_ratio(model, w, h),
         Provider::Xai => cloud::xai_ratio(w, h),
         Provider::Meta => cloud::meta_size(w, h),
         Provider::Bfl => cloud::bfl_ratio(w, h),

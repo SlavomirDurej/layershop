@@ -189,8 +189,9 @@ price for an animation, so there is no estimate; the billed cost still shows aft
 true, "frames": 9, "frameMs": 200}` does the same for agents.
 
 **Alpha Channel** (Advanced) asks the model for a transparent background. It is available for models marked
-*Supports a transparent background* in their settings (the GPT Image 2.6 and 2.5 presets have it on; the
-Gemini models cannot). If a provider rejects the option, untick it there. Of the local models
+*Supports a transparent background* in their settings (the GPT Image 2.6 and 2.5 presets have it on), and
+for Nano Banana 3, whatever its settings say: of the Gemini models only it can. If a provider rejects
+the option, untick it there. Of the local models
 **Ming Image** has it on: see *Ming Image* under *Local models*.
 
 ## Regions (Create › Regions)
@@ -1306,7 +1307,7 @@ output is the mask. `%denoise%` is the panel's Strength (1 for text to image).
 | Provider | Models | Size |
 |---|---|---|
 | OpenAI | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare` (2026-11-04; also animated GIFs, see *Animate (GIF)*), `gpt-image-2.5-sunburst` (most capable), `gpt-image-2.5-flare` (fast), `gpt-image-2`: any size. The deprecated `gpt-image-1.5` / `gpt-image-1` still work, with three fixed sizes | from the selection's shape and Render size (MP) |
-| Google Gemini | `gemini-nano-banana-2.1` (Nano Banana 2.1), `gemini-3-pro-image-preview` (Nano Banana Pro), `gemini-3.1-flash-image-preview` (Nano Banana 2) | the closest supported aspect ratio at 1K / 2K / 4K |
+| Google Gemini | `gemini-nano-banana-3` (Nano Banana 3, 2026-12-08; also 1:4, 4:1, 1:8 and 8:1), `gemini-nano-banana-2.1` (Nano Banana 2.1), `gemini-3-pro-image-preview` (Nano Banana Pro), `gemini-3.1-flash-image-preview` (Nano Banana 2) | the closest supported aspect ratio at 1K / 2K / 4K |
 | xAI | `grok-imagine-image-2.0` (Grok Imagine Image 2.0); quality auto / low / medium | the closest supported aspect ratio at 1K / 2K |
 | Meta | `muse-image-1.0` (Muse Image) | the selection's shape (up to 16:1); the model decides the pixels |
 | Black Forest Labs | `flux-3-image` (FLUX 3 Image). The model id is the endpoint, so `flux-2-pro`, `flux-2-max`, `flux-kontext-pro` … work too | FLUX 3: the closest supported aspect ratio at 1K / 2K / 4K. Older endpoints: pixels, about 1 MP |
@@ -1335,13 +1336,29 @@ Sunburst and Flare among the recommended models in place of 2.5 (2.6 also makes 
 **Restore Defaults** adds them to an existing list. GPT Image 2.5 and 2 stay on offer for those who
 prefer the look of their pictures. Nano Banana 2.1 (released 2026-10-06) is offered but not among the
 recommended models: it has not been through the comparison, and Google documents it for the
-Interactions API only. PhotoCraft calls every Gemini model through `generateContent`, which
-Google says stays supported; if 2.1 answers that it is not available there, the error says so
-and the model needs an Interactions request added to `cloud.rs`.
+Interactions API only. PhotoCraft calls the Gemini models through `generateContent`, which
+Google says stays supported; if 2.1 answers that it is not available there, the error says so.
+
+**Nano Banana 3** (`gemini-nano-banana-3`, released 2026-12-08) is offered the same way, and is
+called through Google's **Interactions API** (`POST v1beta/interactions`, `Api-Revision:
+2026-05-20`) instead: `generateContent` answers an opaque picture in JPEG and has no field to ask
+for anything else, while the Interactions API returns PNG. Its request also asks for a transparent
+background when **Alpha Channel** is ticked (`background: transparent`), and takes the closest of
+its aspect ratios, which add 1:4, 4:1, 1:8 and 8:1. Google has no free tier for it: the key's
+project needs billing. Tried against the live API on 2026-12-10 (a transparent 1K picture, 2K
+edits): the transparency is a real alpha channel, soft where it should be (steam), and an edit
+comes back at the size of the picture it was given.
 
 Not offered: Midjourney (no public API), Microsoft's MAI-Image (each user would need an Azure
 Foundry deployment and its endpoint, not just a key), and Seedream and Qwen-Image 3.0 (possible
 later: ByteDance's and Alibaba's APIs take a key, the latter one per region).
+
+**Cost (Nano Banana 3).** Google prices an image by its size, whatever its shape: 1,120 tokens
+at 1K, 1,680 at 2K and 3,780 at 4K, at $30 a million ($0.034, $0.050, $0.113). The status bar shows
+that (`Est. cost $0.050 (2K) · last $0.061`). The last amount is billed from the tokens the answer
+reports: the pictures and prompt sent ($1.50 a million), the image, and the model's thinking and
+text ($7.50 a million), which add about a tenth. Rates from Google AI Studio's model page,
+2026-12.
 
 **Cost (OpenAI).** The cost icon in the status bar shows what the image should cost at the model's
 quality and the selection's size, and what the last one was billed (`Est. cost ≈ $0.041–$0.053

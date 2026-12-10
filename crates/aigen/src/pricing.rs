@@ -9,6 +9,11 @@
 //!
 //! Rates and figures are from OpenAI's image generation guide and model pages as of 2026-10.
 //! They change; the billed amount, computed from the same rates, is only as current as this table.
+//!
+//! Google's Nano Banana 3 is billed per token too, and publishes the tokens an image of each size
+//! takes, so its estimate is exact for the image ([`estimate`]) and its answer's `usage` gives the
+//! billed amount ([`nano_banana_3_billed`]). Its rates are from Google AI Studio's model page,
+//! 2026-12; there is no free tier.
 
 use serde_json::Value;
 
@@ -35,6 +40,21 @@ pub struct Rates {
     pub text_input: f64,
     pub image_input: f64,
     pub image_output: f64,
+}
+
+/// Nano Banana 3, US dollars per million tokens: input of any kind (text, images), output text
+/// and thinking, output images (Standard tier).
+const NANO_BANANA_3_INPUT: f64 = 1.5;
+const NANO_BANANA_3_TEXT_OUTPUT: f64 = 7.5;
+const NANO_BANANA_3_IMAGE_OUTPUT: f64 = 30.0;
+
+/// The tokens Nano Banana 3 bills for one image of a size (`1K`, `2K`, `4K`).
+fn nano_banana_3_image_tokens(size: &str) -> f64 {
+    match size.trim() {
+        "2K" => 1680.0,
+        "4K" => 3780.0,
+        _ => 1120.0,
+    }
 }
 
 /// The token rates of an OpenAI image model, by model id. `None` for a model without published
@@ -86,6 +106,11 @@ fn quality_rows(quality: &str) -> Option<std::ops::RangeInclusive<usize>> {
 /// when nothing is published to base it on. Covers the output image only: the prompt's text
 /// tokens add a fraction of a cent.
 pub fn estimate(model: &Model, width: u32, height: u32) -> Option<Estimate> {
+    if model.is_nano_banana_3() {
+        // One price per size, whatever the shape. Its thinking is billed on top (about a tenth).
+        let usd = nano_banana_3_image_tokens(&model.image_size) * NANO_BANANA_3_IMAGE_OUTPUT / 1e6;
+        return Some(Estimate { low: usd, high: usd, approximate: false });
+    }
     let id = model.api_model.trim();
     let rates = rates(id)?;
     let rows = quality_rows(&model.quality)?;
@@ -139,6 +164,29 @@ pub fn billed(api_model: &str, usage: &Value) -> Option<f64> {
         return None;
     }
     Some((text_in * rates.text_input + image_in * rates.image_input + output * rates.image_output) / 1e6)
+}
+
+/// The cost of a finished Nano Banana 3 request, in US dollars, from the `usage` of its
+/// Interactions answer: the input, the images it returned, and its text and thinking. `None`
+/// without token counts.
+pub fn nano_banana_3_billed(usage: &Value) -> Option<f64> {
+    let usage = usage.as_object()?;
+    let input = tokens(usage.get("total_input_tokens"));
+    let output = tokens(usage.get("total_output_tokens"));
+    let thought = tokens(usage.get("total_thought_tokens"));
+    let by_modality = usage.get("output_tokens_by_modality").and_then(Value::as_array);
+    let image = by_modality
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("modality").and_then(Value::as_str).is_some_and(|k| k.eq_ignore_ascii_case("image")))
+        .map(|m| tokens(m.get("tokens")))
+        .sum::<f64>()
+        .min(output);
+    if input + output + thought <= 0.0 {
+        return None;
+    }
+    let text = output - image + thought;
+    Some((input * NANO_BANANA_3_INPUT + image * NANO_BANANA_3_IMAGE_OUTPUT + text * NANO_BANANA_3_TEXT_OUTPUT) / 1e6)
 }
 
 /// A dollar amount for display: three decimals under a dollar (a low-quality image costs half a
@@ -236,6 +284,30 @@ mod tests {
         }
         assert!(billed("gpt-image-2", &json!({"output_tokens": 1e300})).unwrap().is_finite());
         assert_eq!(billed("dall-e-3", &usage), None);
+    }
+
+    #[test]
+    fn nano_banana_3_is_estimated_by_size_and_billed_from_its_tokens_thinking_included() {
+        let at = |size: &str| Model { image_size: size.into(), ..Model::cloud(Provider::Gemini, "NB3", "gemini-nano-banana-3", true) };
+        let price = |size: &str| estimate(&at(size), 1920, 1080).unwrap();
+        assert!(price("1K").low < price("2K").low && price("2K").low < price("4K").low);
+        assert!(!price("2K").approximate && price("2K").low == price("2K").high);
+        // The shape doesn't change the price; the older Gemini models have no figures here.
+        assert_eq!(estimate(&at("2K"), 8000, 1000), Some(price("2K")));
+        assert_eq!(estimate(&Model::cloud(Provider::Gemini, "NB2", "gemini-3.1-flash-image-preview", false), 900, 900), None);
+        // A 2K edit as the API reported it (2026-12-10): two pictures in, one out, with thinking.
+        let usage = json!({"total_input_tokens": 2307, "total_output_tokens": 1756, "total_thought_tokens": 765,
+            "output_tokens_by_modality": [{"modality": "image", "tokens": 1680}]});
+        let cost = nano_banana_3_billed(&usage).unwrap();
+        assert!(cost > price("2K").low && cost < price("2K").low * 1.5, "{cost}");
+        // Without the thinking it would be less: it is counted.
+        let mut quiet = usage.clone();
+        quiet["total_thought_tokens"] = json!(0);
+        assert!(nano_banana_3_billed(&quiet).unwrap() < cost);
+        for junk in [json!(null), json!([]), json!({}), json!({"total_output_tokens": "many"}), json!({"total_input_tokens": -5})] {
+            assert_eq!(nano_banana_3_billed(&junk), None, "{junk}");
+        }
+        assert!(nano_banana_3_billed(&json!({"total_output_tokens": 1e300})).unwrap().is_finite());
     }
 
     #[test]
