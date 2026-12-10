@@ -2079,3 +2079,74 @@ fn an_outpainting_overlap_refuses_what_is_not_one() {
     odd_selected[6] = f32::NAN;
     assert!(outpaint_overlap(&odd, &odd_selected, size).is_some());
 }
+
+/// A Google that answers every Interactions request with `answer` (a PNG), and keeps what it
+/// was sent: the URL and the JSON.
+struct FakeGoogle {
+    answer: Vec<u8>,
+    sent: Mutex<Vec<(String, Value)>>,
+}
+
+impl Transport for FakeGoogle {
+    fn send(&self, r: &Request) -> photocraft_aigen::Result<Response> {
+        if let Ok(v) = serde_json::from_slice::<Value>(&r.body) {
+            self.sent.lock().unwrap().push((r.url.clone(), v));
+        }
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &self.answer);
+        let body = json!({"steps": [{"type": "model_output", "content": [{"type": "image", "mime_type": "image/png", "data": b64}]}]});
+        Ok(Response { status: 200, body: body.to_string().into_bytes() })
+    }
+}
+
+/// A picture of what Google was sent: `data` in a part of its `input`.
+fn sent_picture(part: &Value) -> Image {
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, part["data"].as_str().unwrap()).unwrap();
+    photocraft_codecs::decode(&bytes).unwrap()
+}
+
+#[test]
+fn nano_banana_3_is_given_the_selection_as_its_own_mask_and_paints_only_there() {
+    let mut s = crate::install::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let nb3 = Model { id: "nb3".into(), inpaint: Some(true), ..Model::cloud(Provider::Gemini, "Nano Banana 3", "gemini-nano-banana-3", true) };
+    s.execute("prefs.set", json!({"path": "integrations.ai.models", "value": [nb3]})).unwrap();
+    s.execute("ai.setKey", json!({"provider": "gemini", "key": "test"})).unwrap();
+    let green = Image::from_u8(32, 32, ChannelLayout::Rgba, [0, 255, 0, 255].repeat(32 * 32)).unwrap();
+    let fake =
+        Arc::new(FakeGoogle { answer: photocraft_codecs::encode(&green, Format::Png, &EncodeOptions::default()).unwrap(), sent: Mutex::new(Vec::new()) });
+    s.ai.transport = Some(fake.clone());
+    s.execute("select.rect", json!({"x": 16, "y": 12, "width": 16, "height": 16})).unwrap();
+
+    for mode in ["imgEdit", "inpaint"] {
+        s.execute("ai.generate", json!({"prompt": "make it green", "mode": mode, "seed": 3})).unwrap();
+        let (url, sent) = fake.sent.lock().unwrap().last().cloned().unwrap();
+        assert!(url.ends_with("/interactions"), "{mode}: {url}");
+        // The picture, then its mask, each marked as what it is; the prompt goes as typed.
+        let input = sent["input"].as_array().unwrap();
+        let kinds: Vec<_> = input.iter().map(|p| p["annotations"][0]["reference_type"].as_str()).collect();
+        assert_eq!(kinds, [Some("base_image"), Some("mask"), None], "{mode}");
+        assert_eq!(input[2]["text"], "make it green", "{mode}");
+        // The mask is opaque and the picture's size: white over the selection, black around it.
+        let (picture, mask) = (sent_picture(&input[0]), sent_picture(&input[1]));
+        assert_eq!((mask.width(), mask.height()), (picture.width(), picture.height()), "{mode}");
+        let rgba = mask.to_rgba8();
+        let at = |fx: f64, fy: f64| {
+            let (x, y) = ((fx * f64::from(mask.width())) as usize, (fy * f64::from(mask.height())) as usize);
+            rgba[(y * mask.width() as usize + x) * 4..][..4].to_vec()
+        };
+        assert_eq!((at(0.5, 0.5), at(0.02, 0.02)), (vec![255, 255, 255, 255], vec![0, 0, 0, 255]), "{mode}");
+        assert!(picture.width().min(picture.height()) >= 512, "{mode}: Google refuses a picture under 512 a side");
+        // What it painted shows inside the selection; the picture around it is as it was.
+        let inside = px(&mut s, 24, 20);
+        assert!(inside[0] < 0.05 && inside[1] > 0.95, "{mode}: {inside:?}");
+        let outside = px(&mut s, 2, 2);
+        assert!(outside.iter().take(3).all(|c| *c > 0.95), "{mode}: {outside:?}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+
+    // Without a selection there is nothing to mask: the picture alone is sent.
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("ai.generate", json!({"prompt": "make it green", "mode": "imgEdit"})).unwrap();
+    let (_, sent) = fake.sent.lock().unwrap().last().cloned().unwrap();
+    assert!(sent["input"].as_array().unwrap().iter().all(|p| p.get("annotations").is_none()), "{sent}");
+}

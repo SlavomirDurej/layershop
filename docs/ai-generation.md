@@ -351,7 +351,8 @@ workflow for them.
 Cloud models are off for inpainting unless ticked. OpenAI's GPT Image models are sent the
 picture and the mask (their image edit endpoint); Gemini has no mask input and is given the
 picture and the mask as a second image. Both tend to repaint more than was asked; the new
-layer's mask hides what falls outside the selection.
+layer's mask hides what falls outside the selection. Nano Banana 3 takes a mask of its own: see
+below.
 
 ## Restyling (Edit › Restyle)
 
@@ -397,6 +398,13 @@ and renders a new one from it; the result is a new layer, and the source is not 
   megapixel and scaled back up. Feather the selection for a soft join. Without a selection the
   whole source is sent and the result has no mask. The mask tools under the prompt mark the
   part to change as well: a painted mask becomes the selection when you press Generate.
+- **Nano Banana 3 paints only inside the selection.** It is the one cloud model told where to
+  paint: it is sent the picture and the selection as a mask (white where it may paint), each
+  marked as what it is, and the prompt as you typed it. Its change stays in the selection
+  instead of being cut out of a repainted picture, so what it paints fits the edge; it may
+  redraw a little past it (up to 11 px at 1K on 2026-12-10, about 80 px in a 2K test before),
+  which the layer's mask hides. A
+  thin strip is sent at least 512 pixels across, as Google requires. It takes 12 references.
   **Context** (Advanced) is how much around the selection is sent, a quarter of its longer edge
   unasked.
 - **Image 2, Image 3, …** are pictures the instruction may refer to, chosen from the same list
@@ -1347,7 +1355,8 @@ background when **Alpha Channel** is ticked (`background: transparent`), and tak
 its aspect ratios, which add 1:4, 4:1, 1:8 and 8:1. Google has no free tier for it: the key's
 project needs billing. Tried against the live API on 2026-12-10 (a transparent 1K picture, 2K
 edits): the transparency is a real alpha channel, soft where it should be (steam), and an edit
-comes back at the size of the picture it was given.
+comes back at the size of the picture it was given. With a selection, an edit (or a fill, with
+**Supports inpainting** ticked) sends the selection as its mask: see *Changing by instruction*.
 
 Not offered: Midjourney (no public API), Microsoft's MAI-Image (each user would need an Azure
 Foundry deployment and its endpoint, not just a key), and Seedream and Qwen-Image 3.0 (possible

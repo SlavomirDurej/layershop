@@ -1053,10 +1053,30 @@ impl Img2ImgPlan {
     /// With `in_place` ([`photocraft_aigen::Family::outpaints_in_place`]) such an edit is sent
     /// the picture where it is on white instead, with a mask that overlaps it
     /// ([`outpaint_overlap`]); the second value is then the mask for the new layer.
-    fn masked_source(&self, selection: &Surface, canvas: Rect, size: (u32, u32), strength: f64, in_place: bool) -> Result<(Source, Option<Surface>)> {
+    ///
+    /// With `hard` ([`photocraft_aigen::Model::takes_hard_mask`]) the mask is the selection as it
+    /// is, without a fade ([`hard_mask_png`]), and the model is shown the picture it paints over.
+    fn masked_source(
+        &self,
+        selection: &Surface,
+        canvas: Rect,
+        size: (u32, u32),
+        strength: f64,
+        in_place: bool,
+        hard: bool,
+    ) -> Result<(Source, Option<Surface>)> {
         let pixels = self.picture.pixels(self.source_rect, size)?;
         let opacity: Vec<f32> = pixels.iter().map(|p| p[3]).collect();
         let free = edge_held_coverage(selection, self.area, size);
+        if hard {
+            // All of it selected: the picture is the model's to change, as without a selection.
+            let mask = if free.iter().all(|v| byte(*v) == 255) { Vec::new() } else { hard_mask_png(&free, size)? };
+            let image = png(size.0, size.1, ChannelLayout::Rgb, opaque_rgb(&pixels, size, &free)?)?;
+            return Ok((
+                Source { image, mask, width: size.0, height: size.1, strength, edit: false, references: Vec::new(), shown: Vec::new(), outpaint: false },
+                None,
+            ));
+        }
         if let Some(overlap) = outpaint_overlap(&pixels, &free, size).filter(|_| in_place) {
             let mut coverage = edit_coverage(selection, self.area, canvas, size, &opacity)?;
             for (c, m) in coverage.iter_mut().zip(&overlap.model) {
@@ -1198,16 +1218,33 @@ fn source_param(p: &Value) -> Result<Option<SourceRef>> {
     }
 }
 
+/// The mask an inpainting is sent.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum InpaintMask {
+    /// The selection as it is, transparent where the model paints.
+    Plain,
+    /// The same, fading in from the selection's edge, so a model that is not told where the
+    /// mask is composes inside it.
+    Faded,
+    /// White where the model may paint and black elsewhere, for a model that takes a hard mask.
+    Hard,
+}
+
 /// What an inpainting sends the model: the layer's pixels inside `crop` and the selection there
 /// as the mask, both at `size`. Where the layer is transparent the picture goes on under the
 /// selection ([`opaque_png`]) and is white elsewhere. With `fade` the mask fades in from the
-/// selection's edge ([`MASK_FADE`]) where the layer has pixels to keep.
-fn inpaint_source(layer: &Surface, selection: &Surface, selected: Rect, crop: Rect, size: (u32, u32), strength: f64, fade: bool) -> Result<Source> {
+/// selection's edge ([`MASK_FADE`]) where the layer has pixels to keep. A hard mask
+/// ([`photocraft_aigen::Model::takes_hard_mask`]) is [`hard_mask_png`]'s, unfaded.
+fn inpaint_source(layer: &Surface, selection: &Surface, selected: Rect, crop: Rect, size: (u32, u32), strength: f64, style: InpaintMask) -> Result<Source> {
     let pixels = picture_pixels(layer, crop, size)?;
     let whole = coverage(selection, crop, size);
     let image = opaque_png(&pixels, size, &whole)?;
+    if style == InpaintMask::Hard {
+        let mask = hard_mask_png(&whole, size)?;
+        return Ok(Source { image, mask, width: size.0, height: size.1, strength, edit: false, references: Vec::new(), shown: Vec::new(), outpaint: false });
+    }
     let mut coverage = whole.clone();
-    if fade {
+    if style == InpaintMask::Faded {
         let opacity: Vec<f32> = pixels.iter().map(|p| p[3]).collect();
         fade_selection(&mut coverage, selected, crop, size, [false; 4]);
         unfade_where_empty(&mut coverage, &whole, &opacity);
@@ -1414,6 +1451,19 @@ fn mask_png(coverage: Vec<f32>, size: (u32, u32)) -> Result<Vec<u8>> {
         mask.extend([0, 0, 0, 255 - byte(v)]);
     }
     png(size.0, size.1, ChannelLayout::Rgba, mask)
+}
+
+/// The mask a model that takes a hard one is given ([`photocraft_aigen::Model::takes_hard_mask`]):
+/// opaque, white wherever any of the pixel is to be painted, black where the picture stays. No
+/// fade: the model paints only in the white and leaves the black as it was, and the layer's
+/// mask then blends what it painted along a soft selection's edge.
+fn hard_mask_png(coverage: &[f32], size: (u32, u32)) -> Result<Vec<u8>> {
+    let pixels = pixel_count(size)?;
+    if coverage.len() != pixels {
+        return Err(EngineError::Other("the mask is not the picture's size".into()));
+    }
+    let rgb = coverage.iter().flat_map(|v| if byte(*v) > 0 { [255; 3] } else { [0; 3] }).collect();
+    png(size.0, size.1, ChannelLayout::Rgb, rgb)
 }
 
 /// How many more seeds a model that drew its refusal ([`photocraft_aigen::Family::draws_refusal`])
@@ -1691,10 +1741,11 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         None
     };
     // An edit of a picture of this document by a local model paints only inside the selection
-    // ([`edit_mask`]), unless asked for transparency. A cloud model is shown the picture and
-    // answers with all of it.
+    // ([`edit_mask`]), unless asked for transparency, and so does a cloud model that takes a hard
+    // mask (Nano Banana 3). Any other cloud model is shown the picture and answers with all of it.
     let here = !matches!(source, Some(SourceRef::Document(id) | SourceRef::DocumentLayer { document: id, .. }) if id != d.doc.id.0);
-    let edit_selection = selection.clone().filter(|_| edit && here && model.provider.is_local() && !alpha);
+    let masks_edits = model.provider.is_local() || model.takes_hard_mask();
+    let edit_selection = selection.clone().filter(|_| edit && here && masks_edits && !alpha);
     let canvas = d.doc.bounds();
     // The pictures an edit refers to, as they are now.
     let reference_pictures = sent
@@ -1800,8 +1851,14 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                 // composes inside it. The dedicated inpainting models are given the mask, and a
                 // cloud model's mask is where it may paint: those get the selection as it is.
                 let selected = selected.unwrap_or(area);
-                let fade = model.provider.is_local() && !model.family.inpaint_only();
-                job.source = Some(inpaint_source(layer, selection, selected, area, size, strength, fade)?);
+                let style = if model.takes_hard_mask() {
+                    InpaintMask::Hard
+                } else if model.provider.is_local() && !model.family.inpaint_only() {
+                    InpaintMask::Faded
+                } else {
+                    InpaintMask::Plain
+                };
+                job.source = Some(inpaint_source(layer, selection, selected, area, size, strength, style)?);
                 ctx.check()?;
             }
             if let Some(plan) = &plan {
@@ -1809,7 +1866,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                 let size = photocraft_aigen::source_size(&model, area.width(), area.height());
                 let mut source = match &edit_selection {
                     Some(selection) => {
-                        let (source, mask) = plan.masked_source(selection, canvas, size, strength, model.family.outpaints_in_place())?;
+                        let in_place = model.provider.is_local() && model.family.outpaints_in_place();
+                        let (source, mask) = plan.masked_source(selection, canvas, size, strength, in_place, model.takes_hard_mask())?;
                         overlap_mask = mask;
                         source
                     }
@@ -2256,7 +2314,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "AI Generate…",
             menu: &[],
             shortcut: None,
-            params: r##"{"prompt":str,"model":id?=first enabled model (imgEdit: Qwen Image 2.1 when it is listed, else the first that edits),"mode":"txt2img|inpaint|img2img|imgEdit"="txt2img" (inpaint repaints the selected part of the active pixel layer: it needs a selection and pixels there; img2img redraws a picture; imgEdit changes a picture following the prompt as an instruction, with a model that edits: with a selection only the part around it is sent and the result is masked by it; a local model paints only inside it),"source":{"layer":id}|{"document":id}?=the active layer when it has pixels, else the first of ai.sources (img2img, imgEdit: a layer is taken in place, over the selection's bounds or else its own pixels; the active document likewise, its visible layers together; another open document is fitted to the selection's bounds or else the canvas),"references":[{"layer":id}|{"document":id}|{"document":id,"layer":id} (a layer of another open document), each with "name":str? (letters, digits, _ and -; no two alike),…]?=none (imgEdit: more pictures the instruction may refer to, as image 2, image 3, … or by name as @Name; when the prompt @mentions any, only those are sent, each mention written out for the model as "Name (image N)"; up to 15 here, and as many as the model takes, see ai.models' references: 3 for most, 15 for MiniMax H3 Image),"quality":"draft|standard|detail"="standard" (local models: about a quarter of the model's steps, its steps, or a fifth more),"strength":0..1=1, img2img 0.6 (local models: how far the result may depart from what is there),"context":0..4=0.25 (inpaint, imgEdit with a selection: how much of the picture around the selection the model is shown, as a fraction of the selection's longer edge),"alpha":bool=false (transparent background, models that support it),"seed":int?=the model's (random when -1),"rect":[x,y,w,h]?=the selection's bounds (inpaint: grown by the context), else the canvas,"mask":bool=true (the selection becomes the layer mask),"regions":true|[{kind,caption,text,rect},…]?=none (txt2img with a model trained on boxes, see ai.models' regions: lay the scene out in boxes; true sends the document's, see ai.regions; the prompt is then the scene, and the model is given both in its layout format, see ai.layoutPrompt),"style":id?=none (a style preset of ai.styles: its sentence is added after the prompt, and the layer keeps its id),"enhanced":bool=false (the prompt is one ai.enhancePrompt wrote: a model with a prompt writer of its own, such as HiDream O1, leaves it as it is),"count":1..10=1 (how many images to make, one layer each, in one undo step; each gets a new random seed unless "seed" is given or the model has a fixed one, when they all render alike; an image that fails after others were made ends the batch and keeps those),"loras":[{"lora":str (a LoRA of the model's settings by file or name, see ai.models' loras, or a file of the server's models/loras),"strength":-10..10?=its settings' strength, else 1},…]?=none (local models that take LoRAs: up to 5 stacked on the model, after its own speed LoRA; their trigger words are added to the prompt),"animate":bool=false (an animated GIF instead of a still, from a model that makes them, see ai.models' animate: GPT Image 2.6; txt2img, or imgEdit to animate a picture; count 1. It becomes a video layer on the timeline: one without other video layers is made for it (its frames, 1000/frameMs fps), one with others keeps its rate and is grown to hold it (each video layer plays at its own rate); describe the motion and the loop in the prompt),"frames":2..16=9 (animate: how many frames),"frameMs":20..2000=200 (animate: how long each shows, rounded to 10; the timeline plays it at 1000/frameMs fps)} → {layer (the last made, on top),layers:[id,…] (bottom to top),bounds,model,mode,seed (the last image's),seeds:[…],renderSize,modelPrompt (the prompt the model was given, mentions, layout and style written out),cost (USD billed for all the images, when the provider reports or publishes it; else null),stopped (why a batch ended early; else null),frames (animate: the frames of the video layer; else 0),fps (animate: the rate it was made for, 1000/frameMs; else null),timelineFps (animate: the timeline's rate: the animation's, unless the timeline has other video layers, whose rate it keeps; else null)}; the new layer keeps these settings: its `generation` in the layer tree is {mode,model,modelName,prompt,strength,context,alpha,seed,source,references,quality,regions (when it had any),loras (when it had any: [{file,name,strength}]),style (when it had one)}"##,
+            params: r##"{"prompt":str,"model":id?=first enabled model (imgEdit: Qwen Image 2.1 when it is listed, else the first that edits),"mode":"txt2img|inpaint|img2img|imgEdit"="txt2img" (inpaint repaints the selected part of the active pixel layer: it needs a selection and pixels there; img2img redraws a picture; imgEdit changes a picture following the prompt as an instruction, with a model that edits: with a selection only the part around it is sent and the result is masked by it; a local model, and Nano Banana 3 (sent the selection as a mask, white where it paints), paints only inside it),"source":{"layer":id}|{"document":id}?=the active layer when it has pixels, else the first of ai.sources (img2img, imgEdit: a layer is taken in place, over the selection's bounds or else its own pixels; the active document likewise, its visible layers together; another open document is fitted to the selection's bounds or else the canvas),"references":[{"layer":id}|{"document":id}|{"document":id,"layer":id} (a layer of another open document), each with "name":str? (letters, digits, _ and -; no two alike),…]?=none (imgEdit: more pictures the instruction may refer to, as image 2, image 3, … or by name as @Name; when the prompt @mentions any, only those are sent, each mention written out for the model as "Name (image N)"; up to 15 here, and as many as the model takes, see ai.models' references: 3 for most, 15 for MiniMax H3 Image),"quality":"draft|standard|detail"="standard" (local models: about a quarter of the model's steps, its steps, or a fifth more),"strength":0..1=1, img2img 0.6 (local models: how far the result may depart from what is there),"context":0..4=0.25 (inpaint, imgEdit with a selection: how much of the picture around the selection the model is shown, as a fraction of the selection's longer edge),"alpha":bool=false (transparent background, models that support it),"seed":int?=the model's (random when -1),"rect":[x,y,w,h]?=the selection's bounds (inpaint: grown by the context), else the canvas,"mask":bool=true (the selection becomes the layer mask),"regions":true|[{kind,caption,text,rect},…]?=none (txt2img with a model trained on boxes, see ai.models' regions: lay the scene out in boxes; true sends the document's, see ai.regions; the prompt is then the scene, and the model is given both in its layout format, see ai.layoutPrompt),"style":id?=none (a style preset of ai.styles: its sentence is added after the prompt, and the layer keeps its id),"enhanced":bool=false (the prompt is one ai.enhancePrompt wrote: a model with a prompt writer of its own, such as HiDream O1, leaves it as it is),"count":1..10=1 (how many images to make, one layer each, in one undo step; each gets a new random seed unless "seed" is given or the model has a fixed one, when they all render alike; an image that fails after others were made ends the batch and keeps those),"loras":[{"lora":str (a LoRA of the model's settings by file or name, see ai.models' loras, or a file of the server's models/loras),"strength":-10..10?=its settings' strength, else 1},…]?=none (local models that take LoRAs: up to 5 stacked on the model, after its own speed LoRA; their trigger words are added to the prompt),"animate":bool=false (an animated GIF instead of a still, from a model that makes them, see ai.models' animate: GPT Image 2.6; txt2img, or imgEdit to animate a picture; count 1. It becomes a video layer on the timeline: one without other video layers is made for it (its frames, 1000/frameMs fps), one with others keeps its rate and is grown to hold it (each video layer plays at its own rate); describe the motion and the loop in the prompt),"frames":2..16=9 (animate: how many frames),"frameMs":20..2000=200 (animate: how long each shows, rounded to 10; the timeline plays it at 1000/frameMs fps)} → {layer (the last made, on top),layers:[id,…] (bottom to top),bounds,model,mode,seed (the last image's),seeds:[…],renderSize,modelPrompt (the prompt the model was given, mentions, layout and style written out),cost (USD billed for all the images, when the provider reports or publishes it; else null),stopped (why a batch ended early; else null),frames (animate: the frames of the video layer; else 0),fps (animate: the rate it was made for, 1000/frameMs; else null),timelineFps (animate: the timeline's rate: the animation's, unless the timeline has other video layers, whose rate it keeps; else null)}; the new layer keeps these settings: its `generation` in the layer tree is {mode,model,modelName,prompt,strength,context,alpha,seed,source,references,quality,regions (when it had any),loras (when it had any: [{file,name,strength}]),style (when it had one)}"##,
             enabled: can_generate,
             run: generate,
             journal: true,

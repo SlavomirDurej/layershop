@@ -667,6 +667,8 @@ pub const MAX_REFERENCES: usize = 15;
 /// The reference pictures a model takes unless it is known to take more or fewer
 /// ([`Family::max_references`]), the cloud models among them.
 pub const DEFAULT_REFERENCES: usize = 3;
+/// Nano Banana 3's: fourteen pictures in all, less the one it edits and its mask.
+const NANO_BANANA_3_REFERENCES: usize = 12;
 
 /// The most LoRAs one generation stacks (`ai.generate`'s `loras`, the panel's Advanced rows).
 pub const MAX_LORAS: usize = 5;
@@ -866,6 +868,8 @@ impl Model {
     /// models can be sent the picture and a mask, but repaint more than was asked: off unless
     /// the user ticks the box.
     pub fn can_inpaint(&self) -> bool {
+        // Nano Banana 3 too: its hard mask serves a Change with a selection, which then paints only
+        // there, so a second way (Fill) would only add a choice. Ticking the box still offers it.
         self.inpaint.unwrap_or(match self.provider {
             Provider::Comfy if self.family == Family::Custom => self.workflow.contains("%image%"),
             Provider::Comfy => self.family.inpaints(),
@@ -939,8 +943,24 @@ impl Model {
     }
 
     /// How many reference pictures an edit with this model takes ([`MAX_REFERENCES`] at most).
+    /// Nano Banana 3 takes 14 pictures in all: the one it edits, its mask and twelve more.
     pub fn max_references(&self) -> usize {
-        if self.provider.is_local() { self.family.max_references() } else { DEFAULT_REFERENCES }
+        if self.provider.is_local() {
+            self.family.max_references()
+        } else if self.is_nano_banana_3() {
+            NANO_BANANA_3_REFERENCES
+        } else {
+            DEFAULT_REFERENCES
+        }
+    }
+
+    /// Is told where to paint by a mask of its own (`reference_type: mask`), and leaves the
+    /// rest of the picture as it was: Nano Banana 3. Its mask ([`crate::Source::mask`]) is then
+    /// opaque, white where it may paint and black where the picture stays, and it is given the
+    /// prompt as typed. Other cloud models are shown a mask as a second picture with an
+    /// instruction, and the layer's mask hides what they change outside it.
+    pub fn takes_hard_mask(&self) -> bool {
+        self.is_nano_banana_3()
     }
 
     /// The cloud models offered by "Add Model". GPT Image 2.5 and 2 stay offered beside 2.6, the
@@ -1299,8 +1319,9 @@ mod tests {
         // An edit model does nothing else; Qwen Image Edit has room for two references.
         let edit = Family::QwenEdit.preset();
         assert!(edit.can_edit() && !edit.can_generate() && !edit.can_inpaint() && edit.max_references() == 2);
-        // Cloud models are sent the picture and the instruction.
-        assert!(Model::cloud_presets().iter().all(|m| m.can_edit() && m.max_references() == DEFAULT_REFERENCES));
+        // Cloud models are sent the picture and the instruction; Nano Banana 3 takes more references.
+        assert!(Model::cloud_presets().iter().all(|m| m.can_edit() && m.max_references() >= DEFAULT_REFERENCES && m.max_references() <= MAX_REFERENCES));
+        assert!(Model::cloud_presets().iter().filter(|m| !m.is_nano_banana_3()).all(|m| m.max_references() == DEFAULT_REFERENCES));
         // Ming Image generates and edits, at its reference size, and can render transparency.
         let ming = Family::MingImage.preset();
         assert!(ming.can_generate() && ming.can_edit() && !ming.can_inpaint() && ming.alpha);

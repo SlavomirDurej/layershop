@@ -84,8 +84,9 @@ pub struct Source {
     /// The area as it is now: an opaque PNG, `width` × `height`.
     pub image: Vec<u8>,
     /// What to repaint: a PNG of the same size, transparent where the model paints and opaque
-    /// where the image stays (the convention of OpenAI's masks and of ComfyUI's Load Image).
-    /// Empty: image to image, the whole picture is redrawn.
+    /// where the image stays (the convention of OpenAI's masks and of ComfyUI's Load Image). For
+    /// a model that [`Model::takes_hard_mask`]: opaque, white where it paints and black where the
+    /// image stays (Google's). Empty: image to image, the whole picture is redrawn.
     pub mask: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -140,9 +141,26 @@ pub fn source_size(model: &Model, width: u32, height: u32) -> (u32, u32) {
         Provider::Openai => cloud::openai_size(model, width, height),
         // These answer in the shape of the image they are given: send about what they render.
         Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl => {
-            render_size(width, height, if model.image_size.trim() == "1K" { 1.0 } else { 4.0 }, 8)
+            let size = render_size(width, height, if model.image_size.trim() == "1K" { 1.0 } else { 4.0 }, 8);
+            // Nano Banana 3 refuses a picture to edit with a side under 512 (a long thin strip).
+            if model.is_nano_banana_3() { at_least(size, NANO_BANANA_3_MIN_SIDE) } else { size }
         }
     }
+}
+
+/// The shortest side of a picture Nano Banana 3 takes to edit.
+const NANO_BANANA_3_MIN_SIDE: u32 = 512;
+
+/// `size` scaled up, in its shape, until its shorter side is at least `side` (edges in multiples
+/// of 8, as [`render_size`] makes them). Already that large: as it is.
+fn at_least((w, h): (u32, u32), side: u32) -> (u32, u32) {
+    let short = w.min(h).max(1);
+    if short >= side {
+        return (w, h);
+    }
+    let scale = f64::from(side) / f64::from(short);
+    let up = |v: u32| ((f64::from(v) * scale / 8.0).ceil() as u32 * 8).clamp(side, 16_384);
+    (up(w), up(h))
 }
 
 /// An encoded image (PNG, JPEG or WebP, as the back end returned it; a GIF when the job
@@ -654,6 +672,17 @@ mod tests {
 
     fn job() -> Job {
         Job { prompt: "a frog".into(), width: 500, height: 500, seed: 7, alpha: false, source: None, loras: Vec::new(), animation: None }
+    }
+
+    #[test]
+    fn nano_banana_3_is_sent_a_long_strip_no_thinner_than_it_takes() {
+        let nb3 = Model::cloud(Provider::Gemini, "Nano Banana 3", "gemini-nano-banana-3", true);
+        let nb21 = Model::cloud(Provider::Gemini, "Nano Banana 2.1", "gemini-nano-banana-2.1", false);
+        let (w, h) = source_size(&nb3, 4000, 100);
+        assert!(h >= 512 && w > h * 3, "{w}x{h}: thick enough, and still a strip");
+        assert!(source_size(&nb21, 4000, 100).1 < 512, "only Nano Banana 3 is held to it");
+        // A picture already that thick goes as it would.
+        assert_eq!(source_size(&nb3, 1200, 800), source_size(&nb21, 1200, 800));
     }
 
     #[test]

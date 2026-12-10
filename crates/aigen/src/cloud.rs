@@ -258,9 +258,25 @@ pub fn nano_banana_3_request(model: &Model, job: &Job, key: &str, timeout_second
     if matches!(size, "1K" | "2K" | "4K") {
         format["image_size"] = json!(size);
     }
+    let picture = |bytes: &[u8]| json!({"type": "image", "mime_type": "image/png", "data": base64_of(bytes)});
     // Given a picture, the answer takes its shape: asking for a ratio would move what is in it.
-    let (prompt, sent) = match &job.source {
-        Some(source) => pictures(job, source),
+    let (prompt, mut input) = match &job.source {
+        // A hard mask: the picture and its mask, each marked as what it is, then the references.
+        // The model is told where to paint by the mask, so the prompt goes as typed.
+        Some(source) if !source.mask.is_empty() && model.takes_hard_mask() => {
+            let marked = |bytes: &[u8], kind: &str| {
+                let mut part = picture(bytes);
+                part["annotations"] = json!([{"type": "image_metadata", "reference_type": kind}]);
+                part
+            };
+            let mut input = vec![marked(&source.image, "base_image"), marked(&source.mask, "mask")];
+            input.extend(source.references.iter().map(|bytes| picture(bytes)));
+            (job.prompt.clone(), input)
+        }
+        Some(source) => {
+            let (prompt, sent) = pictures(job, source);
+            (prompt, sent.iter().map(|bytes| picture(bytes)).collect())
+        }
         None => {
             let (rw, rh) = gemini_ratio(model, job.width, job.height);
             format["aspect_ratio"] = json!(format!("{rw}:{rh}"));
@@ -271,7 +287,6 @@ pub fn nano_banana_3_request(model: &Model, job: &Job, key: &str, timeout_second
         format["background"] = json!("transparent");
     }
     // The pictures first, in the order the prompt numbers them, then what to do.
-    let mut input: Vec<Value> = sent.iter().map(|bytes| json!({"type": "image", "mime_type": "image/png", "data": base64_of(bytes)})).collect();
     input.push(json!({"type": "text", "text": prompt}));
     let body = json!({"model": id, "input": input, "response_format": format});
     Ok(Request::post_json(INTERACTIONS_URL, body.to_string().into_bytes())
