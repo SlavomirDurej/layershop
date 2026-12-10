@@ -187,6 +187,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         if page == AGENTS_PAGE {
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
+        // The page exists on desktop only, as the generative back ends do.
+        #[cfg(not(target_arch = "wasm32"))]
         if page == super::fields::GENERATIVE_AI_PAGE {
             let fields = std::sync::Arc::clone(&self.ai);
             let mut fields = fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
