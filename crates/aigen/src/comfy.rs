@@ -674,59 +674,6 @@ fn loaders(g: &mut Graph, model: &Model, job: &Job) -> Result<(Link, Link, Link)
     Ok((unet, clip, vae))
 }
 
-/// The noise levels Ideogram 4.6 dev is sampled at for a `width` × `height` image in `steps`
-/// steps, from pure noise down: its logit-normal schedule ([`crate::model::IDEOGRAM_46_SCHEDULE`]),
-/// the mean moved up for bigger images, at evenly spaced quantiles, clamped as Ideogram's sampler
-/// clamps it (log-SNR -15 to 18). Ideogram counts time from noise (0) to picture (1); ComfyUI's
-/// noise level is one minus that.
-fn ideogram_46_sigmas(steps: u32, width: u32, height: u32) -> Vec<f64> {
-    let (mu, std, alpha) = crate::model::IDEOGRAM_46_SCHEDULE;
-    let pixels = f64::from(width.max(1)) * f64::from(height.max(1));
-    let mean = mu + alpha * (pixels / (512.0 * 512.0)).ln();
-    let (lowest, highest) = (1.0 / (1.0 + 9f64.exp()), 1.0 / (1.0 + (-7.5f64).exp()));
-    let steps = steps.max(1);
-    (0..=steps)
-        .rev()
-        .map(|i| {
-            let q = f64::from(i) / f64::from(steps);
-            // The picture's share at quantile q: all of it at q = 1, none at 0.
-            let picture = if q >= 1.0 {
-                0.0
-            } else if q <= 0.0 {
-                1.0
-            } else {
-                1.0 - 1.0 / (1.0 + (-(mean + std * normal_quantile(q))).exp())
-            };
-            1.0 - picture.clamp(lowest, highest)
-        })
-        .collect()
-}
-
-/// The standard normal distribution's quantile function (inverse CDF) for `p` in (0, 1), by
-/// Acklam's rational approximation (relative error under 1.2e-9).
-fn normal_quantile(p: f64) -> f64 {
-    const A: [f64; 6] =
-        [-39.696_830_286_653_76, 220.946_098_424_520_5, -275.928_510_446_968_7, 138.357_751_867_269, -30.664_798_066_147_16, 2.506_628_277_459_239];
-    const B: [f64; 5] = [-54.476_098_798_224_06, 161.585_836_858_040_9, -155.698_979_859_886_6, 66.801_311_887_719_72, -13.280_681_552_885_72];
-    const C: [f64; 6] =
-        [-0.007_784_894_002_430_293, -0.322_396_458_041_136_5, -2.400_758_277_161_838, -2.549_671_010_139_107, 4.374_664_141_464_968, 2.938_163_982_698_783];
-    const D: [f64; 4] = [0.007_784_695_709_041_462, 0.322_467_129_070_039_8, 2.445_134_137_142_996, 3.754_408_661_907_416];
-    const LOW: f64 = 0.024_25;
-    let tail = |q: f64| {
-        let r = (-2.0 * q.ln()).sqrt();
-        (((((C[0] * r + C[1]) * r + C[2]) * r + C[3]) * r + C[4]) * r + C[5]) / ((((D[0] * r + D[1]) * r + D[2]) * r + D[3]) * r + 1.0)
-    };
-    if p < LOW {
-        tail(p)
-    } else if p > 1.0 - LOW {
-        -tail(1.0 - p)
-    } else {
-        let q = p - 0.5;
-        let r = q * q;
-        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
-    }
-}
-
 /// What a sampler is given.
 struct Sampling {
     unet: Link,
@@ -769,14 +716,17 @@ fn sample(g: &mut Graph, model: &Model, job: &Job, with: &Sampling) -> Link {
             };
             g.node("SamplerCustomAdvanced", json!({"noise": noise, "guider": guider, "sampler": select, "sigmas": sigmas, "latent_image": latent}))
         }
-        // Ideogram 4.6 dev runs as an Ideogram 4 model, without guidance (one pass a step, the
-        // prompt alone), on the schedule of Ideogram's own sampler. ComfyUI's Ideogram 4
-        // scheduler can't give it: it has no setting for how far the size moves the schedule.
+        // Ideogram 4.6 dev runs without guidance (one pass a step, the prompt alone), on the
+        // schedule of Ideogram's own sampler, which ComfyUI's Ideogram 4 scheduler gives from
+        // 0.48 on (ComfyUI's Ideogram 4.6 templates).
         Family::Ideogram46 => {
             let noise = g.node("RandomNoise", json!({"noise_seed": job.seed}));
             let select = g.node("KSamplerSelect", json!({"sampler_name": sampler}));
-            let list = ideogram_46_sigmas(steps, job.width, job.height).iter().map(|s| format!("{s:.6}")).collect::<Vec<_>>().join(", ");
-            let mut sigmas = g.node("ManualSigmas", json!({"sigmas": list}));
+            let (mu, std, alpha) = crate::model::IDEOGRAM_46_SCHEDULE;
+            let mut sigmas = g.node(
+                "Ideogram4Scheduler",
+                json!({"steps": steps, "width": job.width, "height": job.height, "mu": mu, "std": std, "alpha": alpha}),
+            );
             if denoise < 1.0 {
                 sigmas = json!([g.add("SplitSigmasDenoise", json!({"sigmas": sigmas, "denoise": denoise})), 1]);
             }
@@ -933,20 +883,17 @@ fn build_edit(model: &Model, job: &Job, edit: &Edit<'_>) -> Result<Value> {
             (positive, negative, g.node("EmptySD3LatentImage", json!({"width": job.width, "height": job.height, "batch_size": 1})))
         }
         Family::Ideogram46 => {
-            // The node pack's conditioning node ([`crate::nodes::IDEOGRAM46_NODES`]) takes the
-            // prompt as ComfyUI encodes Ideogram 4's and the pictures, image 1 the one edited;
-            // the latent it gives is image 1's size, which is the size asked for. Sampled without
+            // ComfyUI's Ideogram 4.6 Image Edit template: the pictures, image 1 the one edited,
+            // are encoded and added to the prompt's conditioning at their own size, and the
+            // latent to sample is image 1's size, which is the size asked for. Sampled without
             // guidance ([`sample`]): there is no negative side.
             let text = g.node("CLIPTextEncode", json!({"text": job.prompt, "clip": clip}));
-            let mut inputs = json!({
-                "clip": clip, "vae": vae, "conditioning": text, "prompt": "",
-                "width": job.width, "height": job.height, "size_from": "first reference", "batch_size": 1,
-            });
+            let mut inputs = json!({"positive": text, "vae": vae, "resolution": "keep resolution"});
             for (i, picture) in pictures.iter().enumerate() {
-                inputs[format!("image_{}", i + 1)] = picture.clone();
+                inputs[format!("images.image{i}")] = picture.clone();
             }
-            let id = g.add("Ideogram46Conditioning", inputs);
-            (json!([id, 0]), json!([id, 0]), json!([id, 1]))
+            let id = g.add("ReferenceMultiLatent", inputs);
+            (json!([id, 0]), json!([id, 0]), json!([id, 2]))
         }
         Family::MingImage => {
             // Its encoder shows the pictures to the text encoder and hands them to the model as
@@ -995,14 +942,14 @@ fn build_edit(model: &Model, job: &Job, edit: &Edit<'_>) -> Result<Value> {
     };
     let samples = sample(&mut g, model, job, &Sampling { unet, positive, negative, latent, denoise: 1.0, from_picture: true });
     let mut result = decode(&mut g, model, &samples, &vae, transparent(model, job, Start::Edit));
-    // Ideogram 4.6 redraws the whole picture: its node pack's Snapback puts back the pixels the
-    // edit left alone, so what wasn't asked to change comes back exactly (80% of a recoloured
-    // sofa's picture against 1% without, 2026-12-03). A masked edit keeps what is outside the
-    // mask already.
+    // Ideogram 4.6 redraws the whole picture: Snapback puts back the pixels the edit left
+    // alone, so what wasn't asked to change comes back exactly (80% of a recoloured sofa's
+    // picture against 1% without, 2026-12-03), at its template's settings. A masked edit keeps
+    // what is outside the mask already.
     if f == Family::Ideogram46 && edit.mask.is_none() {
         result = g.node(
             "Ideogram46Snapback",
-            json!({"image": result, "reference": image, "enabled": true, "change_threshold": 15.0, "blur": 8.0, "feather": 60.0, "shade_match": true}),
+            json!({"image": result, "reference": image, "change_threshold": 15.0, "blur": 8.0, "feather": 60.0, "shade_match": true}),
         );
     }
     g.add("PreviewImage", json!({"images": result}));
@@ -1586,29 +1533,19 @@ mod tests {
         assert_well_formed(&w);
         let c = classes(&w);
         assert_eq!(c.iter().filter(|x| *x == "UNETLoader").count(), 1, "{c:?}");
-        assert!(has(&w, "BasicGuider") && has(&w, "ManualSigmas") && !has(&w, "DualModelGuider") && !has(&w, "SplitSigmasDenoise"), "{c:?}");
+        assert!(has(&w, "BasicGuider") && !has(&w, "DualModelGuider") && !has(&w, "SplitSigmasDenoise"), "{c:?}");
         assert!(!c.iter().any(|x| x.starts_with("ModelSampling")), "{c:?}");
         assert_eq!(node(&w, "CLIPLoader")["inputs"]["type"], "ideogram4");
-        let sigmas: Vec<f64> = node(&w, "ManualSigmas")["inputs"]["sigmas"].as_str().unwrap().split(", ").map(|s| s.parse().unwrap()).collect();
-        assert_eq!(sigmas.len(), Family::Ideogram46.preset().steps as usize + 1);
-        assert!(sigmas.windows(2).all(|p| p[0] > p[1]) && sigmas[0] > 0.99 && *sigmas.last().unwrap() < 0.01, "{sigmas:?}");
+        // Its schedule follows the size of the picture rendered.
+        let sched = &node(&w, "Ideogram4Scheduler")["inputs"];
+        assert_eq!((&sched["width"], &sched["height"]), (&json!(job().width), &json!(job().height)));
+        assert!(sched["alpha"].as_f64().is_some_and(|a| a > 0.0), "{sched}");
         // From a picture, only the tail of the schedule runs.
         assert_eq!(node(&inpaint_workflow(&Family::Ideogram46.preset(), &job(), &IMG2IMG).unwrap(), "SplitSigmasDenoise")["inputs"]["denoise"], 0.6);
     }
 
     #[test]
-    fn ideogram_4_6_schedule_is_ideogram_s() {
-        // Ideogram's own sampler (ideogram4.scheduler, V4_6_TURBO_12) at 1024 x 1024, 12 steps.
-        let theirs = [0.999877, 0.991061, 0.977539, 0.957474, 0.928622, 0.887957, 0.831539, 0.754565, 0.651908, 0.519733, 0.358904, 0.180175, 0.000553];
-        let ours = ideogram_46_sigmas(12, 1024, 1024);
-        assert!(ours.iter().zip(theirs).all(|(a, b)| (a - b).abs() < 1e-5), "{ours:?}");
-        // A bigger picture keeps more noise for longer.
-        let big = ideogram_46_sigmas(12, 2048, 2048);
-        assert!(big[1..12].iter().zip(&ours[1..12]).all(|(b, s)| b > s), "{big:?}");
-    }
-
-    #[test]
-    fn ideogram_4_6_edits_on_its_node_pack_and_puts_back_what_it_left_alone() {
+    fn ideogram_4_6_edits_from_its_references_and_puts_back_what_it_left_alone() {
         let m = Family::Ideogram46.preset();
         let has = |w: &Value, class: &str| classes(w).iter().any(|x| x == class);
         let id_of = |w: &Value, class: &str, image: Option<&str>| {
@@ -1618,19 +1555,23 @@ mod tests {
         let refs = ["shirt.png".to_string(), "hat.png".to_string()];
         let w = edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: None, shown: None, references: &refs }).unwrap();
         assert_well_formed(&w);
-        // The picture is image 1, the references follow, and the result is the picture's size.
-        let cond = &node(&w, "Ideogram46Conditioning")["inputs"];
-        assert_eq!(cond["image_1"], id_of(&w, "LoadImage", Some("picture.png")));
-        assert_eq!(cond["image_3"], id_of(&w, "LoadImage", Some("hat.png")));
-        assert_eq!((&cond["size_from"], &cond["conditioning"]), (&json!("first reference"), &id_of(&w, "CLIPTextEncode", None)));
-        assert!(has(&w, "BasicGuider") && has(&w, "ManualSigmas"), "{:?}", classes(&w));
+        // The picture comes first, the references follow, and the prompt carries them all.
+        let refs_node = &node(&w, "ReferenceMultiLatent")["inputs"];
+        assert_eq!(refs_node["images.image0"], id_of(&w, "LoadImage", Some("picture.png")));
+        assert_eq!(refs_node["images.image2"], id_of(&w, "LoadImage", Some("hat.png")));
+        assert_eq!(refs_node["positive"], id_of(&w, "CLIPTextEncode", None));
+        assert!(refs_node["vae"].is_array(), "without a VAE the pictures are ignored: {refs_node}");
+        // The latent sampled is the one it gives, the picture's size.
+        let refs_id = id_of(&w, "ReferenceMultiLatent", None)[0].clone();
+        assert_eq!(node(&w, "SamplerCustomAdvanced")["inputs"]["latent_image"], json!([refs_id, 2]));
+        assert!(has(&w, "BasicGuider") && has(&w, "Ideogram4Scheduler"), "{:?}", classes(&w));
         // What the edit left alone is put back from the picture.
         assert_eq!(node(&w, "Ideogram46Snapback")["inputs"]["reference"], id_of(&w, "LoadImage", Some("picture.png")));
         assert_eq!(node(&w, "PreviewImage")["inputs"]["images"], id_of(&w, "Ideogram46Snapback", None));
         // A masked edit paints inside the mask alone, so there is nothing to put back.
         let masked = edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: Some("mask.png"), shown: None, references: &[] }).unwrap();
         assert!(has(&masked, "SetLatentNoiseMask") && !has(&masked, "Ideogram46Snapback"), "{:?}", classes(&masked));
-        // The node pack takes five pictures in all.
+        // Five pictures in all.
         let five: Vec<String> = (0..5).map(|i| format!("r{i}.png")).collect();
         assert!(edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: None, shown: None, references: &five[..4] }).is_ok());
         assert!(edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: None, shown: None, references: &five }).is_err());

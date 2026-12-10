@@ -368,7 +368,7 @@ fn an_installed_setup_can_lose_a_model_or_everything_without_being_taken_for_a_n
     assert!(set_up(&app), "the record says it is installed");
     assert_eq!(crate::menus::base_rows(&app).into_iter().find(|i| i.command.id == OPEN).unwrap().label, "Local AI Setup\u{2026}");
     let summary = summary(&app);
-    assert!(summary["text"].as_str().unwrap().contains("Installed: ComfyUI 0.46.0 \u{b7} 2 models"), "{summary}");
+    assert!(summary["text"].as_str().unwrap().contains("Installed: ComfyUI 0.48.0 \u{b7} 2 models"), "{summary}");
     assert_eq!((summary["installed"].as_bool(), summary["managed"].as_bool()), (Some(true), Some(true)));
     // The first screen says what is there, and the Models screen marks both installed.
     for page in [Page::Pc, Page::Models] {
@@ -464,7 +464,7 @@ fn a_comfyui_on_this_pc_is_a_choice_of_two_buttons_and_its_models_folder_is_fill
     // the two buttons in place of Next.
     let checks = app.ui.ai_setup.probe.clone().unwrap()["checks"].clone();
     let comfy = list(&checks, "").iter().find(|c| c["id"] == "comfy").cloned().unwrap();
-    assert_eq!((comfy["title"].as_str(), comfy["value"].as_str()), (Some("ComfyUI 0.46.0 detected"), Some("installed")));
+    assert_eq!((comfy["title"].as_str(), comfy["value"].as_str()), (Some("ComfyUI 0.48.0 detected"), Some("installed")));
     assert!(comfy["detail"].as_str().unwrap().contains(&folders[0]), "{comfy}");
     assert!(offer_choice(&app));
     draw(&mut app, &c);
@@ -526,12 +526,13 @@ fn an_older_comfyui_of_ones_own_is_told_what_will_not_run() {
     use_existing(&mut app);
     let c = ctx();
     let answer = |version: &str| json!({"folders": {}, "modelsFolders": [], "url": "http://127.0.0.1:8000", "version": version});
-    // 0.41.0: MOSS Image came with 0.42.0, FIBO 2 with 0.43.0, MiniMax H3 Image with 0.45.0, SenseNova U1.6 with 0.46.0.
+    // 0.41.0: MOSS Image came with 0.42.0, FIBO 2 with 0.43.0, MiniMax H3 Image with 0.45.0, SenseNova U1.6 with 0.46.0, Ideogram 4.6
+    // with 0.48.0.
     connected(&mut app, Some(answer("0.41.0")));
     assert_eq!(their_version(&app), "0.41.0");
     let warning = version_warning(&app).unwrap();
-    assert!(warning.contains("0.41.0") && warning.contains("0.46.0") && warning.contains("Update ComfyUI"), "{warning}");
-    assert!(warning.contains("MOSS Image (0.42.0)") && warning.contains("FIBO 2 Dev (0.43.0)") && warning.contains("MiniMax H3 Image (0.45.0)") && warning.contains("SenseNova U1.6 (0.46.0)") && !warning.contains("Qwen Image 2.1"), "{warning}");
+    assert!(warning.contains("0.41.0") && warning.contains("0.48.0") && warning.contains("Update ComfyUI"), "{warning}");
+    assert!(warning.contains("MOSS Image (0.42.0)") && warning.contains("FIBO 2 Dev (0.43.0)") && warning.contains("MiniMax H3 Image (0.45.0)") && warning.contains("SenseNova U1.6 (0.46.0)") && warning.contains("Ideogram 4.6 (0.48.0)") && !warning.contains("Qwen Image 2.1"), "{warning}");
     let manifest = app.ui.ai_setup.manifest.clone().unwrap();
     let by_id = |id: &str| list(&manifest, "/models").iter().find(|m| m["id"] == id).cloned().unwrap();
     assert_eq!((needs_newer(&by_id("fibo-2-dev"), "0.41.0"), needs_newer(&by_id("qwen-image-2-1"), "0.41.0")), (Some("0.43.0"), None));
@@ -551,8 +552,14 @@ fn an_older_comfyui_of_ones_own_is_told_what_will_not_run() {
     connected(&mut app, Some(answer("0.45.2")));
     let warning = version_warning(&app).unwrap();
     assert!(warning.contains("SenseNova U1.6") && !warning.contains("MiniMax"), "{warning}");
+    // A 0.46 or 0.47, before Ideogram 4.6.
+    for older in ["0.46.0", "0.47.1"] {
+        connected(&mut app, Some(answer(older)));
+        let warning = version_warning(&app).unwrap();
+        assert!(warning.contains("Ideogram 4.6") && !warning.contains("SenseNova"), "{warning}");
+    }
     // Recent enough, or not known: nothing is said.
-    for quiet in ["0.46.0", "0.47.1", "", "nightly"] {
+    for quiet in ["0.48.0", "0.49.1", "", "nightly"] {
         connected(&mut app, Some(answer(quiet)));
         assert_eq!(version_warning(&app), None, "{quiet}");
     }

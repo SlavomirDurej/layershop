@@ -1,37 +1,37 @@
 {
   "version": 1,
-  "checked": "2026-12-01",
+  "checked": "2026-12-10",
   "comfy": {
-    "version": "0.46.0",
+    "version": "0.48.0",
     "python": "python_embeded/python.exe",
     "script": "ComfyUI/main.py",
     "assets": {
       "nvidia": {
-        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_nvidia.7z",
-        "size": 2085169944,
-        "sha256": "6a5255c7ec01fdc54bdbd8e4507073cf6acda2fbeea74ae1829a50681af5fac6",
-        "unpackedBytes": 4568135813,
+        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.48.0/ComfyUI_windows_portable_nvidia.7z",
+        "size": 2049102226,
+        "sha256": "66356e4e1bf2271f1198c52c6b4260ed6efbc7b606c951aac53df21ab41d3d08",
+        "unpackedBytes": 4592262618,
         "longestPath": 160
       },
       "nvidia_cu126": {
-        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_nvidia_cu126.7z",
-        "size": 1976423950,
-        "sha256": "06ef2069702a7d7db7262e29a70ec524207f86c7bc4212f9dfcb7c977bf3e9ed",
-        "unpackedBytes": 5742990856,
+        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.48.0/ComfyUI_windows_portable_nvidia_cu126.7z",
+        "size": 1940385665,
+        "sha256": "0b30c6538e235521bf38e0cf751c45fb4bc756a1e8aaae4e3115cfd8c7e50684",
+        "unpackedBytes": 5767120031,
         "longestPath": 160
       },
       "amd": {
-        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_amd.7z",
-        "size": 1702415528,
-        "sha256": "00f42ed58381e194892b74e9085d4d5666fac1aab8f021094c3a745e9b52ad97",
-        "unpackedBytes": 6315590683,
+        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.48.0/ComfyUI_windows_portable_amd.7z",
+        "size": 1666383450,
+        "sha256": "72721d29634412516af8823a3b1ba1888495dab18eee9466fc92489433d17d84",
+        "unpackedBytes": 6339719254,
         "longestPath": 191
       },
       "intel": {
-        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_intel.7z",
-        "size": 1517732941,
-        "sha256": "db902d46c7ccf9627e4e0b7a45d52a2fc2b0b4d5dccb7052acfbc3d6124dc4d8",
-        "unpackedBytes": 5475427405,
+        "url": "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.48.0/ComfyUI_windows_portable_intel.7z",
+        "size": 1481545258,
+        "sha256": "78121e8b251452916fdfce5ad9d80804891f77530f677d7d0385455a916abad5",
+        "unpackedBytes": 5499554210,
         "longestPath": 159
       }
     }
@@ -182,6 +182,12 @@
       "url": "https://huggingface.co/Comfy-Org/Fibo-2.0/resolve/main/diffusion_models/fibo2_dev_int8_convrot.safetensors",
       "size": 8408562474,
       "sha256": "063dd397395809fd22234c6bd32932cfcb22619f4d2282bdbf1dc58c406fe325"
+    },
+    "diffusion_models/ideogram_4.6_int8_convrot.safetensors": {
+      "url": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/diffusion_models/ideogram_4.6_int8_convrot.safetensors",
+      "size": 9588217306,
+      "sha256": "065b12b2ccd96cf7a79a89d8bb8bd932e7fd756b24ed249c980d1a712042d5af",
+      "gated": true
     },
     "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors": {
       "url": "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
@@ -456,6 +462,28 @@
       "minComfy": "0.24.0"
     },
     {
+      "id": "ideogram-4-6",
+      "name": "Ideogram 4.6",
+      "about": "Lettering, posters and graphic design, and edits that keep the rest of the picture.",
+      "family": "ideogram46",
+      "files": [
+        "diffusion_models/ideogram_4.6_int8_convrot.safetensors",
+        "text_encoders/qwen3vl_8b_fp8_scaled.safetensors",
+        "vae/flux2-vae.safetensors"
+      ],
+      "does": ["create", "edit"],
+      "licence": {
+        "name": "Ideogram 4.6 Non-Commercial License",
+        "url": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL",
+        "commercial": false
+      },
+      "page": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy",
+      "gated": true,
+      "minVramGb": null,
+      "testedVramGb": [24],
+      "minComfy": "0.48.0"
+    },
+    {
       "id": "hidream-o1",
       "name": "HiDream O1",
       "about": "Large, finely detailed pictures. Comes with a prompt writer and a refiner.",
@@ -523,6 +551,7 @@
       "moss-image",
       "krea-2-turbo",
       "ideogram-4",
+      "ideogram-4-6",
       "hidream-o1",
       "ernie-image-turbo",
       "ming-image-0-2-design",
