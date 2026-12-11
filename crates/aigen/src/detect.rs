@@ -280,6 +280,13 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
                     (m.steps, m.cfg) = (4, 1.0);
                 }
             }
+            // With Ideogram's prompt-writing LoRA on the server, prompts are rewritten as the
+            // captions the model was trained on, as ComfyUI's templates do by default.
+            Family::Ideogram46 => {
+                if let Some(lora) = get("loras").iter().find(|l| crate::model::writes_prompts(l)) {
+                    m.enhancer = lora.clone();
+                }
+            }
             Family::Flux2 => {
                 (m.steps, m.cfg, m.guidance) = (20, 1.0, 4.0);
                 m.clip = "mistral_3_small_flux2_bf16.safetensors".into();
@@ -745,6 +752,14 @@ mod tests {
         // The listed model is the same model as the file the server has.
         let listed = Family::Ideogram46.preset();
         assert!(found.iter().any(|m| same_variant(&listed, m)));
+        // Without Ideogram's prompt-writing LoRA the prompt goes in as typed; with it on the
+        // server, 4.6 rewrites prompts with it (and Ideogram 4, which can't, doesn't).
+        assert!(found.iter().all(|m| m.enhancer.is_empty()));
+        let writer = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors";
+        f.entry("loras".into()).or_default().extend(["some_style.safetensors".into(), writer.into()]);
+        let found = detect(&f);
+        assert!(found.iter().filter(|m| m.family == Family::Ideogram46).all(|m| m.enhancer == writer));
+        assert!(found.iter().filter(|m| m.family != Family::Ideogram46).all(|m| m.enhancer != writer));
     }
 
     #[test]

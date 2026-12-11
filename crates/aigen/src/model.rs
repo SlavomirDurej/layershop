@@ -635,6 +635,15 @@ pub const IDEOGRAM_46_UNET: &str = "ideogram_4.6_int8_convrot.safetensors";
 /// schedule whose mean is `mu` plus `alpha` times the log of the pixel count over 512².
 pub const IDEOGRAM_46_SCHEDULE: (f64, f64, f64) = (1.25, 2.25, 0.25);
 
+/// Is the LoRA in `file` Ideogram 4.6's prompt writer (`qwen3vl_8b_ideogram_4.6_magic_prompt_lora_…`
+/// as Ideogram publishes it)? It changes the text encoder so that it writes captions, and does
+/// nothing to the picture as an image model's LoRA: it belongs in Ideogram 4.6's
+/// [`Model::enhancer`].
+pub fn writes_prompts(file: &str) -> bool {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file).to_ascii_lowercase();
+    ["magic_prompt", "magic-prompt", "magicprompt"].iter().any(|n| name.contains(n))
+}
+
 /// SenseNova U1.6's checkpoint as ComfyUI's templates name it, and its 8-step LoRA.
 pub const SENSENOVA_CHECKPOINT: &str = "sensenova_u1.6_8b_mot_int8_convrot.safetensors";
 pub const SENSENOVA_TURBO_LORA: &str = "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors";
@@ -750,7 +759,9 @@ pub struct Model {
     pub loras: Vec<Lora>,
     /// HiDream O1, text to image: a text encoder that can write (Gemma 4, `models/text_encoders`).
     /// It rewrites the prompt as the one descriptive paragraph the model was trained on before
-    /// the picture is rendered. Empty: the prompt goes in as typed.
+    /// the picture is rendered. Ideogram 4.6, text to image and edits: Ideogram's prompt-writing
+    /// LoRA (`models/loras`, [`writes_prompts`]), which rewrites the prompt as the caption the
+    /// model was trained on. Empty: the prompt goes in as typed.
     pub enhancer: String,
     /// HiDream O1, text to image: the Z-Image Turbo files (diffusion model, text encoder, VAE)
     /// that go over the result once more at `refine_strength` (a denoise, 0..=1), which gives

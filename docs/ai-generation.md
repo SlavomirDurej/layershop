@@ -1054,9 +1054,27 @@ it shares.
 - Before any 4.6 job PhotoCraft asks the server for `Ideogram46MagicPrompt`
   (`GET /object_info/…`), a node only ComfyUI 0.48 and later have. On an older server the job is
   refused in words, saying to update the engine, before anything is sent.
-- ComfyUI's template can also rewrite the instruction with Ideogram's prompt-writing LoRA on
-  the text encoder (`Ideogram46MagicPrompt`, about 9 s more per edit). PhotoCraft doesn't use it
-  yet: in a test it helped an edit that named the wrong object only in part.
+- **Prompt writer** (creating and editing; its settings' *Prompt writer*, Ideogram's
+  prompt-writing LoRA `qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16` in `models/loras`, from
+  ideogram-ai/Ideogram-4.6-dev-Comfy). As in ComfyUI's two 4.6 templates: a Load LoRA node puts
+  it on the text encoder alone (model strength 0, text encoder strength 1),
+  `Ideogram46MagicPrompt` rewrites the prompt with that encoder as the JSON caption the model
+  was trained on (seed the picture's, at most 8192 tokens, temperature 0.7, top k 20, top p
+  0.8), and the caption is encoded by the text encoder without the LoRA. Creating, it is given
+  the size asked for (it frames the caption for its shape); editing, the pictures in the order
+  `ReferenceMultiLatent` gets them, the one edited first, which it reads. A prompt that is
+  already a JSON caption (Regions, or typed) goes in as typed, as does a repaint or a restyle
+  from the Create tab, which the templates don't cover. The prompt you typed is what the layer
+  records. Manage Models › Scan Server sets it when the file is on the server; *(none)* sends
+  the prompt as typed, which keeps exact wording and colour codes. The panel shows "Rewriting
+  the prompt…" while it runs.
+- On 2026-12-11 (ComfyUI 0.48, RTX 4090, seed 42), "poster for a jazz night called Blue Hour"
+  without the writer gave a crowded poster with garbled small print. With it the poster was
+  clean and well set, with readable lines the writer added on its own (a date, a venue, a
+  price). The writer took 21 s the first time and is cached while the prompt and seed stay.
+- Given the prompt-writing LoRA as an ordinary LoRA (the panel's LoRAs, a model's LoRA list or
+  Speed LoRA), a job is refused in words, naming the file and where it belongs: on the image
+  model it would change nothing. The model settings mark it in a LoRA list too.
 
 **HiDream O1** follows ComfyUI's two HiDream O1 templates (2026-10-12):
 
@@ -1466,7 +1484,8 @@ offers **Set Up Local AI…** instead.
 
 A prompt Enhance wrote is not rewritten again inside the image workflow: the panel passes
 `ai.generate {"enhanced": true}` while the prompt is the enhanced one (typing in it makes it the
-user's again), and a model with a prompt writer of its own (HiDream O1) then leaves it as it is.
+user's again), and a model with a prompt writer of its own (HiDream O1, Ideogram 4.6) then leaves it as it
+is.
 
 Words the user quoted (text to be drawn) keep their quotes: a model that kept the words but
 dropped the quotes has them put back (`enhance::keep_quotes`, for every service).

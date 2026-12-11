@@ -451,7 +451,13 @@ fn build(model: &Model, job: &Job, inpaint: Option<&Inpaint<'_>>) -> Result<Valu
         (positive, negative)
     } else {
         let prompt = if inpaint.is_none() { prompt_for(model, job) } else { job.prompt.clone() };
-        text = if polished { enhanced(&mut g, model, job, &prompt) } else { json!(prompt) };
+        text = if polished {
+            enhanced(&mut g, model, job, &prompt)
+        } else if f == Family::Ideogram46 && inpaint.is_none() {
+            ideogram_46_written(&mut g, model, job, (&unet, &clip), &prompt, Some((job.width, job.height)), &[])
+        } else {
+            json!(prompt)
+        };
         let positive = g.node("CLIPTextEncode", json!({"text": text, "clip": clip}));
         // Without classifier-free guidance the negative prompt is never evaluated: a zeroed
         // conditioning saves encoding it. Ideogram 4's negative model takes one, too.
@@ -550,6 +556,33 @@ fn enhanced(g: &mut Graph, model: &Model, job: &Job, prompt: &str) -> Link {
     write(g, file, ENHANCER_SYSTEM, &json!(prompt), 512, job.seed)
 }
 
+/// `prompt` as Ideogram 4.6's prompt writer rewrites it ([`Model::enhancer`], Ideogram's
+/// prompt-writing LoRA), or as it is without one. As ComfyUI's Ideogram 4.6 templates do it: the
+/// LoRA is put on the text encoder alone (`unet` is passed through unchanged), the encoder so
+/// changed writes the caption the model was trained on, and the caption is encoded by the text
+/// encoder without the LoRA. A picture made from a prompt gives the writer its `size` (only the
+/// aspect ratio counts); an edit gives it the `pictures`, the one edited first, which it reads.
+/// A caption already in Ideogram's JSON form (layout regions, or typed) goes in as it is.
+fn ideogram_46_written(g: &mut Graph, model: &Model, job: &Job, (unet, clip): (&Link, &Link), prompt: &str, size: Option<(u32, u32)>, pictures: &[Link]) -> Link {
+    let file = model.enhancer.trim();
+    if file.is_empty() || prompt.trim_start().starts_with('{') {
+        return json!(prompt);
+    }
+    let lora = g.add("LoraLoader", json!({"model": unet, "clip": clip, "lora_name": file, "strength_model": 0.0, "strength_clip": 1.0}));
+    // The template's settings, which its tooltip calls the LoRA's own sampling settings.
+    let mut inputs = json!({
+        "clip": [lora, 1], "prompt": prompt, "seed": job.seed, "max_length": 8192,
+        "temperature": 0.7, "top_k": 20, "top_p": 0.8,
+    });
+    if let Some((width, height)) = size {
+        (inputs["width"], inputs["height"]) = (json!(width), json!(height));
+    }
+    for (i, picture) in pictures.iter().enumerate() {
+        inputs[format!("images.image{}", i + 1)] = picture.clone();
+    }
+    g.node("Ideogram46MagicPrompt", inputs)
+}
+
 /// A text model in `file` (a text encoder that can write: Gemma 4, Qwen3) loaded and told to
 /// answer `prompt` following `system`, without thinking first, in at most `max_length` tokens
 /// (ComfyUI's Load CLIP and Generate Text nodes). Returns the text it writes.
@@ -602,6 +635,20 @@ fn refined(g: &mut Graph, model: &Model, job: &Job, image: &Link, text: &Value) 
 /// shift), the text encoder and the VAE.
 fn loaders(g: &mut Graph, model: &Model, job: &Job) -> Result<(Link, Link, Link)> {
     let f = model.family;
+    // Ideogram 4.6's prompt-writing LoRA does nothing to a picture: say so, rather than render as
+    // if it had been used.
+    let speed = Some(model.lora.trim());
+    let chosen = job.loras.iter().take(crate::MAX_LORAS).filter(|l| model.takes_loras() && l.strength != 0.0).map(|l| l.file.trim());
+    if let Some(file) = speed.into_iter().chain(chosen).find(|file| crate::model::writes_prompts(file)) {
+        let fix = if f == Family::Ideogram46 {
+            "remove it from the LoRAs and choose it as the Prompt writer in this model's settings (Preferences › Generative AI)"
+        } else {
+            "remove it from the LoRAs: it is for Ideogram 4.6, whose settings take it as the Prompt writer"
+        };
+        return Err(Error::Config(format!(
+            "{file} is Ideogram 4.6's prompt-writing LoRA: it rewrites the prompt and does nothing to the picture as a LoRA. To use it, {fix}"
+        )));
+    }
     let (mut unet, mut clip, vae) = if model.loads_checkpoint() {
         let id = g.add("CheckpointLoaderSimple", json!({"ckpt_name": file(&model.checkpoint, "a checkpoint file", model)?}));
         (json!([id, 0]), json!([id, 1]), json!([id, 2]))
@@ -886,8 +933,10 @@ fn build_edit(model: &Model, job: &Job, edit: &Edit<'_>) -> Result<Value> {
             // ComfyUI's Ideogram 4.6 Image Edit template: the pictures, image 1 the one edited,
             // are encoded and added to the prompt's conditioning at their own size, and the
             // latent to sample is image 1's size, which is the size asked for. Sampled without
-            // guidance ([`sample`]): there is no negative side.
-            let text = g.node("CLIPTextEncode", json!({"text": job.prompt, "clip": clip}));
+            // guidance ([`sample`]): there is no negative side. The prompt writer reads the same
+            // pictures in the same order.
+            let written = ideogram_46_written(&mut g, model, job, (&unet, &clip), &job.prompt, None, &pictures);
+            let text = g.node("CLIPTextEncode", json!({"text": written, "clip": clip}));
             let mut inputs = json!({"positive": text, "vae": vae, "resolution": "keep resolution"});
             for (i, picture) in pictures.iter().enumerate() {
                 inputs[format!("images.image{i}")] = picture.clone();
@@ -1575,6 +1624,64 @@ mod tests {
         let five: Vec<String> = (0..5).map(|i| format!("r{i}.png")).collect();
         assert!(edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: None, shown: None, references: &five[..4] }).is_ok());
         assert!(edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: None, shown: None, references: &five }).is_err());
+    }
+
+    #[test]
+    fn ideogram_4_6_prompt_writer_rewrites_with_the_lora_and_encodes_without_it() {
+        let writer = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors";
+        let m = Model { enhancer: writer.into(), ..Family::Ideogram46.preset() };
+        let linked = |w: &Value, link: &Value| w[link[0].as_str().unwrap()].clone();
+        let encoder = |w: &Value| json!([w.as_object().unwrap().iter().find(|(_, n)| n["class_type"] == "CLIPLoader").unwrap().0, 0]);
+        let check = |w: &Value| -> Value {
+            assert_well_formed(w);
+            let write = node(w, "Ideogram46MagicPrompt").clone();
+            // The writer reads the prompt through the LoRA, on the text encoder alone.
+            let lora = linked(w, &write["inputs"]["clip"]);
+            assert_eq!((lora["class_type"].as_str(), lora["inputs"]["lora_name"].as_str()), (Some("LoraLoader"), Some(writer)));
+            assert!(lora["inputs"]["strength_model"] == 0.0 && lora["inputs"]["strength_clip"] == 1.0, "{lora}");
+            assert_eq!(write["inputs"]["prompt"], "a red frog");
+            // What is encoded is the caption it writes, by the encoder without the LoRA.
+            let text = nodes_with(w, "CLIPTextEncode").into_iter().find(|n| n["inputs"]["text"].is_array()).expect("an encoded caption");
+            assert_eq!(linked(w, &text["inputs"]["text"])["class_type"], "Ideogram46MagicPrompt");
+            assert_eq!(text["inputs"]["clip"], encoder(w));
+            // The image model is not given the LoRA.
+            assert!(!nodes_with(w, "LoraLoaderModelOnly").iter().any(|n| n["inputs"]["lora_name"] == writer));
+            write
+        };
+        // Created: the writer frames the caption for the size asked for.
+        let write = check(&workflow(&m, &job()).unwrap());
+        assert_eq!((&write["inputs"]["width"], &write["inputs"]["height"]), (&json!(1024), &json!(768)));
+        // Edited: it reads the pictures, the one edited first, in the order the model gets them.
+        let refs = ["hat.png".to_string()];
+        let w = edit_workflow(&m, &job(), &Edit { image: "picture.png", mask: None, shown: None, references: &refs }).unwrap();
+        let write = check(&w);
+        let given = &node(&w, "ReferenceMultiLatent")["inputs"];
+        assert_eq!((&write["inputs"]["images.image1"], &write["inputs"]["images.image2"]), (&given["images.image0"], &given["images.image1"]));
+        assert_eq!(linked(&w, &write["inputs"]["images.image1"])["inputs"]["image"], "picture.png");
+        // Without the writer, a layout's JSON caption, or a picture repainted from the Create
+        // tab, the prompt goes in as typed.
+        let verbatim = |w: &Value| !classes(w).iter().any(|c| c == "Ideogram46MagicPrompt" || c == "LoraLoader");
+        assert!(verbatim(&workflow(&Family::Ideogram46.preset(), &job()).unwrap()));
+        let caption = Job { prompt: r#"{"high_level_description":"a red frog"}"#.into(), ..job() };
+        assert!(verbatim(&workflow(&m, &caption).unwrap()));
+        assert!(verbatim(&inpaint_workflow(&m, &job(), &IMG2IMG).unwrap()));
+    }
+
+    #[test]
+    fn the_prompt_writing_lora_is_refused_as_an_image_lora() {
+        let writer = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors";
+        let added = Job { loras: vec![crate::LoraUse { file: writer.into(), strength: 1.0 }], ..job() };
+        for m in [Family::Ideogram46.preset(), Family::ZImage.preset()] {
+            let e = workflow(&m, &added).unwrap_err().to_string();
+            assert!(e.contains(writer) && e.contains("Prompt writer"), "{e}");
+            let as_speed = Model { lora: writer.into(), ..m.clone() };
+            assert!(workflow(&as_speed, &job()).unwrap_err().to_string().contains(writer));
+        }
+        // An edit refuses it as well; at strength 0 it is not used, so nothing is refused.
+        let refs: [String; 0] = [];
+        assert!(edit_workflow(&Family::Ideogram46.preset(), &added, &Edit { image: "p.png", mask: None, shown: None, references: &refs }).is_err());
+        let off = Job { loras: vec![crate::LoraUse { file: writer.into(), strength: 0.0 }], ..job() };
+        assert!(workflow(&Family::Ideogram46.preset(), &off).is_ok());
     }
 
     #[test]

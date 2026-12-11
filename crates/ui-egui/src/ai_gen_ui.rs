@@ -4384,6 +4384,24 @@ fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&
                     file_row(ui, m, key, title, folder("text_encoders"), false);
                 }
                 file_row(ui, m, "vae", "VAE", folder("vae"), false);
+                if family == Family::Ideogram46 {
+                    // Only the server's prompt-writing LoRAs: an image LoRA here would write nothing.
+                    let writers: Option<Vec<Value>> =
+                        folder("loras").map(|files| files.iter().filter(|f| f.as_str().is_some_and(photocraft_aigen::model::writes_prompts)).cloned().collect());
+                    file_row(ui, m, "enhancer", "Prompt writer", writers.as_ref(), true);
+                    ui.label("");
+                    ui.vertical(|ui| {
+                        ui.set_max_width(field_width(ui) + 8.0);
+                        ui.label(
+                            RichText::new(tr(
+                                "Ideogram's prompt-writing LoRA (qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16, in models/loras) rewrites the prompt as the detailed caption the model was trained on, for creating and editing; it adds a few seconds. None: the prompt goes in exactly as typed, best for exact wording and colour codes. A JSON caption always goes in as typed.",
+                            ))
+                            .color(t.text_faint)
+                            .size(11.0),
+                        );
+                    });
+                    ui.end_row();
+                }
                 if family == Family::QwenInpaint {
                     file_row(ui, m, "controlnet", "ControlNet", folder("controlnet"), false);
                 }

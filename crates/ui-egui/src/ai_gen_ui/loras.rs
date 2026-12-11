@@ -283,6 +283,24 @@ pub(super) fn library(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Opti
             .response
             .on_hover_text(tr("Many LoRAs only show their effect when the prompt has the words they were trained with (their page says which). These are added to the prompt the model is given, unless the prompt has them already"));
         ui.end_row();
+        if photocraft_aigen::model::writes_prompts(&lora.file) {
+            // Icon and words, not colour alone; generating with it refuses with the same advice.
+            ui.label("");
+            ui.horizontal_top(|ui| {
+                ui.set_max_width(width);
+                let (icon, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                crate::ai_widgets::paint_icon(ui, icon, "triangle-alert", 13.0, t.warning);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(tr("This is Ideogram 4.6's prompt-writing LoRA: it rewrites prompts and does nothing to the picture as a LoRA. Remove it here and choose it as the Prompt writer under Files."))
+                            .color(t.text)
+                            .size(11.0),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.end_row();
+        }
     }
     if let Some((from, to)) = moved {
         list.swap(from, to);
