@@ -712,6 +712,17 @@ A layer the model drew somewhere else, or redrew (its solid pixels differ from t
 than about 12% on average), keeps the model's pixels even with Keep the original pixels on: the
 result lists it under `redrawn`.
 
+**Shadows.** The model doesn't always do as asked with shadows: on some pictures it cuts the
+objects out hard and paints their shadows out of the background (a breakfast table, 2026-12-11).
+The layer's own pixels still have them, so PhotoCraft finds them. Near the objects, where the
+picture is darker than the model's background, that darkness is a cast shadow. It goes on the
+nearest object's layer, as a soft black shadow at that strength (shared smoothly between two
+objects where their shadows meet), and comes out of the background's pixels. The group still looks
+as the layer did, and each shadow now moves with its object. Brightness is compared over a small
+blur, so the model's slightly different texture averages out, and darkening of a few percent is
+taken as noise. An object the model drew with its own soft shadow keeps that one. The result lists
+the layers given a shadow under `shadows`.
+
 **Cost.** The tab shows an estimate before the run: each picture of the answer is billed (about
 $0.05 at 2K), with the picture sent and the model's thinking on top. A five-layer split at 2K was
 billed about $0.29 (2026-12-10). The result says what the split cost (`cost`).
@@ -1610,7 +1621,7 @@ Everything is a command (`photocraft-cli commands | grep '^ai\.'`):
 | `window.panel.aiGen.style {"style": id\|""}` → `{style}` / `window.panel.aiGen.batch {"count": 1..10}` → `{count}` | shell commands (the running app): choose the panel's style preset (`""`: No preset) / how many images Generate makes |
 | `ai.styles` → `{styles: [{id, name, group, groupName, description, prompt}], groups}` | the style presets `ai.generate`'s `style` takes, in the picker's order, with the sentence each adds |
 | `ai.generate {"prompt", "style"?: id, "count"?: 1..10, …}` | `style` adds that preset's sentence after the prompt (`modelPrompt` shows it; the layer keeps the id); `count` makes that many images, a layer each, in one undo step: the result's `layers` and `seeds` list them bottom to top, `layer` and `seed` are the last's, `cost` is their total, and `stopped` says why a batch ended early (the images made are kept) |
-| `ai.splitLayers {"layer"?, "layers"?: [names] or "a, b", "count"?: "auto"/3..6, "pixels"?: "original"/"model", "size"?: "1K"/"2K"}` → `{group, layers: [{id, name}], source, pixels, redrawn, cost}` | split a pixel layer into a filled background and one layer per object with Nano Banana 3 (a Gemini key; billed per picture), in a new group above the layer, which is hidden; a background job, one undo step. `window.panel.aiGen.split` opens the panel on the Split tab |
+| `ai.splitLayers {"layer"?, "layers"?: [names] or "a, b", "count"?: "auto"/3..6, "pixels"?: "original"/"model", "size"?: "1K"/"2K"}` → `{group, layers: [{id, name}], source, pixels, redrawn, shadows, cost}` | split a pixel layer into a filled background and one layer per object with Nano Banana 3 (a Gemini key; billed per picture), in a new group above the layer, which is hidden; a background job, one undo step. `window.panel.aiGen.split` opens the panel on the Split tab |
 | `ai.setup.probe` | what this machine has for local models: system, graphics card and memory, drives, an existing ComfyUI, whether the download hosts answer; and the rows the wizard's first screen shows. Changes nothing; a background job |
 | `ai.setup.manifest {"vramGb"?}` | what the setup can install: models with their files, sizes, licences, whether each is installed (`linked`: only because the user's own models folders have its files) and how it suits a card of that size; presets with shared files counted once |
 | `ai.setup.modelFolders` | the user's own models folders the installed engine reads. **Setting them (`folders`) is refused to agents**, like the rest of the setup |
@@ -1660,7 +1671,8 @@ as `ai.generate` names its params, so they can be passed straight back to it. In
   dots and the Preferences page).
 - Splitting into layers: `crates/aigen/src/split.rs` (the prompt and the request),
   `crates/engine-core/src/ai_split_cmds.rs` (`ai.splitLayers`: padding, placing, keeping the
-  original pixels), `crates/ui-egui/src/ai_gen_ui/split.rs` (the tab).
+  original pixels) and `ai_split_cmds/shadows.rs` (the shadows the model left out),
+  `crates/ui-egui/src/ai_gen_ui/split.rs` (the tab).
 - Upscaling: `crates/aigen/src/upscale.rs` (the models and workflows),
   `crates/engine-core/src/ai_upscale_cmds.rs` (`ai.upscale`, `ai.upscaleModels`,
   `ai.upscaleInstall`; tiling, and the two results), `crates/ui-egui/src/ai_gen_ui/upscale.rs`

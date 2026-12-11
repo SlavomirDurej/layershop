@@ -74,7 +74,7 @@ fn inspect(args: &[String]) -> Result<(), String> {
     let (w, h, a) = load(args.first().ok_or("missing the picture")?)?;
     let n = (w * h) as usize;
     let mut buckets = [0usize; 5];
-    for px in a.chunks_exact(4) {
+    for px in a.as_chunks::<4>().0 {
         let k = match px[3] {
             255 => 0,
             200..=254 => 1,
@@ -89,7 +89,7 @@ fn inspect(args: &[String]) -> Result<(), String> {
     if let Some(other) = args.get(1) {
         let (_, _, b) = load(other)?;
         let (mut sum, mut far, mut m) = (0.0f64, 0usize, 0usize);
-        for (p, q) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        for (p, q) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
             if p[3] == 255 && q[3] == 255 {
                 let d = (0..3).map(|c| f64::from((i16::from(p[c]) - i16::from(q[c])).unsigned_abs())).sum::<f64>() / 3.0;
                 sum += d;
@@ -107,7 +107,7 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("inspect") {
         return inspect(&args[1..]);
     }
-    // `crop x,y,w,h out.png a.png b.png …`: the same part of each, side by side.
+    // `crop x,y,w,h out.png a.png b.png …`: the same part of each, side by side, over light grey.
     if args.first().map(String::as_str) == Some("crop") {
         let r: Vec<u32> = args.get(1).ok_or("missing x,y,w,h")?.split(',').filter_map(|v| v.parse().ok()).collect();
         let [x, y, cw, ch] = r[..] else { return Err("x,y,w,h".into()) };
@@ -121,7 +121,9 @@ fn run() -> Result<(), String> {
             for j in 0..ch {
                 for i in 0..cw {
                     let at = (((y + j) * w + x + i) * 4) as usize;
-                    out[j as usize * stride + k * cw as usize + i as usize] = [0, 1, 2, 3].map(|c| f32::from(px[at + c]) / 255.0);
+                    let a = f32::from(px[at + 3]) / 255.0;
+                    let rgb = [0, 1, 2].map(|c| f32::from(px[at + c]) / 255.0 * a + 0.8 * (1.0 - a));
+                    out[j as usize * stride + k * cw as usize + i as usize] = [rgb[0], rgb[1], rgb[2], 1.0];
                 }
             }
         }

@@ -14,6 +14,8 @@
 //!   fill is shifted to meet the layer's pixels around it and fades into them, so it doesn't show
 //!   as a patch once an object is moved. A layer the model drew somewhere else, or redrew, keeps
 //!   its own pixels instead, and the result says so.
+//! - A cast shadow the model left off its object's layer is found in the picture and moved there
+//!   ([`shadows`]).
 //! - The answer is billed per picture; the result says what it cost.
 
 use photocraft_aigen::split::{self, Count};
@@ -28,6 +30,8 @@ use crate::ai_bg_cmds::{CLOUD_NAME, nano_banana_3};
 use crate::ai_cmds::{ai_error, bad, opaque_png, picture_pixels, settings, transport};
 use crate::commands::{CommandSpec, layer_param};
 use crate::{EngineError, Result, Session};
+
+mod shadows;
 
 pub const CMD: &str = "ai.splitLayers";
 pub const LABEL: &str = "AI Split into Layers";
@@ -74,11 +78,12 @@ struct Plan {
     mode: Pixels,
 }
 
-/// A layer the job made: its pixels, and whether they are the model's only because it drew
-/// that layer somewhere else or redrew it.
+/// A layer the job made: its pixels, whether they are the model's only because it drew that
+/// layer somewhere else or redrew it, and whether it was given the shadow the model left out.
 struct Made {
     surface: Surface,
     redrawn: bool,
+    shadow: bool,
 }
 
 struct Done {
@@ -324,8 +329,56 @@ fn surface_of(pixels: &[[f32; 4]], area: Rect, format: PixelFormat) -> Surface {
     surface
 }
 
-/// The work: send, read every picture, and make the layers from the front back (each knows what
-/// covers it), then the background.
+/// `cover` with `drawn` (an object's layer) laid over it.
+fn cover_with(cover: &mut [f32], drawn: &[[f32; 4]]) {
+    for (cover, px) in cover.iter_mut().zip(drawn) {
+        *cover = 1.0 - (1.0 - *cover) * (1.0 - px[3].clamp(0.0, 1.0));
+    }
+}
+
+/// The `original` pixels with the shadows found taken out where nothing covers them (`total`):
+/// what the background keeps, the shadows being on their objects' layers now.
+fn lift(original: &mut [[f32; 4]], found: &shadows::Shadows, total: &[f32]) {
+    for (i, o) in original.iter_mut().enumerate() {
+        if total[i] >= CLEAR.1 {
+            continue;
+        }
+        let a = found.all(i);
+        if a > 0.0 {
+            for v in o.iter_mut().take(3) {
+                *v = (*v / (1.0 - a)).min(1.0);
+            }
+        }
+    }
+}
+
+/// Object `k`'s layer (`pixels`; `drawn` as the model drew it) over its shadow, where the
+/// shadow falls on the background and not on the other objects (`total` the cover of all of
+/// them). Whether it has one.
+fn cast(pixels: &mut [[f32; 4]], drawn: &[[f32; 4]], found: &shadows::Shadows, k: usize, total: &[f32]) -> bool {
+    let mut any = false;
+    for (i, p) in pixels.iter_mut().enumerate() {
+        let a = found.of(i, k);
+        if a < 0.004 {
+            continue;
+        }
+        let mine = drawn[i][3].clamp(0.0, 1.0);
+        let others = if mine < 0.999 { (1.0 - (1.0 - total[i]) / (1.0 - mine)).clamp(0.0, 1.0) } else { 0.0 };
+        let s = a * (1.0 - smoothstep(CLEAR, others));
+        if s <= 0.0 {
+            continue;
+        }
+        any |= s > 0.05;
+        let out = p[3] + s * (1.0 - p[3]);
+        if out > 1e-6 {
+            *p = [p[0] * p[3] / out, p[1] * p[3] / out, p[2] * p[3] / out, out];
+        }
+    }
+    any
+}
+
+/// The work: send, read every picture, find the shadows the model left behind, and make the
+/// layers from the front back (each knows what covers it), then the background.
 fn work(transport: &dyn photocraft_aigen::Transport, plan: &Plan, ctx: &crate::jobs::JobCtx) -> Result<Done> {
     let control = Control { cancelled: &|| ctx.cancelled(), progress: &|f, m| ctx.progress(0.05 + f * 0.8, m), sleep: &|d| std::thread::sleep(d) };
     ctx.progress(0.01, "Preparing the picture\u{2026}");
@@ -335,29 +388,55 @@ fn work(transport: &dyn photocraft_aigen::Transport, plan: &Plan, ctx: &crate::j
     ctx.check()?;
     ctx.progress(0.86, "Placing the layers\u{2026}");
     let area = plan.area;
-    let original = picture_pixels(&plan.pixels, area, (area.width(), area.height()))?;
+    let mut original = picture_pixels(&plan.pixels, area, (area.width(), area.height()))?;
     let size = (area.width() as usize, area.height() as usize);
-    let mut above = vec![0.0f32; original.len()];
-    let mut made = Vec::with_capacity(answer.layers.len());
-    for (k, bytes) in answer.layers.iter().enumerate().rev() {
-        ctx.check()?;
-        let drawn = answer_layer(bytes, plan.padded, area)?;
-        if drawn.len() != original.len() {
+    let n = original.len();
+    let count = answer.layers.len();
+    let layer = |k: usize| -> Result<Vec<[f32; 4]>> {
+        let drawn = answer_layer(&answer.layers[k], plan.padded, area)?;
+        if drawn.len() != n {
             return Err(EngineError::Other(format!("{CLOUD_NAME}'s answer could not be placed on the layer")));
         }
+        Ok(drawn)
+    };
+
+    // First the objects as drawn: where they are, and whether they have their shadows.
+    let grid = shadows::Grid::new(size);
+    let mut total = vec![0.0f32; n];
+    let mut objects: Vec<Option<shadows::Object>> = (0..count).map(|_| None).collect();
+    for (k, object) in objects.iter_mut().enumerate().skip(1) {
+        ctx.check()?;
+        let drawn = layer(k)?;
+        *object = Some(shadows::object(&grid, &drawn));
+        cover_with(&mut total, &drawn);
+    }
+    ctx.check()?;
+    let found = shadows::found(&grid, &original, &layer(0)?, &total, &objects);
+
+    let mut above = vec![0.0f32; n];
+    let mut made = Vec::with_capacity(count);
+    for k in (0..count).rev() {
+        ctx.check()?;
+        let drawn = layer(k)?;
         let object = k > 0;
         let mut covered: Vec<f32> = above.iter().map(|&c| smoothstep(CLEAR, c)).collect();
         if !object {
             let r = ((size.0.min(size.1) as f32 * FEATHER).round() as usize).max(1);
             covered = feathered(&covered, size, r);
-        }
-        let (pixels, redrawn) = blended(&drawn, &original, &covered, object, plan.mode, size);
-        if object {
-            for (cover, px) in above.iter_mut().zip(&drawn) {
-                *cover = 1.0 - (1.0 - *cover) * (1.0 - px[3].clamp(0.0, 1.0));
+            // The objects are made: the background takes the picture without their shadows.
+            if let Some(found) = &found {
+                lift(&mut original, found, &total);
             }
         }
-        made.push(Made { surface: surface_of(&pixels, area, plan.format), redrawn });
+        let (mut pixels, redrawn) = blended(&drawn, &original, &covered, object, plan.mode, size);
+        let mut shadow = false;
+        if object {
+            if let Some(found) = &found {
+                shadow = cast(&mut pixels, &drawn, found, k, &total);
+            }
+            cover_with(&mut above, &drawn);
+        }
+        made.push(Made { surface: surface_of(&pixels, area, plan.format), redrawn, shadow });
     }
     made.reverse();
     Ok(Done { layers: made, cost: answer.cost })
@@ -455,6 +534,7 @@ fn split_layers(s: &mut Session, p: &Value) -> Result<Value> {
 fn place(s: &mut Session, source: LayerId, name: &str, named: &[String], mode: Pixels, done: Done) -> Result<Value> {
     let names = layer_names(done.layers.len(), named);
     let redrawn: Vec<String> = done.layers.iter().zip(&names).filter(|(m, _)| m.redrawn).map(|(_, n)| n.clone()).collect();
+    let shadows: Vec<String> = done.layers.iter().zip(&names).filter(|(m, _)| m.shadow).map(|(_, n)| n.clone()).collect();
     let children: Vec<Layer> = done.layers.into_iter().zip(&names).map(|(m, n)| Layer::new(n.clone(), LayerContent::Raster(m.surface))).collect();
     let ids: Vec<LayerId> = children.iter().map(|l| l.id).collect();
     let group = s.edit(LABEL, |doc, active| {
@@ -474,6 +554,8 @@ fn place(s: &mut Session, source: LayerId, name: &str, named: &[String], mode: P
         "pixels": match mode { Pixels::Original => "original", Pixels::Model => "model" },
         // Layers that keep the model's pixels because it drew them somewhere else or redrew them.
         "redrawn": redrawn,
+        // Layers given the shadow the model left on the background, found in the picture.
+        "shadows": shadows,
         // US dollars billed, when the answer said.
         "cost": done.cost,
     }))
@@ -494,7 +576,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: LABEL,
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[str]|str? (what the layers are, back to front, at most 5: one layer each above the background; a string is split at commas and new lines; without it the model picks the main objects and the text),"count":"auto"|3..6="auto" (layers in all, the background included, when there is no list),"pixels":"original|model"="original" (original: each layer keeps the layer's own pixels where its object is solid and uncovered, so the group looks as the layer did; the model's pixels only at soft edges, shadows and what was hidden; model: the model's pixels everywhere),"size":"1K|2K"="2K" (the size the model draws at)} → {group,layers:[{id,name}] (bottom up: "Background (filled)" first),source,pixels,redrawn:[name] (layers that keep the model's pixels because it drew them elsewhere or redrew them),cost (USD billed, when the answer said)}: Nano Banana 3 in the cloud, with a Google Gemini key; billed per picture (about $0.29 for five layers at 2K). The layers go in a new group above the layer, which is hidden. A background job (cancellable, a minute or more), one undo step"##,
+        params: r##"{"layer":id?,"layers":[str]|str? (what the layers are, back to front, at most 5: one layer each above the background; a string is split at commas and new lines; without it the model picks the main objects and the text),"count":"auto"|3..6="auto" (layers in all, the background included, when there is no list),"pixels":"original|model"="original" (original: each layer keeps the layer's own pixels where its object is solid and uncovered, so the group looks as the layer did; the model's pixels only at soft edges, shadows and what was hidden; model: the model's pixels everywhere),"size":"1K|2K"="2K" (the size the model draws at)} → {group,layers:[{id,name}] (bottom up: "Background (filled)" first),source,pixels,redrawn:[name] (layers that keep the model's pixels because it drew them elsewhere or redrew them),shadows:[name] (layers given the cast shadow the model left out, found in the picture and taken off the background),cost (USD billed, when the answer said)}: Nano Banana 3 in the cloud, with a Google Gemini key; billed per picture (about $0.29 for five layers at 2K). The layers go in a new group above the layer, which is hidden. A background job (cancellable, a minute or more), one undo step"##,
         enabled: can_split,
         run: split_layers,
         journal: false,
