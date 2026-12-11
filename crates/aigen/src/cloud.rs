@@ -298,14 +298,24 @@ pub fn nano_banana_3_request(model: &Model, job: &Job, key: &str, timeout_second
 /// The first image in a Nano Banana 3 answer from the Interactions API (a `model_output` step's
 /// `image` content), and the answer's `usage` (the tokens billed) when it has one.
 pub fn parse_nano_banana_3(status: u16, body: &[u8]) -> Result<(Vec<u8>, Option<Value>)> {
+    let (images, usage) = parse_nano_banana_3_images(status, body)?;
+    let first = images.into_iter().next().ok_or_else(|| Error::BadResponse("Gemini returned no image".into()))?;
+    Ok((first, usage))
+}
+
+/// Every image in a Nano Banana 3 answer from the Interactions API, in the order it gave them (a
+/// layer split answers with several), and the answer's `usage` when it has one. An answer
+/// without an image is an error that says why, when the answer does.
+pub fn parse_nano_banana_3_images(status: u16, body: &[u8]) -> Result<(Vec<Vec<u8>>, Option<Value>)> {
     let v = json_of(Provider::Gemini, status, body)?;
     let usage = v.get("usage").filter(|u| u.is_object()).cloned();
     let steps = v.get("steps").and_then(Value::as_array);
     let outputs = || steps.into_iter().flatten().filter(|s| s.get("type").and_then(Value::as_str) == Some("model_output"));
     let content = || outputs().filter_map(|s| s.get("content").and_then(Value::as_array)).flatten();
-    let image = content().find(|c| c.get("type").and_then(Value::as_str) == Some("image")).and_then(|c| c.get("data")?.as_str());
-    if let Some(b64) = image {
-        return Ok((decode(b64, "Gemini")?, usage));
+    let images: Vec<&str> = content().filter(|c| c.get("type").and_then(Value::as_str) == Some("image")).filter_map(|c| c.get("data")?.as_str()).collect();
+    if !images.is_empty() {
+        let decoded = images.into_iter().map(|b64| decode(b64, "Gemini")).collect::<Result<Vec<_>>>()?;
+        return Ok((decoded, usage));
     }
     // No image: refused, failed, or the model answered in words.
     let state = v.get("status").and_then(Value::as_str).filter(|s| *s != "completed").map(|s| format!(" ({})", clip(s, 40)));

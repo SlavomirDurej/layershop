@@ -588,6 +588,17 @@ fn target_layer<'a>(s: &'a Session, p: &Value) -> Result<(&'a Layer, Rect)> {
     Ok((layer, area))
 }
 
+/// Nano Banana 3 with its settings in the model list (its size), else the preset's, and the
+/// Gemini key it needs.
+pub(crate) fn nano_banana_3(s: &Session) -> Result<(Model, String)> {
+    let key = s.ai.key(Provider::Gemini);
+    if key.trim().is_empty() {
+        return Err(EngineError::Other(format!("{CLOUD_NAME} needs a Google Gemini API key (Preferences \u{203a} Generative AI)")));
+    }
+    let model = settings(s).models.iter().find(|m| m.is_nano_banana_3()).cloned();
+    Ok((model.unwrap_or_else(|| Model::cloud(Provider::Gemini, CLOUD_NAME, "gemini-nano-banana-3", true)), key))
+}
+
 fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
     let model_id = p.get("model").map_or(Some(bg_removal::DEFAULT_MATTE), Value::as_str).unwrap_or("?");
     let local = if model_id == CLOUD {
@@ -612,15 +623,8 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
     let cutter = match local {
         Some(model) => Cutter::Local(model),
         None => {
-            let key = s.ai.key(Provider::Gemini);
-            if key.trim().is_empty() {
-                return Err(EngineError::Other(format!("{CLOUD_NAME} needs a Google Gemini API key (Preferences \u{203a} Generative AI)")));
-            }
-            let ai = settings(s);
-            // Its settings in the model list (its size), else the preset's.
-            let model = ai.models.iter().find(|m| m.is_nano_banana_3()).cloned();
-            let model = model.unwrap_or_else(|| Model::cloud(Provider::Gemini, CLOUD_NAME, "gemini-nano-banana-3", true));
-            Cutter::Cloud { model: Box::new(model), key, timeout_seconds: ai.timeout_seconds }
+            let (model, key) = nano_banana_3(s)?;
+            Cutter::Cloud { model: Box::new(model), key, timeout_seconds: settings(s).timeout_seconds }
         }
     };
     let model_id = match &cutter {

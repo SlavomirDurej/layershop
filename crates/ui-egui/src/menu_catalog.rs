@@ -342,6 +342,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Layer Mask"], "Enable Layer Mask", None, "layer.layerMask.enabled"),
     (&["Layer", "Layer Mask"], "Link Layer Mask", None, "layer.layerMask.linked"),
     (&["Layer"], "Mask All Objects", None, "layer.maskAllObjects"),
+    (&["Layer"], "AI Split into Layers…", None, "window.panel.aiGen.split"),
     (&["Layer", "Vector Mask"], "Reveal All", None, "layer.vectorMask.revealAll"),
     (&["Layer", "Vector Mask"], "Hide All", None, "layer.vectorMask.hideAll"),
     (&["Layer", "Vector Mask"], "Current Path", None, "layer.vectorMask.currentPath"),

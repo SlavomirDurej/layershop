@@ -87,10 +87,12 @@ pub enum EditTask {
     RemoveBg,
     /// The layer or the whole image is made larger by a model ([`upscale`]): no prompt.
     Upscale,
+    /// The layer is taken apart into layers by Nano Banana 3 ([`split`]): no prompt.
+    Split,
 }
 
 impl EditTask {
-    pub const ALL: [EditTask; 4] = [EditTask::Change, EditTask::Restyle, EditTask::RemoveBg, EditTask::Upscale];
+    pub const ALL: [EditTask; 5] = [EditTask::Change, EditTask::Restyle, EditTask::RemoveBg, EditTask::Upscale, EditTask::Split];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -98,6 +100,7 @@ impl EditTask {
             EditTask::Restyle => "Restyle",
             EditTask::RemoveBg => "Remove BG",
             EditTask::Upscale => "Upscale",
+            EditTask::Split => "Split",
         }
     }
 
@@ -111,6 +114,7 @@ impl EditTask {
             }
             EditTask::RemoveBg => "Take the layer's background away on this computer: the main subject, what is selected, or what you describe or click",
             EditTask::Upscale => "Make the layer or the whole image 2, 3 or 4 times larger on this computer, with detail a model adds",
+            EditTask::Split => "Take the layer apart into layers in the cloud with Nano Banana 3: a filled background and one layer for each object",
         }
     }
 }
@@ -161,6 +165,8 @@ pub struct AiGenUi {
     pub remove_bg: remove_bg::RemoveBgUi,
     /// Edit › Upscale: what grows, how much, and with which model.
     pub upscale: upscale::UpscaleUi,
+    /// Edit › Split: how many layers, or what they are.
+    pub split: split::SplitUi,
     /// Create: the prompt alone, or the scene laid out in regions (a model that takes them).
     pub create_task: CreateTask,
     /// Create › Regions: the region selected in the list and on the canvas.
@@ -271,6 +277,7 @@ impl Default for AiGenUi {
             task: EditTask::default(),
             remove_bg: remove_bg::RemoveBgUi::default(),
             upscale: upscale::UpscaleUi::default(),
+            split: split::SplitUi::default(),
             create_task: CreateTask::default(),
             region: None,
             regions: regions::RegionsUi::default(),
@@ -386,7 +393,7 @@ fn technique(ui: &AiGenUi, model: Option<&Model>) -> GenerationMode {
     match (ui.mode, ui.task) {
         (Mode::Create, _) => GenerationMode::Txt2img,
         // Remove BG has no generation of its own: the panel never asks for one on that tab.
-        (Mode::Edit, EditTask::Restyle | EditTask::RemoveBg | EditTask::Upscale) => GenerationMode::Img2img,
+        (Mode::Edit, EditTask::Restyle | EditTask::RemoveBg | EditTask::Upscale | EditTask::Split) => GenerationMode::Img2img,
         (Mode::Edit, EditTask::Change) => {
             let fill = match model.map_or((true, false), |m| (m.can_edit(), m.can_inpaint())) {
                 (true, true) => ui.method == Method::Fill,
@@ -409,7 +416,7 @@ fn tr(s: &str) -> &str {
 /// Menu ids handled here (live menu items): the panel's own commands. Window › AI Gen itself
 /// ([`PANEL`]) is the panel registry's (`panels::registry`, the `aiGen` panel).
 pub fn handles(id: &str) -> bool {
-    matches!(id, LOAD_PROMPT | BATCH_MENU) || id == enhance::ENHANCE_MENU || id == enhance::RESTORE_MENU || id == styles::STYLE_MENU || id == upscale::MENU
+    matches!(id, LOAD_PROMPT | BATCH_MENU) || id == enhance::ENHANCE_MENU || id == enhance::RESTORE_MENU || id == styles::STYLE_MENU || id == upscale::MENU || id == split::MENU
 }
 
 /// Whether the panel shows: in front in its group, or open in a flyout.
@@ -428,6 +435,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     }
     if id == upscale::MENU {
         return Some(upscale::open_for_image(app));
+    }
+    if id == split::MENU {
+        return Some(split::open(app));
     }
     if id == enhance::RESTORE_MENU {
         return Some(Ok(json!({"restored": enhance::restore(app)})));
@@ -641,15 +651,26 @@ fn mode_tabs(ui: &mut egui::Ui, mode: &mut Mode, enabled: bool) {
     });
 }
 
+/// The size of the task names under Edit, and the smallest they shrink to in a narrow dock.
+const TASK_TEXT: f32 = 11.5;
+const TASK_TEXT_MIN: f32 = 9.5;
+
 /// Edit's tasks, under the tabs: plain names, the one in front underlined, so the row reads as
 /// part of the tab above it and not as a second set of tabs.
 fn task_row(ui: &mut egui::Ui, task: &mut EditTask, enabled: bool) {
     let t = Tokens::get(ui.ctx());
-    let galleys: Vec<_> = EditTask::ALL.iter().map(|k| ui.painter().layout_no_wrap(tr(k.label()).to_owned(), crate::theme::medium(11.5), t.text)).collect();
-    // The names' padding narrows to fit a narrow dock; past that the row wraps.
-    let text: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let layout = |size: f32| -> Vec<_> { EditTask::ALL.iter().map(|k| ui.painter().layout_no_wrap(tr(k.label()).to_owned(), crate::theme::medium(size), t.text)).collect() };
+    let mut galleys = layout(TASK_TEXT);
+    // The names' padding narrows to fit a narrow dock, then their size a little; past that the
+    // row wraps.
     let gaps = 4.0 * (galleys.len().saturating_sub(1)) as f32;
-    let pad = ((ui.available_width() - text - gaps) / galleys.len().max(1) as f32).clamp(6.0, 16.0);
+    let width: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let fits = ui.available_width() - gaps - 2.0 * galleys.len() as f32;
+    if width > fits && width > 0.0 {
+        galleys = layout((TASK_TEXT * fits / width).floor().max(TASK_TEXT_MIN));
+    }
+    let text: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let pad = ((ui.available_width() - text - gaps - 1.0) / galleys.len().max(1) as f32).clamp(2.0, 16.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (k, galley) in EditTask::ALL.into_iter().zip(galleys) {
@@ -700,7 +721,7 @@ fn create_row(ui: &mut egui::Ui, task: &mut CreateTask, enabled: bool) -> bool {
 
 /// The running generation, if any.
 fn running(app: &PhotocraftApp) -> Option<JobInfo> {
-    app.session.jobs().into_iter().find(|j| j.command == GENERATE || j.command == remove_bg::CMD || j.command == upscale::CMD)
+    app.session.jobs().into_iter().find(|j| j.command == GENERATE || j.command == remove_bg::CMD || j.command == upscale::CMD || j.command == split::CMD)
 }
 
 /// Open Preferences on Generative AI › Manage Models with `model` selected for editing.
@@ -1885,6 +1906,11 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
     if upscale::tab_open(app) {
         let left = room.map(|r| r - (ui.cursor().top() - top));
         upscale::body(app, ui, job.as_ref(), left);
+        return;
+    }
+    if split::tab_open(app) {
+        let left = room.map(|r| r - (ui.cursor().top() - top));
+        split::body(app, ui, job.as_ref(), left);
         return;
     }
     let laying_out_tab = regions::in_front(app);
@@ -4908,6 +4934,7 @@ mod nodes;
 mod refs;
 pub mod regions;
 pub mod remove_bg;
+pub mod split;
 mod styles;
 pub mod upscale;
 #[cfg(test)]

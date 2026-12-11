@@ -676,6 +676,44 @@ The way a layer is sent (colours filled where it is empty, transparency taken fr
 the use of ComfyUI's built-in upscale nodes come from Daniel's upscale proposal (fork PR #13, by
 @danielveresbelgium), reused with his permission. Thank you, Daniel.
 
+## Splitting into layers (Edit › Split, Layer › AI Split into Layers)
+
+Takes the active pixel layer apart in the cloud with Nano Banana 3: a background with what stood
+on it painted out, and one layer for each object or piece of text, from the back to the front. The
+layers go in a new group above the layer, named after it, and the layer is hidden, not deleted. One
+undo takes it all away. It needs a Google Gemini key, and the picture is sent to Google.
+
+- **Layers** is how many, the background included: Auto (the model chooses, 3 to 6) or 3 to 6.
+- **What the layers are** lists the objects, back to front, separated by commas (at most five).
+  The model is asked for them in that order, and the layers get those names; without a list it
+  picks the main objects and the text, and they are named Object 1, Object 2, ….
+- **Keep the original pixels** (on by default): each object's layer keeps the layer's own pixels
+  where the object is solid and nothing in front of it covers it, and the background keeps them
+  wherever no object covers it. The model's pixels are used only at soft edges, in shadows and
+  for what was hidden. So the group looks as the layer did. Off, every layer has the model's
+  pixels, which it redraws a little.
+
+How it works. The layer is padded with grey to the nearest aspect ratio the model renders, and
+sent at 2K through the Interactions API as a lossless PNG with a transparent background asked for.
+The prompt follows Google's form for a split ("Decompose this image into N separate full-canvas
+registered layers: (1) the clean background…") and asks for each object's cast shadow on its own
+layer; without that, the background paints the shadows out and no layer has them. The answer is
+one picture for each layer, full size and in place. Each is stretched back over the padded area
+and cut to the layer. A split waits at least 300 seconds, whatever the timeout in Preferences says;
+in testing (2026-12-10) a five-layer split of 4 megapixels took 96 seconds.
+
+A layer the model drew somewhere else, or redrew (its solid pixels differ from the layer's by more
+than about 12% on average), keeps the model's pixels even with Keep the original pixels on: the
+result lists it under `redrawn`.
+
+**Cost.** The tab shows an estimate before the run: each picture of the answer is billed (about
+$0.05 at 2K), with the picture sent and the model's thinking on top. A five-layer split at 2K was
+billed about $0.29 (2026-12-10). The result says what the split cost (`cost`).
+
+`ai.splitLayers` takes `layer`, `layers` (a list, or a string split at commas), `count` ("auto" or
+3 to 6), `pixels` ("original" or "model") and `size` ("1K" or "2K"; 4K is not offered, since six
+4K pictures are more than an answer may hold).
+
 ## LoRAs
 
 A LoRA is a small file of changes to a model's weights that steers it to a style, a character or
@@ -1561,6 +1599,7 @@ Everything is a command (`photocraft-cli commands | grep '^ai\.'`):
 | `window.panel.aiGen.style {"style": id\|""}` → `{style}` / `window.panel.aiGen.batch {"count": 1..10}` → `{count}` | shell commands (the running app): choose the panel's style preset (`""`: No preset) / how many images Generate makes |
 | `ai.styles` → `{styles: [{id, name, group, groupName, description, prompt}], groups}` | the style presets `ai.generate`'s `style` takes, in the picker's order, with the sentence each adds |
 | `ai.generate {"prompt", "style"?: id, "count"?: 1..10, …}` | `style` adds that preset's sentence after the prompt (`modelPrompt` shows it; the layer keeps the id); `count` makes that many images, a layer each, in one undo step: the result's `layers` and `seeds` list them bottom to top, `layer` and `seed` are the last's, `cost` is their total, and `stopped` says why a batch ended early (the images made are kept) |
+| `ai.splitLayers {"layer"?, "layers"?: [names] or "a, b", "count"?: "auto"/3..6, "pixels"?: "original"/"model", "size"?: "1K"/"2K"}` → `{group, layers: [{id, name}], source, pixels, redrawn, cost}` | split a pixel layer into a filled background and one layer per object with Nano Banana 3 (a Gemini key; billed per picture), in a new group above the layer, which is hidden; a background job, one undo step. `window.panel.aiGen.split` opens the panel on the Split tab |
 | `ai.setup.probe` | what this machine has for local models: system, graphics card and memory, drives, an existing ComfyUI, whether the download hosts answer; and the rows the wizard's first screen shows. Changes nothing; a background job |
 | `ai.setup.manifest {"vramGb"?}` | what the setup can install: models with their files, sizes, licences, whether each is installed (`linked`: only because the user's own models folders have its files) and how it suits a card of that size; presets with shared files counted once |
 | `ai.setup.modelFolders` | the user's own models folders the installed engine reads. **Setting them (`folders`) is refused to agents**, like the rest of the setup |
@@ -1577,7 +1616,7 @@ the panel offers in its order.
 Settings live at `integrations.ai` (`prefs.get` / `prefs.set`), whatever the dialog calls the
 section; `edit.preferences.generativeAi` returns them, and in the app opens the dialog there. The panel's state is
 `ai_gen` in the UI state that `ui.inspect` returns: `mode` (`create` or `edit`), `task` (Edit's:
-`change` or `restyle`), `method` (`instruct` or `fill`, for a model that changes a picture both
+`change`, `restyle`, `removeBg`, `upscale` or `split`), `method` (`instruct` or `fill`, for a model that changes a picture both
 ways), `model` (Create and Restyle), `editModel` (Change), `strength`, `context`, `maskBrush`,
 `imgSource`, `imgStrength`, `editSource`, `editReferences`, `editQuality`, `prompt`, `alpha`,
 `seed`, `lastSeed`, `advanced`, `loras` (by model id: `[{file, strength, on}]`), `style` (the
@@ -1608,6 +1647,9 @@ as `ai.generate` names its params, so they can be passed straight back to it. In
   `crates/engine/src/ai_bg_cmds.rs` (`ai.removeBackground`, `ai.removeBackgroundModels`,
   `ai.removeBackgroundInstall`), `crates/ui-egui/src/ai_gen_ui/remove_bg.rs` (the tab, the canvas
   dots and the Preferences page).
+- Splitting into layers: `crates/aigen/src/split.rs` (the prompt and the request),
+  `crates/engine-core/src/ai_split_cmds.rs` (`ai.splitLayers`: padding, placing, keeping the
+  original pixels), `crates/ui-egui/src/ai_gen_ui/split.rs` (the tab).
 - Upscaling: `crates/aigen/src/upscale.rs` (the models and workflows),
   `crates/engine-core/src/ai_upscale_cmds.rs` (`ai.upscale`, `ai.upscaleModels`,
   `ai.upscaleInstall`; tiling, and the two results), `crates/ui-egui/src/ai_gen_ui/upscale.rs`

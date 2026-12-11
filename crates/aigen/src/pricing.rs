@@ -143,6 +143,20 @@ pub fn estimate(model: &Model, width: u32, height: u32) -> Option<Estimate> {
     Some(Estimate { low, high, approximate })
 }
 
+/// The thinking a Nano Banana 3 layer split is billed, in tokens: 4,500 to 5,400 in the
+/// five-layer splits measured (2026-12-10).
+const NANO_BANANA_3_SPLIT_THINKING: f64 = 5_000.0;
+
+/// What a Nano Banana 3 layer split into `layers` (fewest, most) images of `size` (`1K`, `2K`)
+/// is expected to cost: each image, the picture sent, and the thinking, which varies. A five-layer
+/// split at 2K was billed about $0.29.
+pub fn nano_banana_3_split_estimate(size: &str, layers: (u32, u32)) -> Estimate {
+    let image = nano_banana_3_image_tokens(size) * NANO_BANANA_3_IMAGE_OUTPUT / 1e6;
+    let fixed = nano_banana_3_image_tokens("1K") * NANO_BANANA_3_INPUT / 1e6 + NANO_BANANA_3_SPLIT_THINKING * NANO_BANANA_3_TEXT_OUTPUT / 1e6;
+    let (fewest, most) = (layers.0.min(layers.1), layers.0.max(layers.1));
+    Estimate { low: fixed + image * f64::from(fewest), high: fixed + image * f64::from(most), approximate: true }
+}
+
 fn tokens(v: Option<&Value>) -> f64 {
     v.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0).map_or(0.0, |n| n.min(1e12))
 }
@@ -308,6 +322,20 @@ mod tests {
             assert_eq!(nano_banana_3_billed(&junk), None, "{junk}");
         }
         assert!(nano_banana_3_billed(&json!({"total_output_tokens": 1e300})).unwrap().is_finite());
+    }
+
+    #[test]
+    fn a_layer_split_is_estimated_near_what_one_was_billed() {
+        // A five-layer 2K split as the API reported it (2026-12-10).
+        let usage = json!({"total_input_tokens": 1150, "total_output_tokens": 8400, "total_thought_tokens": 5000,
+            "output_tokens_by_modality": [{"modality": "image", "tokens": 8400}]});
+        let billed = nano_banana_3_billed(&usage).unwrap();
+        let five = nano_banana_3_split_estimate("2K", (5, 5));
+        assert!(five.approximate && (five.low - billed).abs() < billed * 0.1, "{five:?} against {billed}");
+        // Not knowing how many layers, the range holds the fewest and the most.
+        let auto = nano_banana_3_split_estimate("2K", (6, 3));
+        assert!(auto.low < five.low && five.high < auto.high);
+        assert!(nano_banana_3_split_estimate("1K", (5, 5)).low < five.low);
     }
 
     #[test]

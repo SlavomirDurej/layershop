@@ -12,6 +12,7 @@ mod actions_record;
 pub mod adjust_params;
 pub mod ai_bg_cmds;
 pub mod ai_upscale_cmds;
+pub mod ai_split_cmds;
 pub mod ai_cmds;
 pub mod ai_enhance_cmds;
 pub mod ai_nodes;

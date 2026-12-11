@@ -31,6 +31,7 @@ pub mod nodes;
 pub mod pricing;
 mod run;
 pub mod size;
+pub mod split;
 pub mod style;
 pub mod upscale;
 mod ws;
