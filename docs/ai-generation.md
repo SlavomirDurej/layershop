@@ -693,6 +693,12 @@ undo takes it all away. It needs a Google Gemini key, and the picture is sent to
   for what was hidden. So the group looks as the layer did. Off, every layer has the model's
   pixels, which it redraws a little.
 
+The model repaints the whole background, a shade off from the picture (lighter, in testing). So
+that what it filled in doesn't show as a patch once an object is hidden or moved, the fill is
+shifted to meet the layer's own pixels around it (the difference there, spread smoothly across
+it) and fades into them over a few pixels past each object's outline. Its texture is the model's:
+a pattern, such as tiles, doesn't always continue exactly.
+
 How it works. The layer is padded with grey to the nearest aspect ratio the model renders, and
 sent at 2K through the Interactions API as a lossless PNG with a transparent background asked for.
 The prompt follows Google's form for a split ("Decompose this image into N separate full-canvas

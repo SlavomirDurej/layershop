@@ -13,9 +13,12 @@ const H: u32 = 40;
 
 /// A Google that splits what it is sent into a flat green background and, above it, the part of
 /// the picture inside a box (as shares of the picture) on transparency, answering at half the
-/// size it was sent. `paint` replaces that part's colour (a model that redrew the object).
+/// size it was sent. `paint` replaces that part's colour (a model that redrew the object);
+/// `tint` makes the background the picture lighter by that much everywhere, the object's part
+/// filled in perfectly (a model whose background is a shade off, as Nano Banana 3's was).
 struct FakeGoogle {
     paint: Option<[u8; 3]>,
+    tint: Option<u8>,
     sent: Mutex<Vec<Value>>,
 }
 
@@ -51,7 +54,11 @@ impl Transport for FakeGoogle {
         // The background: the picture, with the object painted out.
         let background: Vec<u8> = (0..w * h)
             .flat_map(|i| {
-                let [r, g, b] = if in_box(i) { FILL } else { sent_at(i) };
+                let [r, g, b] = match self.tint {
+                    Some(t) => sent_at(i).map(|v| v.saturating_add(t)),
+                    None if in_box(i) => FILL,
+                    None => sent_at(i),
+                };
                 [r, g, b, 255]
             })
             .collect();
@@ -122,7 +129,7 @@ fn inside_and_outside(s: &Session) -> ((i32, i32), (i32, i32)) {
 
 #[test]
 fn the_layers_go_in_a_group_above_and_keep_the_original_pixels() {
-    let google = Arc::new(FakeGoogle { paint: None, sent: Mutex::new(Vec::new()) });
+    let google = Arc::new(FakeGoogle { paint: None, tint: None, sent: Mutex::new(Vec::new()) });
     let mut s = session(&google);
     let e = s.execute("ai.splitLayers", json!({})).unwrap_err().to_string();
     assert!(e.contains("Gemini API key"), "{e}");
@@ -164,7 +171,7 @@ fn the_layers_go_in_a_group_above_and_keep_the_original_pixels() {
 
 #[test]
 fn the_answer_lands_where_it_was_drawn_through_the_padding() {
-    let google = Arc::new(FakeGoogle { paint: None, sent: Mutex::new(Vec::new()) });
+    let google = Arc::new(FakeGoogle { paint: None, tint: None, sent: Mutex::new(Vec::new()) });
     let mut s = with_key(&google);
     // The model's own pixels: what it drew over the picture it was sent, put back in place.
     let r = s.execute("ai.splitLayers", json!({"pixels": "model", "size": "1K"})).unwrap();
@@ -190,7 +197,7 @@ fn the_answer_lands_where_it_was_drawn_through_the_padding() {
 
 #[test]
 fn a_layer_the_model_redrew_keeps_its_pixels_and_says_so() {
-    let google = Arc::new(FakeGoogle { paint: Some([250, 0, 250]), sent: Mutex::new(Vec::new()) });
+    let google = Arc::new(FakeGoogle { paint: Some([250, 0, 250]), tint: None, sent: Mutex::new(Vec::new()) });
     let mut s = with_key(&google);
     let r = s.execute("ai.splitLayers", json!({"layers": ["sign"], "size": "1K"})).unwrap();
     assert_eq!(r["redrawn"], json!(["sign"]));
@@ -200,8 +207,26 @@ fn a_layer_the_model_redrew_keeps_its_pixels_and_says_so() {
 }
 
 #[test]
+fn the_fill_is_matched_to_the_picture_around_it() {
+    // The model's background is a shade lighter than the picture: its fill under the object
+    // would show as a lighter patch once the object is hidden.
+    let google = Arc::new(FakeGoogle { paint: None, tint: Some(24), sent: Mutex::new(Vec::new()) });
+    let mut s = with_key(&google);
+    let r = s.execute("ai.splitLayers", json!({"layers": "mug", "size": "1K"})).unwrap();
+    assert_eq!(r["redrawn"], json!([]));
+    let bg = r["layers"][0]["id"].as_u64().unwrap();
+    let ((ix, iy), (ox, oy)) = inside_and_outside(&s);
+    // Where nothing stood it is the layer's own; under the object it meets it.
+    assert!(near(rgba(&s, bg, ox, oy), original(ox, oy), 1.0 / 255.0));
+    for (dx, dy) in [(0, 0), (-4, 0), (4, 2)] {
+        let (x, y) = (ix + dx, iy + dy);
+        assert!(near(rgba(&s, bg, x, y), original(x, y), 0.03), "at {x},{y}: {:?} against {:?}", rgba(&s, bg, x, y), original(x, y));
+    }
+}
+
+#[test]
 fn bad_params_are_refused_and_nothing_is_sent() {
-    let google = Arc::new(FakeGoogle { paint: None, sent: Mutex::new(Vec::new()) });
+    let google = Arc::new(FakeGoogle { paint: None, tint: None, sent: Mutex::new(Vec::new()) });
     let mut s = with_key(&google);
     for p in [
         json!({"count": 9}),

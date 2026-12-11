@@ -10,8 +10,10 @@
 //! - By default the layers keep the original pixels ([`Pixels::Original`]): an object's layer
 //!   takes the layer's own pixels where the object is solid and nothing in front of it covers it,
 //!   and the background takes them wherever no object covers it. Only soft edges, shadows and
-//!   what was hidden are the model's. The group then looks like the layer did. A layer the model
-//!   drew somewhere else, or redrew, keeps its own pixels instead, and the result says so.
+//!   what was hidden are the model's. The group then looks like the layer did. The background's
+//!   fill is shifted to meet the layer's pixels around it and fades into them, so it doesn't show
+//!   as a patch once an object is moved. A layer the model drew somewhere else, or redrew, keeps
+//!   its own pixels instead, and the result says so.
 //! - The answer is billed per picture; the result says what it cost.
 
 use photocraft_aigen::split::{self, Count};
@@ -39,6 +41,11 @@ const CLEAR: (f32, f32) = (0.02, 0.1);
 const REDRAWN: f32 = 0.12;
 /// The fewest solid, uncovered pixels a layer needs for that comparison to say anything.
 const MIN_COMPARED: usize = 64;
+/// How far (a share of the layer's short side, blurred twice, so about twice this) the
+/// background's fill fades into the layer's own pixels around what stood on it.
+const FEATHER: f32 = 0.002;
+/// The background's colour correction is worked out on a grid at most this many cells across.
+const CORRECTION_CELLS: usize = 512;
 /// The grey the margins are padded with.
 const PAD: f32 = 0.5;
 
@@ -148,19 +155,131 @@ fn smoothstep((lo, hi): (f32, f32), v: f32) -> f32 {
 }
 
 /// How much of the original each pixel of a layer takes: `alpha` the layer's (`None` for the
-/// background, which is solid), `above` the cover in front of it.
-fn original_share(alpha: Option<f32>, above: f32) -> f32 {
-    alpha.map_or(1.0, |a| smoothstep(SOLID, a)) * (1.0 - smoothstep(CLEAR, above))
+/// background, which is solid), `covered` how much the layers in front hide it (0..=1).
+fn original_share(alpha: Option<f32>, covered: f32) -> f32 {
+    alpha.map_or(1.0, |a| smoothstep(SOLID, a)) * (1.0 - covered)
 }
 
-/// The layer from the model's picture `drawn` and the `original` pixels, `above` the cover of
-/// the layers in front of it; `object` is false for the background. A layer whose pixels where it
-/// takes the original's differ too much from them was drawn somewhere else, or redrawn: it keeps
-/// the model's.
-fn blended(drawn: &[[f32; 4]], original: &[[f32; 4]], above: &[f32], object: bool, mode: Pixels) -> (Vec<[f32; 4]>, bool) {
+/// A box blur of `v` (`w`×`h`) along rows (`across`) or columns, `r` pixels each way; the window
+/// is cut at the edges.
+fn blur_lines(v: &mut [f32], (w, h): (usize, usize), r: usize, across: bool) {
+    let (lines, len) = if across { (h, w) } else { (w, h) };
+    let index = |line: usize, k: usize| if across { line * w + k } else { k * w + line };
+    let mut prefix = vec![0.0f64; len + 1];
+    for line in 0..lines {
+        for k in 0..len {
+            prefix[k + 1] = prefix[k] + f64::from(v[index(line, k)]);
+        }
+        for k in 0..len {
+            let (lo, hi) = (k.saturating_sub(r), (k + r + 1).min(len));
+            v[index(line, k)] = ((prefix[hi] - prefix[lo]) / (hi - lo) as f64) as f32;
+        }
+    }
+}
+
+/// `covered` spread outward with a soft edge, about `2r` pixels: what the background's fill
+/// fades over into the layer's own pixels, so no seam runs along an object's outline.
+fn feathered(covered: &[f32], size: (usize, usize), r: usize) -> Vec<f32> {
+    let mut soft = covered.to_vec();
+    for _ in 0..2 {
+        blur_lines(&mut soft, size, r, true);
+        blur_lines(&mut soft, size, r, false);
+    }
+    soft.iter().zip(covered).map(|(s, c)| s.max(*c).min(1.0)).collect()
+}
+
+/// `grid` (`w`×`h`, values `v` with confidence `a` in 0..=1) with the gaps filled smoothly from
+/// the values around them: each coarser level averages the one below, and each level keeps its
+/// own values as far as it trusts them and takes the coarser level's (bilinear) for the rest.
+fn filled(v: &[[f32; 3]], a: &[f32], (w, h): (usize, usize)) -> Vec<[f32; 3]> {
+    if w <= 1 && h <= 1 {
+        return v.to_vec();
+    }
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let (mut cv, mut ca) = (vec![[0.0f32; 3]; cw * ch], vec![0.0f32; cw * ch]);
+    for y in 0..h {
+        for x in 0..w {
+            let (i, c) = (y * w + x, (y / 2) * cw + x / 2);
+            ca[c] += a[i];
+            for k in 0..3 {
+                cv[c][k] += a[i] * v[i][k];
+            }
+        }
+    }
+    for (value, weight) in cv.iter_mut().zip(ca.iter_mut()) {
+        if *weight > 0.0 {
+            *value = value.map(|s| s / *weight);
+        }
+        *weight = weight.min(1.0);
+    }
+    let coarse = filled(&cv, &ca, (cw, ch));
+    (0..w * h)
+        .map(|i| {
+            let up = bilinear(&coarse, (cw, ch), ((i % w) as f32 + 0.5) / 2.0 - 0.5, ((i / w) as f32 + 0.5) / 2.0 - 0.5);
+            let t = a[i];
+            [0, 1, 2].map(|k| v[i][k] * t + up[k] * (1.0 - t))
+        })
+        .collect()
+}
+
+/// `grid` (`w`×`h`) at the cell coordinates (`gx`, `gy`), bilinearly, clamped to its edges.
+fn bilinear(grid: &[[f32; 3]], (w, h): (usize, usize), gx: f32, gy: f32) -> [f32; 3] {
+    let (gx, gy) = (gx.clamp(0.0, (w - 1) as f32), gy.clamp(0.0, (h - 1) as f32));
+    let (x0, y0) = (gx.floor() as usize, gy.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (tx, ty) = (gx - x0 as f32, gy - y0 as f32);
+    let at = |x: usize, y: usize| grid[y * w + x];
+    [0, 1, 2].map(|k| {
+        let top = at(x0, y0)[k] * (1.0 - tx) + at(x1, y0)[k] * tx;
+        let bottom = at(x0, y1)[k] * (1.0 - tx) + at(x1, y1)[k] * tx;
+        top * (1.0 - ty) + bottom * ty
+    })
+}
+
+/// The model's background `drawn` shifted to meet the `original` where the background keeps the
+/// original's pixels (`share` near 1): the model paints what it fills lighter or in another tone
+/// than the picture around it, which shows once an object is hidden or moved. The difference
+/// where both are known, averaged over cells, is spread smoothly over the rest and added.
+fn matched_fill(drawn: &[[f32; 4]], original: &[[f32; 4]], share: impl Fn(usize) -> f32, (w, h): (usize, usize)) -> Vec<[f32; 4]> {
+    let cell = w.max(h).div_ceil(CORRECTION_CELLS).max(1);
+    let (gw, gh) = (w.div_ceil(cell), h.div_ceil(cell));
+    let (mut sum, mut n) = (vec![[0.0f64; 3]; gw * gh], vec![0usize; gw * gh]);
+    for (i, (d, o)) in drawn.iter().zip(original).enumerate() {
+        if share(i) > 0.99 && o[3] > 0.99 && d[3] > 0.99 {
+            let c = (i / w / cell) * gw + (i % w) / cell;
+            for k in 0..3 {
+                sum[c][k] += f64::from(o[k] - d[k]);
+            }
+            n[c] += 1;
+        }
+    }
+    // A cell is trusted fully once half its pixels are known.
+    let half = (cell * cell).div_ceil(2) as f32;
+    let v: Vec<[f32; 3]> = sum.iter().zip(&n).map(|(s, &n)| s.map(|s| if n > 0 { (s / n as f64) as f32 } else { 0.0 })).collect();
+    let a: Vec<f32> = n.iter().map(|&n| (n as f32 / half).min(1.0)).collect();
+    if a.iter().all(|a| *a == 0.0) {
+        return drawn.to_vec();
+    }
+    let shift = filled(&v, &a, (gw, gh));
+    drawn
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let s = bilinear(&shift, (gw, gh), ((i % w) as f32 + 0.5) / cell as f32 - 0.5, ((i / w) as f32 + 0.5) / cell as f32 - 0.5);
+            [(d[0] + s[0]).clamp(0.0, 1.0), (d[1] + s[1]).clamp(0.0, 1.0), (d[2] + s[2]).clamp(0.0, 1.0), d[3]]
+        })
+        .collect()
+}
+
+/// The layer from the model's picture `drawn` and the `original` pixels (`size` of them),
+/// `covered` how much the layers in front hide each pixel; `object` is false for the background.
+/// A layer whose pixels where it takes the original's differ too much from them was drawn
+/// somewhere else, or redrawn: it keeps the model's. Otherwise the background's fill is matched
+/// to the original around it.
+fn blended(drawn: &[[f32; 4]], original: &[[f32; 4]], covered: &[f32], object: bool, mode: Pixels, size: (usize, usize)) -> (Vec<[f32; 4]>, bool) {
     let share = |i: usize| match mode {
         Pixels::Model => 0.0,
-        Pixels::Original => original_share(object.then(|| drawn[i][3]), above[i]),
+        Pixels::Original => original_share(object.then(|| drawn[i][3]), covered[i]),
     };
     let (mut sum, mut n) = (0.0f64, 0usize);
     for (i, (d, o)) in drawn.iter().zip(original).enumerate() {
@@ -170,6 +289,13 @@ fn blended(drawn: &[[f32; 4]], original: &[[f32; 4]], above: &[f32], object: boo
         }
     }
     let redrawn = mode == Pixels::Original && n >= MIN_COMPARED && sum / n as f64 > f64::from(REDRAWN);
+    let matched;
+    let drawn = if !object && mode == Pixels::Original && !redrawn {
+        matched = matched_fill(drawn, original, share, size);
+        &matched[..]
+    } else {
+        drawn
+    };
     let out = drawn
         .iter()
         .zip(original)
@@ -210,6 +336,7 @@ fn work(transport: &dyn photocraft_aigen::Transport, plan: &Plan, ctx: &crate::j
     ctx.progress(0.86, "Placing the layers\u{2026}");
     let area = plan.area;
     let original = picture_pixels(&plan.pixels, area, (area.width(), area.height()))?;
+    let size = (area.width() as usize, area.height() as usize);
     let mut above = vec![0.0f32; original.len()];
     let mut made = Vec::with_capacity(answer.layers.len());
     for (k, bytes) in answer.layers.iter().enumerate().rev() {
@@ -219,7 +346,12 @@ fn work(transport: &dyn photocraft_aigen::Transport, plan: &Plan, ctx: &crate::j
             return Err(EngineError::Other(format!("{CLOUD_NAME}'s answer could not be placed on the layer")));
         }
         let object = k > 0;
-        let (pixels, redrawn) = blended(&drawn, &original, &above, object, plan.mode);
+        let mut covered: Vec<f32> = above.iter().map(|&c| smoothstep(CLEAR, c)).collect();
+        if !object {
+            let r = ((size.0.min(size.1) as f32 * FEATHER).round() as usize).max(1);
+            covered = feathered(&covered, size, r);
+        }
+        let (pixels, redrawn) = blended(&drawn, &original, &covered, object, plan.mode, size);
         if object {
             for (cover, px) in above.iter_mut().zip(&drawn) {
                 *cover = 1.0 - (1.0 - *cover) * (1.0 - px[3].clamp(0.0, 1.0));
