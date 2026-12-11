@@ -356,14 +356,14 @@ fn generate_comfy(transport: &dyn Transport, settings: &Settings, model: &Model,
     if model.family == crate::model::Family::MossImage && job.source.is_none() {
         render.prompt = comfy::moss_scaled(&job.prompt, (job.width, job.height), (width, height));
     }
+    if model.family == crate::model::Family::Ideogram46 {
+        needs_ideogram_46_nodes(transport, &base, model).map_err(|e| if let Error::Network(_) = e { unreachable(e) } else { e })?;
+    }
     let workflow = match &job.source {
         Some(source) if source.edit => {
             comfy::check_edit(model)?;
             if source.references.len() > model.max_references() {
                 return Err(Error::Config(format!("{} takes {} reference pictures at most", model.name, model.max_references())));
-            }
-            if model.family == crate::model::Family::Ideogram46 {
-                needs_ideogram_46_nodes(transport, &base, model).map_err(|e| if let Error::Network(_) = e { unreachable(e) } else { e })?;
             }
             (control.progress)(0.01, "Sending the picture to ComfyUI…");
             // The picture, its mask when it has one, what the model is shown of it, then the
@@ -586,21 +586,22 @@ fn has_node(transport: &dyn Transport, base: &str, class: &str) -> Result<bool> 
     Ok(answer.get(class).is_some_and(serde_json::Value::is_object))
 }
 
-/// Ideogram 4.6's edits run on [`crate::nodes::IDEOGRAM46_NODES`] (ComfyUI has none of its own
-/// for its reference images yet): asked of a server without them, the edit is refused in words
-/// before the picture is sent, rather than by the queue with a node's name.
+/// Ideogram 4.6 runs on ComfyUI's own nodes for it, from 0.48 on: asked of an older server, the
+/// job is refused in words before anything is sent, rather than by the queue with a node's name.
+/// Its magic prompt node is the one an older ComfyUI (or one with an earlier node pack for 4.6)
+/// is sure not to have.
 fn needs_ideogram_46_nodes(transport: &dyn Transport, base: &str, model: &Model) -> Result<()> {
-    if has_node(transport, base, crate::nodes::IDEOGRAM46_CONDITIONING)? {
+    if has_node(transport, base, IDEOGRAM_46_NODE)? {
         return Ok(());
     }
-    let pack = &crate::nodes::IDEOGRAM46_NODES;
     let name = if model.name.trim().is_empty() { model.family.label() } else { model.name.as_str() };
     Err(Error::Config(format!(
-        "{name} edits a picture with the {} nodes, which this ComfyUI doesn't have. For the engine File \u{203a} Set Up Local AI installed, install them from the Edit tab; add them to a ComfyUI of your own from {} and restart it. Creating from a prompt works without them",
-        pack.name,
-        pack.page()
+        "{name} needs ComfyUI 0.48 or later, and this ComfyUI is older. Update the engine with File \u{203a} Set Up Local AI, or update a ComfyUI of your own"
     )))
 }
+
+/// A node ComfyUI has from 0.48 on, when it runs Ideogram 4.6 itself.
+const IDEOGRAM_46_NODE: &str = "Ideogram46MagicPrompt";
 
 /// The model files a ComfyUI server offers, by folder (see [`comfy::FOLDERS`]), for the file
 /// pickers in the settings. A folder the server doesn't know is left out.
@@ -911,22 +912,23 @@ mod tests {
     }
 
     #[test]
-    fn an_ideogram_4_6_edit_needs_its_nodes_on_the_server() {
-        let edit = Source { mask: Vec::new(), edit: true, ..source() };
-        let job = Job { source: Some(edit), ..job() };
+    fn ideogram_4_6_needs_a_comfyui_that_runs_it() {
         let model = Family::Ideogram46.preset();
-        // Without them: refused in words, and the picture is not sent.
-        let without = Fake::new(|_, _| ok("{}"));
-        let e = generate(&without, &settings(), &model, "", &job, &control(&|| false)).unwrap_err();
-        assert!(matches!(&e, Error::Config(s) if s.contains("ComfyUI-Ideogram46")), "{e}");
-        assert_eq!(without.urls(), ["http://comfy:8188/object_info/Ideogram46Conditioning"]);
-        // With them: the picture goes up.
-        let with = Fake::new(|r, _| match r.url.as_str() {
-            u if u.contains("/object_info/") => ok(r#"{"Ideogram46Conditioning":{"input":{"required":{}}}}"#),
+        let edit = Job { source: Some(Source { mask: Vec::new(), edit: true, ..source() }), ..job() };
+        // An older ComfyUI: refused in words before anything is sent, creating or editing.
+        for job in [job(), edit.clone()] {
+            let older = Fake::new(|_, _| ok("{}"));
+            let e = generate(&older, &settings(), &model, "", &job, &control(&|| false)).unwrap_err();
+            assert!(matches!(&e, Error::Config(s) if s.contains("0.48")), "{e}");
+            assert_eq!(older.urls().len(), 1, "{:?}", older.urls());
+        }
+        // A ComfyUI that has its nodes: the picture goes up.
+        let newer = Fake::new(|r, _| match r.url.as_str() {
+            u if u.contains("/object_info/") => ok(&format!(r#"{{"{IDEOGRAM_46_NODE}":{{"input":{{"required":{{}}}}}}}}"#)),
             _ => Err(Error::Network("stop here".into())),
         });
-        assert!(generate(&with, &settings(), &model, "", &job, &control(&|| false)).is_err());
-        assert!(with.urls().iter().any(|u| u.ends_with("/upload/image")), "{:?}", with.urls());
+        assert!(generate(&newer, &settings(), &model, "", &edit, &control(&|| false)).is_err());
+        assert!(newer.urls().iter().any(|u| u.ends_with("/upload/image")), "{:?}", newer.urls());
     }
 
     #[test]

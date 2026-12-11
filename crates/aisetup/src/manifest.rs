@@ -353,9 +353,9 @@ mod tests {
     #[test]
     fn the_bundled_manifest_is_valid_and_pins_one_comfyui() {
         let m = bundled();
-        assert_eq!(m.comfy.version, "0.46.0");
+        assert_eq!(m.comfy.version, "0.48.0");
         assert_eq!(m.comfy.assets.keys().map(String::as_str).collect::<Vec<_>>(), ["amd", "intel", "nvidia", "nvidia_cu126"]);
-        assert!(m.comfy.assets.values().all(|a| a.url.contains("/v0.46.0/")));
+        assert!(m.comfy.assets.values().all(|a| a.url.contains("/v0.48.0/")));
         assert!(m.asset("nvidia").is_ok() && m.asset("voodoo").is_err());
         // Measured from each archive's header (`--example archive_contents`).
         assert!(m.comfy.assets.values().all(|a| a.unpacked_bytes > a.size && (100..=200).contains(&a.longest_path)));
@@ -406,8 +406,9 @@ mod tests {
         // Image (2026-10-20) shares no file with the others.
         // FIBO 2 (2026-10-30) shares FLUX.3 Klein's text encoder and FLUX.2's VAE. MiniMax H3
         // Image (2026-11-12) shares nothing: its 32B text encoder alone is 27.1 GB. Nor does
-        // SenseNova U1.6 (2026-12-01), one checkpoint and its LoRA.
-        assert_eq!(gb(m.preset("everything")), 258.3);
+        // SenseNova U1.6 (2026-12-01), one checkpoint and its LoRA. Ideogram 4.6 (2026-12-10)
+        // shares Qwen Image 2.1's text encoder and FLUX.2's VAE: it adds its diffusion model.
+        assert_eq!(gb(m.preset("everything")), 267.8);
         assert_eq!(m.preset("everything").len(), m.models.len());
         assert!(m.preset("nope").is_empty());
         for (id, alone) in [
@@ -422,6 +423,7 @@ mod tests {
             ("fibo-2-dev", 13.6),
             ("minimax-h3-image", 49.3),
             ("sensenova-u1-6", 18.4),
+            ("ideogram-4-6", 20.5),
         ] {
             assert_eq!(gb(&ids(&[id])), alone, "{id}");
         }
@@ -429,6 +431,7 @@ mod tests {
         // only its two diffusion models. HiDream O1's refiner shares Z-Image Turbo's files.
         let extra = |id: &str, have: &[&str]| (m.extra_bytes(id, &ids(have)) as f64 / 1e9 * 10.0).round() / 10.0;
         assert_eq!(extra("ideogram-4", &["qwen-image-2-1", "flux-3-klein"]), 18.6);
+        assert_eq!(extra("ideogram-4-6", &["qwen-image-2-1", "flux-3-klein"]), 9.6);
         assert_eq!(extra("hidream-o1", &["z-image-turbo"]), 37.7);
         assert_eq!(extra("ernie-image-turbo", &["flux-3-klein"]), 23.8);
         assert_eq!(extra("fibo-2-dev", &["flux-3-klein"]), 8.4);
@@ -560,22 +563,23 @@ mod tests {
         let m = bundled();
         assert!(m.models.iter().all(|x| !x.min_comfy.is_empty() && photocraft_aigen::launch::at_least(&m.comfy.version, &x.min_comfy)));
         let names = |version: &str| m.too_new_for(version).into_iter().map(|x| x.id.as_str()).collect::<Vec<_>>();
-        // SenseNova U1.6 came with 0.46.0, MiniMax H3 Image with 0.45.0, FIBO 2 with 0.43.0, MOSS
-        // Image with 0.42.0, FLUX.3 Klein with 0.41.0.
-        assert_eq!(names("0.46.0"), Vec::<&str>::new());
-        assert_eq!(names("0.45.0"), ["sensenova-u1-6"]);
-        assert_eq!(names("0.44.0"), ["minimax-h3-image", "sensenova-u1-6"]);
-        assert_eq!(names("0.42.5"), ["fibo-2-dev", "minimax-h3-image", "sensenova-u1-6"]);
-        assert_eq!(names("0.41.0"), ["moss-image", "fibo-2-dev", "minimax-h3-image", "sensenova-u1-6"]);
-        assert_eq!(names("0.40.0"), ["flux-3-klein", "moss-image", "fibo-2-dev", "minimax-h3-image", "sensenova-u1-6"]);
+        // Ideogram 4.6 came with 0.48.0, SenseNova U1.6 with 0.46.0, MiniMax H3 Image with 0.45.0,
+        // FIBO 2 with 0.43.0, MOSS Image with 0.42.0, FLUX.3 Klein with 0.41.0.
+        assert_eq!(names("0.48.0"), Vec::<&str>::new());
+        assert_eq!(names("0.47.0"), ["ideogram-4-6"]);
+        assert_eq!(names("0.45.0"), ["sensenova-u1-6", "ideogram-4-6"]);
+        assert_eq!(names("0.44.0"), ["minimax-h3-image", "sensenova-u1-6", "ideogram-4-6"]);
+        assert_eq!(names("0.42.5"), ["fibo-2-dev", "minimax-h3-image", "sensenova-u1-6", "ideogram-4-6"]);
+        assert_eq!(names("0.41.0"), ["moss-image", "fibo-2-dev", "minimax-h3-image", "sensenova-u1-6", "ideogram-4-6"]);
+        assert_eq!(names("0.40.0"), ["flux-3-klein", "moss-image", "fibo-2-dev", "minimax-h3-image", "sensenova-u1-6", "ideogram-4-6"]);
         assert_eq!(
             names("0.36"),
-            ["qwen-image-2-1", "flux-3-klein", "moss-image", "fibo-2-dev", "minimax-h3-image", "sensenova-u1-6", "ming-image-0-2-design"]
+            ["qwen-image-2-1", "flux-3-klein", "moss-image", "fibo-2-dev", "minimax-h3-image", "sensenova-u1-6", "ideogram-4-6", "ming-image-0-2-design"]
         );
         assert_eq!(names("0.1.0").len(), m.models.len());
         // A version that was not read claims nothing.
         assert!(m.too_new_for("").is_empty() && m.too_new_for("unknown").is_empty());
-        assert!(m.older_than_pinned("0.45.0") && !m.older_than_pinned("0.46.0") && !m.older_than_pinned("0.47.0") && !m.older_than_pinned(""));
+        assert!(m.older_than_pinned("0.47.0") && !m.older_than_pinned("0.48.0") && !m.older_than_pinned("0.49.0") && !m.older_than_pinned(""));
     }
 
     /// A card with little memory starts on Light, MOSS Image, listed first; a larger card, or one

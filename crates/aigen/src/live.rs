@@ -14,6 +14,8 @@ pub(crate) enum Phase {
     Load,
     /// Reading the VAE from disk.
     LoadVae,
+    /// A text model rewriting the prompt before it is read (a model's own prompt writer).
+    Write,
     /// Turning the prompt into what the model reads.
     Prompt,
     /// Reading the picture given (an edit or an inpainting).
@@ -33,6 +35,7 @@ pub(crate) fn phase_of(class: &str) -> Option<Phase> {
         "KSampler" | "KSamplerAdvanced" | "SamplerCustom" | "SamplerCustomAdvanced" => Phase::Render,
         c if c.starts_with("VAEDecode") => Phase::Decode,
         c if c.starts_with("VAEEncode") || c.starts_with("LoadImage") => Phase::Picture,
+        "TextGenerate" | "Ideogram46MagicPrompt" => Phase::Write,
         c if c.contains("TextEncode") => Phase::Prompt,
         c if c.ends_with("CLIPLoader") => Phase::LoadText,
         "VAELoader" => Phase::LoadVae,
@@ -99,6 +102,7 @@ impl Live {
         Some(match (self.phase?, self.step) {
             // In the order ComfyUI usually takes them; the bar never goes back whatever the order.
             (Phase::LoadText, _) => (0.04, format!("Loading {label}'s text encoder\u{2026}")),
+            (Phase::Write, _) => (0.06, "Rewriting the prompt\u{2026}".to_string()),
             (Phase::Prompt, _) => (0.08, "Reading the prompt\u{2026}".to_string()),
             (Phase::Load, _) => (0.12, format!("Loading {label}\u{2026}")),
             (Phase::LoadVae, _) => (0.14, format!("Loading {label}'s VAE\u{2026}")),

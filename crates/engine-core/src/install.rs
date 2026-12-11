@@ -111,7 +111,6 @@ const TABLES: &[Table] = &[
     ("ai_bg_cmds", crate::ai_bg_cmds::specs),
     ("ai_upscale_cmds", crate::ai_upscale_cmds::specs),
     ("ai_split_cmds", crate::ai_split_cmds::specs),
-    ("ai_nodes", crate::ai_nodes::specs),
     ("ai_enhance_cmds", crate::ai_enhance_cmds::specs),
     ("ai_refs_cmds", crate::ai_refs_cmds::specs),
     ("ai_regions_cmds", crate::ai_regions_cmds::specs),

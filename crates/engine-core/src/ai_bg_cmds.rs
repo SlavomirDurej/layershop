@@ -831,23 +831,21 @@ fn install(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"model": model.id, "installed": true, "downloaded": false}));
     }
     let shared: Vec<(&'static str, &'static str)> = model.shared.iter().map(|f| (f.folder, f.file)).collect();
-    fetch_model(s, "Install Background Removal Model", model.name, Some((model.folder, model.file, model.size)), &shared, Vec::new(), move |path| {
+    fetch_model(s, "Install Background Removal Model", model.name, (model.folder, model.file, model.size), &shared, Vec::new(), move |path| {
         json!({"model": model.id, "installed": true, "downloaded": true, "path": path})
     })
 }
 
 /// Download a model's `own` file (folder, name, size) and the `shared` ones (folder, name) it
-/// runs with, those not there already, into the engine's own models folder, and the files of its
-/// node pack (`nodes`) into the engine, as the background job `label`. Each is pinned with its
-/// checksum (model files in the Local AI setup's manifest), and a stopped download resumes. `done`
-/// makes the result from the path of the model's own file, or without one (`own` `None`: the node
-/// pack alone) of the pack's first file.
+/// runs with, those not there already, into the engine's own models folder, as the background
+/// job `label`. Each is pinned in the Local AI setup's manifest with its checksum, and a stopped
+/// download resumes. `done` makes the result from the path of the model's own file.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn fetch_model(
     s: &mut Session,
     label: &str,
     name: &'static str,
-    own: Option<(&'static str, &'static str, u64)>,
+    own: (&'static str, &'static str, u64),
     shared: &[(&'static str, &'static str)],
     nodes: Vec<(std::path::PathBuf, photocraft_aisetup::manifest::FileEntry)>,
     done: impl FnOnce(String) -> Value + Send + 'static,
@@ -865,9 +863,7 @@ pub(crate) fn fetch_model(
     let server = s.ai_setup.record().choices.server_files;
     // Its own file and what it shares with other models, without what is there already.
     let mut wanted = Vec::new();
-    if let Some(own) = own
-        && !has_file(own.0, own.1, Some(own.2), &dirs, server.as_ref())
-    {
+    if !has_file(own.0, own.1, Some(own.2), &dirs, server.as_ref()) {
         wanted.push((own.0, own.1));
     }
     wanted.extend(shared.iter().copied().filter(|(folder, file)| !has_file(folder, file, None, &dirs, server.as_ref())));
@@ -878,13 +874,8 @@ pub(crate) fn fetch_model(
     }
     // A node pack's files go into the engine itself: it loads them when it starts again.
     let restart = !nodes.is_empty();
-    let path = match own {
-        Some(own) => home.join(own.0).join(own.1),
-        None => nodes.first().map(|(dest, _)| dest.clone()).unwrap_or(home),
-    }
-    .display()
-    .to_string();
     files.extend(nodes);
+    let path = home.join(own.0).join(own.1).display().to_string();
     let token = s.ai.hf_token();
     crate::jobs::run(
         s,

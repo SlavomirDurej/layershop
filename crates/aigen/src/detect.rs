@@ -280,6 +280,13 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
                     (m.steps, m.cfg) = (4, 1.0);
                 }
             }
+            // With Ideogram's prompt-writing LoRA on the server, prompts are rewritten as the
+            // captions the model was trained on, as ComfyUI's templates do by default.
+            Family::Ideogram46 => {
+                if let Some(lora) = get("loras").iter().find(|l| crate::model::writes_prompts(l)) {
+                    m.enhancer = lora.clone();
+                }
+            }
             Family::Flux2 => {
                 (m.steps, m.cfg, m.guidance) = (20, 1.0, 4.0);
                 m.clip = "mistral_3_small_flux2_bf16.safetensors".into();
@@ -336,11 +343,9 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
             Family::MingImage => &["ming_image_vae", "ming_image"],
             Family::MossImage => &["flux2-vae_small", "flux2_vae_small", "flux2-vae"],
             Family::MinimaxH3Image => &["minimax_h3_image_vae", "minimax_h3_image"],
-            // The full VAE, not the small decoder beside it.
-            Family::Fibo2 => &["flux2-vae.", "flux2_vae.", "flux2-vae", "flux2"],
-            // Its own VAE only: FLUX.2's has other latent statistics, and decodes it darker and
-            // warmer.
-            Family::Ideogram46 => &["ideogram4.6_vae", "ideogram-4.6_vae", "ideogram4_6_vae", "ideogram46_vae"],
+            // The full VAE, not the small decoder beside it. Ideogram 4.6 too: ComfyUI applies
+            // its latent statistics, so a VAE with them built in decodes it washed out.
+            Family::Fibo2 | Family::Ideogram46 => &["flux2-vae.", "flux2_vae.", "flux2-vae", "flux2"],
             Family::Flux3 | Family::Flux2 | Family::Ernie | Family::Ideogram4 => &["flux2-vae", "flux2"],
             Family::Krea2 | Family::QwenImage | Family::QwenEdit => &["qwen_image_vae"],
             _ => &["ae.safetensors"],
@@ -724,26 +729,37 @@ mod tests {
     #[test]
     fn ideogram_4_6_is_not_ideogram_4() {
         let mut f = folders();
-        f.get_mut("diffusion_models").unwrap().extend(["ideogram4.6_dev_fp8_scaled.safetensors".into(), "Ideogram-4.6-dev-bf16.safetensors".into()]);
-        f.get_mut("vae").unwrap().extend(["flux2-vae.safetensors".into(), "ideogram46_vae.safetensors".into()]);
+        f.get_mut("diffusion_models").unwrap().extend([
+            "ideogram_4.6_int8_convrot.safetensors".into(),
+            "ideogram4.6_dev_fp8_scaled.safetensors".into(),
+            "Ideogram-4.6-dev-bf16.safetensors".into(),
+        ]);
+        // Beside FLUX.2's VAE: its small decoder, and a VAE with 4.6's statistics built in
+        // (what LayerShop used before ComfyUI ran 4.6 itself).
+        f.get_mut("vae").unwrap().extend(["flux2-vae_small.safetensors".into(), "flux2-vae.safetensors".into(), "ideogram46_vae.safetensors".into()]);
         let found = detect(&f);
         let i46: Vec<&Model> = found.iter().filter(|m| m.family == Family::Ideogram46).collect();
-        assert_eq!(i46.len(), 2, "{i46:?}");
+        assert_eq!(i46.len(), 3, "{i46:?}");
         for m in i46 {
-            // One model, no unconditional one, without guidance; Ideogram 4's encoder and its own
-            // VAE, not FLUX.2's beside it.
+            // One model, no unconditional one, without guidance; Ideogram 4's encoder and
+            // FLUX.2's full VAE.
             assert!(m.unet2.is_empty() && m.cfg <= 1.0 && m.layout().is_some() && problem(m).is_none(), "{m:?}");
-            assert_eq!((m.clip.as_str(), m.vae.as_str()), ("qwen3vl_8b_int8_convrot.safetensors", "ideogram46_vae.safetensors"));
+            assert_eq!((m.clip.as_str(), m.vae.as_str()), ("qwen3vl_8b_int8_convrot.safetensors", "flux2-vae.safetensors"));
         }
-        // Without its VAE on the server it keeps asking for its own rather than take FLUX.2's.
-        f.get_mut("vae").unwrap().retain(|v| !v.starts_with("ideogram"));
-        assert!(detect(&f).iter().filter(|m| m.family == Family::Ideogram46).all(|m| m.vae == crate::model::IDEOGRAM_46_VAE));
         // Ideogram 4 stays Ideogram 4, with its unconditional model.
         let i4 = found.iter().find(|m| m.unet == "ideogram4_fp8_scaled.safetensors").unwrap();
         assert_eq!((i4.family, i4.unet2.as_str()), (Family::Ideogram4, "ideogram4_unconditional_fp8_scaled.safetensors"));
         // The listed model is the same model as the file the server has.
         let listed = Family::Ideogram46.preset();
         assert!(found.iter().any(|m| same_variant(&listed, m)));
+        // Without Ideogram's prompt-writing LoRA the prompt goes in as typed; with it on the
+        // server, 4.6 rewrites prompts with it (and Ideogram 4, which can't, doesn't).
+        assert!(found.iter().all(|m| m.enhancer.is_empty()));
+        let writer = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors";
+        f.entry("loras".into()).or_default().extend(["some_style.safetensors".into(), writer.into()]);
+        let found = detect(&f);
+        assert!(found.iter().filter(|m| m.family == Family::Ideogram46).all(|m| m.enhancer == writer));
+        assert!(found.iter().filter(|m| m.family != Family::Ideogram46).all(|m| m.enhancer != writer));
     }
 
     #[test]

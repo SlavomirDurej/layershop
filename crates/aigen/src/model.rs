@@ -85,9 +85,8 @@ pub enum Family {
     HidreamO1,
     HidreamI1,
     Ideogram4,
-    /// Ideogram 4.6 dev: Ideogram 4's network, without guidance in 12 steps on its own schedule
-    /// (one model, no unconditional one). Text to image only here: its reference-image input
-    /// needs ComfyUI nodes that are not out yet.
+    /// Ideogram 4.6 dev: Ideogram 4's network with reference images, without guidance in 12
+    /// steps on its own schedule (one model, no unconditional one). Needs ComfyUI 0.48 or later.
     Ideogram46,
     QwenImage,
     /// Qwen Image 2.1: a different text encoder, VAE and prompt node from Qwen Image.
@@ -232,8 +231,8 @@ impl Family {
     pub fn size_multiple(self) -> u32 {
         // HiDream O1 works on pixels in patches of 32.
         // MiniMax H3 Image's canvas is a multiple of 32 (its conditioning node's step), and
-        // SenseNova's (the step of its empty latent node). Ideogram 4.6's node pack snaps the
-        // pictures it is shown to 32 pixels: a picture already on that grid is taken as it is.
+        // SenseNova's (the step of its empty latent node). Ideogram 4.6's template puts the
+        // pictures it is shown on a 32-pixel grid: a picture already on it is taken as it is.
         if matches!(self, Family::QwenImage21 | Family::HidreamO1 | Family::MinimaxH3Image | Family::SenseNovaU1 | Family::Ideogram46) { 32 } else { 16 }
     }
 
@@ -273,8 +272,8 @@ impl Family {
         match self {
             Family::MingImage if megapixels > 2.0 => 2.0,
             Family::Fibo2 if megapixels > 1.0 => 1.0,
-            // Its node pack's author finds 4 to 8 megapixels practical on a 24 GB card; past 4
-            // each step costs much more (attention over every token of the picture and result).
+            // 4 to 8 megapixels are practical on a 24 GB card; past 4 each step costs much more
+            // (attention over every token of the picture and the result).
             Family::Ideogram46 if megapixels > 4.0 => 4.0,
             _ => megapixels,
         }
@@ -283,13 +282,6 @@ impl Family {
     /// Has a distilled-guidance control (FLUX), separate from CFG.
     pub fn has_guidance(self) -> bool {
         matches!(self, Family::Flux1 | Family::Flux2 | Family::Flux1Fill)
-    }
-
-    /// The node pack the family's edits run on when ComfyUI has no nodes of its own for them:
-    /// Ideogram 4.6's reference images ([`crate::nodes::IDEOGRAM46_NODES`]). Its text to image
-    /// runs on ComfyUI's own Ideogram 4 nodes without it.
-    pub fn nodes(self) -> Option<&'static crate::nodes::NodePack> {
-        (self == Family::Ideogram46).then_some(&crate::nodes::IDEOGRAM46_NODES)
     }
 
     /// Answers a prompt its training flags with a picture of the words "Image blocked by safety
@@ -334,8 +326,7 @@ impl Family {
     /// Edits a picture following an instruction (the panel's Edit tab): the edit models, and
     /// the models that generate and edit with the same weights (Qwen Image 2.1, Ming Image,
     /// FLUX.2, FIBO 2, MiniMax H3 Image, SenseNova U1.6, Ideogram 4.6). They are shown the picture
-    /// whole, as a reference, and render a new one from it. Ideogram 4.6's edits need its node
-    /// pack ([`Family::nodes`]).
+    /// whole, as a reference, and render a new one from it.
     ///
     /// Not FLUX.3 Klein, though its templates edit: asked to add a deer to a meadow (2026-10-16,
     /// ComfyUI 0.39, the template's graph) it drew heads growing from chests, fused bodies and
@@ -363,8 +354,9 @@ impl Family {
     /// How many pictures an edit takes besides the one it edits. Qwen Image Edit's encoder has
     /// three image inputs in all; MiniMax H3 Image was trained on up to 16 pictures (its authors'
     /// card), the one it edits and fifteen more. SenseNova U1.6 takes up to five pictures (its
-    /// ComfyUI guide), the one it edits and four more. Ideogram 4.6 was trained on more, but its
-    /// node pack takes five pictures in all. The others take [`DEFAULT_REFERENCES`]: what they
+    /// ComfyUI guide), the one it edits and four more. Ideogram 4.6 was trained on more, within a
+    /// budget of reference tokens that large pictures use up: five in all is what it was tried
+    /// with. The others take [`DEFAULT_REFERENCES`]: what they
     /// were tried with.
     pub fn max_references(self) -> usize {
         match self {
@@ -484,12 +476,12 @@ impl Family {
                 ..base
             },
             // Ideogram's sampler preset for 4.6 dev: 12 steps without guidance. Its schedule
-            // ([`IDEOGRAM_46_SCHEDULE`]) is built by the graph, not picked as a scheduler.
+            // ([`IDEOGRAM_46_SCHEDULE`]) is set on the graph's scheduler, not picked by name.
             Family::Ideogram46 => Model {
                 name: "Ideogram 4.6".into(),
                 unet: IDEOGRAM_46_UNET.into(),
                 clip: "qwen3vl_8b_fp8_scaled.safetensors".into(),
-                vae: IDEOGRAM_46_VAE.into(),
+                vae: "flux2-vae.safetensors".into(),
                 steps: 12,
                 cfg: 1.0,
                 sampler: "euler".into(),
@@ -634,17 +626,23 @@ impl Family {
     }
 }
 
-/// Ideogram 4.6 dev's diffusion model in ComfyUI's Ideogram 4 layout: one file, fp8 with one
-/// scale per tensor, named like Comfy-Org's Ideogram 4 file. No published file has this layout
-/// yet.
-pub const IDEOGRAM_46_UNET: &str = "ideogram4.6_dev_fp8_scaled.safetensors";
-/// Its VAE: FLUX.2's weights with Ideogram 4.6's own latent statistics, in the channel order of
-/// ComfyUI's FLUX.2 VAE files. FLUX.2's own VAE decodes its pictures darker and warmer (a poster
-/// measured 2026-12-05: blue 81 against 103, and 104 from Ideogram's own code).
-pub const IDEOGRAM_46_VAE: &str = "ideogram4.6_vae.safetensors";
+/// Ideogram 4.6 dev's diffusion model as Ideogram publishes it for ComfyUI
+/// (ideogram-ai/Ideogram-4.6-dev-Comfy). Its VAE is FLUX.2's: ComfyUI 0.48 applies 4.6's own
+/// latent statistics itself, so a VAE with them built in (as LayerShop used before 0.48)
+/// decodes its pictures washed out.
+pub const IDEOGRAM_46_UNET: &str = "ideogram_4.6_int8_convrot.safetensors";
 /// Ideogram 4.6 dev's schedule, its `V4_6_TURBO_12` preset as `(mu, std, alpha)`: a logit-normal
 /// schedule whose mean is `mu` plus `alpha` times the log of the pixel count over 512².
 pub const IDEOGRAM_46_SCHEDULE: (f64, f64, f64) = (1.25, 2.25, 0.25);
+
+/// Is the LoRA in `file` Ideogram 4.6's prompt writer (`qwen3vl_8b_ideogram_4.6_magic_prompt_lora_…`
+/// as Ideogram publishes it)? It changes the text encoder so that it writes captions, and does
+/// nothing to the picture as an image model's LoRA: it belongs in Ideogram 4.6's
+/// [`Model::enhancer`].
+pub fn writes_prompts(file: &str) -> bool {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file).to_ascii_lowercase();
+    ["magic_prompt", "magic-prompt", "magicprompt"].iter().any(|n| name.contains(n))
+}
 
 /// SenseNova U1.6's checkpoint as ComfyUI's templates name it, and its 8-step LoRA.
 pub const SENSENOVA_CHECKPOINT: &str = "sensenova_u1.6_8b_mot_int8_convrot.safetensors";
@@ -763,7 +761,9 @@ pub struct Model {
     pub loras: Vec<Lora>,
     /// HiDream O1, text to image: a text encoder that can write (Gemma 4, `models/text_encoders`).
     /// It rewrites the prompt as the one descriptive paragraph the model was trained on before
-    /// the picture is rendered. Empty: the prompt goes in as typed.
+    /// the picture is rendered. Ideogram 4.6, text to image and edits: Ideogram's prompt-writing
+    /// LoRA (`models/loras`, [`writes_prompts`]), which rewrites the prompt as the caption the
+    /// model was trained on. Empty: the prompt goes in as typed.
     pub enhancer: String,
     /// HiDream O1, text to image: the Z-Image Turbo files (diffusion model, text encoder, VAE)
     /// that go over the result once more at `refine_strength` (a denoise, 0..=1), which gives
@@ -1021,6 +1021,10 @@ impl Model {
             // its Turbo LoRA, with up to four references; Qwen Image 2.1 stays the recommended
             // edit model.
             Some(local(Family::SenseNovaU1, "SenseNova U1.6")),
+            // Added 2026-12-10 (not in that comparison), on ComfyUI's own nodes for it (0.48):
+            // lettering like Ideogram 4, and edits with up to four references; Qwen Image 2.1
+            // stays the recommended edit model.
+            Some(local(Family::Ideogram46, "Ideogram 4.6")),
             Some(local(Family::Ideogram4, "Ideogram 4")),
             // With its prompt written by Gemma 4 and the result refined by Z-Image Turbo.
             Some(Model {
@@ -1399,6 +1403,7 @@ mod tests {
                 "fibo-2-dev",
                 "minimax-h3-image",
                 "sensenova-u1-6",
+                "ideogram-4-6",
                 "ideogram-4",
                 "hidream-o1",
                 "ernie-image-turbo",

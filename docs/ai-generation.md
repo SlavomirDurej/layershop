@@ -615,7 +615,7 @@ and `KandinskySRUpscale`, on ComfyUI's own memory management, no Python packages
 weights are hmdlsk's single-file merge of the official release, byte for byte, and the VAE is the
 FLUX.1 one Z-Image already pins.
 
-Its node pack is one of the three installs that add code to the engine (Steppe's and Ideogram 4.6's are the others). Its
+Its node pack is one of the two installs that add code to the engine (Steppe's is the other). Its
 files come from `raw.githubusercontent.com`, which the downloader allows beside Hugging Face and
 GitHub releases; each is checked against its pin. The fork owner chose it (2026-11-28) over a
 GPL-3.0 pack, which the clean-room rule keeps us from reading. The pack is pinned in
@@ -852,7 +852,7 @@ dialog: the editor stays usable beside it.
     links to Hugging Face's settings, where the app is revoked. **How does this work?** links to
     <https://layershop.aardvarkstudios.net/hugging-face/>.
 - **The engine** is ComfyUI's official Windows portable build, pinned by version and sha256
-  (0.46.0 today, since 2026-12-01 for SenseNova U1.6; 0.45.0 before, for MiniMax H3 Image; 0.43.0 before that, for FIBO 2; 0.42.1 before that, for MOSS Image; NVIDIA, NVIDIA with CUDA 12.6 for older cards and drivers, AMD and Intel
+  (0.48.0 today, since 2026-12-10 for Ideogram 4.6; 0.46.0 before, for SenseNova U1.6; 0.45.0 before that, for MiniMax H3 Image; 0.43.0 before that, for FIBO 2; 0.42.1 before that, for MOSS Image; NVIDIA, NVIDIA with CUDA 12.6 for older cards and drivers, AMD and Intel
   builds, the last two untested). It is unpacked in pure Rust; the archive is refused whole if
   any entry would land outside the engine folder. It gets a port of its own (8190 or the next
   free one), so it never collides with a ComfyUI on 8188 or ComfyUI Desktop on 8000, and it is
@@ -869,14 +869,14 @@ dialog: the editor stays usable beside it.
   ComfyUI's release tags: the newest of its architecture, its nodes and its weight format):
   Ernie 0.19.0, HiDream O1 0.21.1, Ideogram 4 0.24.0, Z-Image Turbo and Krea 2 0.27.0 (int8
   weights), Qwen Image 2.1 0.37.0, Ming Image 0.38.0, FLUX.3 Klein 0.41.0, MOSS Image 0.42.0,
-  FIBO 2 0.43.0, MiniMax H3 Image 0.45.0, SenseNova U1.6 0.46.0. None may be later than the pinned engine (the manifest is refused otherwise).
+  FIBO 2 0.43.0, MiniMax H3 Image 0.45.0, SenseNova U1.6 0.46.0, Ideogram 4.6 0.48.0. None may be later than the pinned engine (the manifest is refused otherwise).
   The version is what the ComfyUI says when Connect reaches it (`ai.comfyModels` › `version`),
   else, before that, what the first look found (the running one's `/system_stats`, or the
   installed ComfyUI Desktop's `comfyui_version.py`; the first screen's row reads "ComfyUI 0.41.0
   detected"). When it is older than the pinned engine, the Your ComfyUI screen says so under
   the address, names the offered models it can't run with the version each needs, and says
   other features may not work, to update ComfyUI or install a new one instead; the Models page
-  says "needs ComfyUI 0.46.0 (yours is 0.41.0)" beside each such model. They can still be
+  says "needs ComfyUI 0.48.0 (yours is 0.41.0)" beside each such model. They can still be
   ticked: ComfyUI can be updated later. A version that can't be read claims nothing.
 - **Its models folder is filled in.** The folders a ComfyUI reads models from come from the
   ComfyUI itself when it runs (`GET /experiment/models`), else from how it is started: its base
@@ -1053,7 +1053,7 @@ loads. The workflows follow ComfyUI's own text-to-image templates and use only b
 | HiDream O1 | one checkpoint | noise scale, patch seam smoothing, KSampler; edges in multiples of 32; see below |
 | HiDream I1 | diffusion model, four text encoders, VAE | SD3 shift, KSampler |
 | Ideogram 4 | diffusion model + unconditional model, text encoder (`ideogram4`), VAE | AuraFlow shift, dual-model guider |
-| Ideogram 4.6 | diffusion model, text encoder (`ideogram4`), its own VAE; edits also the ComfyUI-Ideogram46 nodes | Ideogram's own schedule (Manual Sigmas), a guider without CFG, 12 steps; edits through the nodes' conditioning and Snapback; see below |
+| Ideogram 4.6 | diffusion model, text encoder (`ideogram4`), FLUX.2's VAE; ComfyUI 0.48 or later | Ideogram 4 scheduler with 4.6's values, a guider without CFG, 12 steps; edits through Reference Multi Latent and Snapback; see below |
 | Qwen Image | diffusion model, text encoder (`qwen_image`, Qwen 2.5 VL), VAE | AuraFlow shift, KSampler |
 | Qwen Image 2.1 | diffusion model, text encoder (`qwen_image`, Qwen 3 VL 8B), the 2.1 VAE | its own prompt node, KSampler; edges in multiples of 32 |
 | Ming Image (0.2 Design) | diffusion model, text encoder (`qwen_image`, Ling mini 2.0), its own VAE | FLUX shift by size, a guider without CFG, 12 steps; see below |
@@ -1082,55 +1082,59 @@ new random seed, up to three more times, saying so in the progress line. If ever
 or the seed was fixed in the model's settings or the `seed` parameter, `ai.generate` fails with an
 error that says so and the document is untouched. Rewording the prompt is the only other remedy.
 
-**Ideogram 4.6** (dev) is Ideogram 4's network with an added input for reference pictures, so
-ComfyUI loads it as an Ideogram 4 model: one file in ComfyUI's Ideogram 4 layout
-(`ideogram4.6_dev_fp8_scaled.safetensors`), Ideogram 4's text encoder (Qwen 3 VL 8B) and its
-own VAE (`ideogram4.6_vae.safetensors`): FLUX.2's weights with Ideogram 4.6's latent statistics,
-in the channel order of ComfyUI's FLUX.2 VAE files. FLUX.2's own VAE loads too but decodes its
-pictures darker and warmer, so Scan Server never picks it for 4.6. It runs without guidance, so there is no unconditional model and no negative
-prompt: 12 steps at CFG 1, on the schedule of Ideogram's own sampler (logit-normal, mean 1.25
-moved up by a quarter of the log of the pixel count over 512², spread 2.25), which PhotoCraft
-works out for each size and passes as Manual Sigmas. ComfyUI's Ideogram 4 scheduler has no
-setting for how far the size moves the schedule. Scan Server recognises a file named
-`ideogram4.6…`, `ideogram-4.6…` or `ideogram46…` as this model, and any other `ideogram` file as
-Ideogram 4. It reads Ideogram 4's structured captions, so Regions work as they do with Ideogram 4.
-Asked for a transparent background, it paints a checkerboard; use **Remove Background** after
-it.
+**Ideogram 4.6** (dev) runs on ComfyUI's own nodes for it, which came with ComfyUI 0.48.0
+(2026-12-09); File › Set Up Local AI installs that engine. Its files are Ideogram's own ComfyUI
+release (`ideogram-ai/Ideogram-4.6-dev-Comfy`, gated: accept its licence on that page first,
+then sign in to Hugging Face in the setup): the diffusion model
+(`ideogram_4.6_int8_convrot.safetensors`, 9.6 GB; a bf16 file is there too), Ideogram 4's text
+encoder (Qwen 3 VL 8B) and FLUX.2's full VAE. ComfyUI applies 4.6's latent statistics itself, so
+a VAE with them built in (which LayerShop used before 0.48) decodes its pictures washed out:
+Scan Server picks FLUX.2's VAE. Its licence is Ideogram 4.6 Non-Commercial. Scan Server
+recognises a file named `ideogram_4.6…`, `ideogram4.6…`, `ideogram-4.6…` or `ideogram46…` as
+this model, and any other `ideogram` file as Ideogram 4; earlier 4.6 files (Ideogram 4's layout,
+or a community converter's) load on 0.48 as well. The setup offers it unticked (only Everything
+has it): 20.5 GB alone, 9.6 GB beside Qwen Image 2.1 and FLUX.3 Klein, whose text encoder and VAE
+it shares.
 
-Creating runs on ComfyUI's own nodes. **Editing** needs its reference-picture input, which
-ComfyUI's Ideogram 4 nodes don't have, so it runs on the community pack **ComfyUI-Ideogram46**
-(Silmas-Labs, Markus Reinke; Apache-2.0), which LayerShop uses with its author's agreement until
-ComfyUI has 4.6 nodes of its own:
-
-- The pack loads 4.6 with its reference-picture weights, from the file its converter writes
-  (`ideogram46_fp8.safetensors`, beside `ideogram46_vae.safetensors`, the same VAE as above).
-  Scan Server finds it by its `ideogram46` name, and Create runs on it as well, so one file
-  serves both. A file without those weights (Ideogram 4's layout) creates but can't edit.
-- An edit encodes the instruction as Ideogram 4's (`CLIPTextEncode`) and hands it to the pack's
-  `Ideogram46Conditioning` with the pictures: the one edited as image 1, then up to four
-  references (image 2 to image 5). The result is image 1's size; edits are worked on at 4
-  megapixels at most, on a grid of 32 pixels (the pack snaps pictures to it). Sampling is as for
-  creating: no guidance, Manual Sigmas.
-- Without a selection, the pack's `Ideogram46Snapback` puts back every pixel the edit left alone
-  (with its sample graph's settings): 73–95% of a 1536×1024 photo came back exact in the
-  edits tried (2026-12-05). With a selection the edit paints inside it alone (Set Latent Noise
-  Mask), as with every edit model, and Snapback is not used.
-- Before an edit is sent, PhotoCraft asks the server for `Ideogram46Conditioning`
-  (`GET /object_info/…`). Without it the edit is refused in words, naming the pack and where it
-  is; creating still works.
-- The pack is pinned in `photocraft_aigen::nodes::IDEOGRAM46_NODES`: one commit and its ten
-  runtime files with their sizes and SHA-256 (the browser script under `web/`, which changes how
-  every node's text box treats a JSON prompt in ComfyUI's own editor, is left out). It was
-  reviewed before it was pinned (2026-12-05), by a reader separate from the one who wrote
-  PhotoCraft's side, so nothing here is built from its source: besides Python's own library it
-  imports only torch, numpy, safetensors, PIL, SciPy, typing_extensions and ComfyUI, loads
-  weights with safetensors, reaches no network, runs no other program, and writes files only
-  when its Convert Weights node is run. Pin a new commit only after it is reviewed again.
-- The Edit tab with 4.6 chosen shows **Install Nodes** when the engine File › Set Up Local AI
-  installed lacks the pack (`ai.modelNodes` says whether it has it; `ai.modelNodesInstall`
-  downloads it from `raw.githubusercontent.com`, each file against its pin, and stops the
-  running engine so the next render starts it with the nodes). A ComfyUI of the user's own gets
-  no nodes from LayerShop: `ai.modelNodesInstall` refuses with the pack's page.
+- It runs without guidance, so there is no unconditional model and no negative prompt: 12 steps
+  at CFG 1, on ComfyUI's Ideogram 4 scheduler with the values of Ideogram's own preset for 4.6
+  (mean 1.25, spread 2.25, and the size moving the mean by a quarter of the log of the pixel
+  count over 512²).
+- It reads Ideogram 4's structured captions, so Regions work as they do with Ideogram 4. Asked
+  for a transparent background, it paints a checkerboard; use **Remove Background** after it.
+- **Editing** encodes the instruction as Ideogram 4's (`CLIPTextEncode`) and hands it to
+  `ReferenceMultiLatent` with the VAE and the pictures, at their own size: the one edited as
+  `image0`, then up to four references. Its empty latent is what is sampled, so the result is
+  the edited picture's size; edits are worked on at 4 megapixels at most, on a grid of 32
+  pixels. Sampling is as for creating.
+- Without a selection, `Ideogram46Snapback` puts back every pixel the edit left alone (change
+  threshold 15, blur 8, feather 60, shade matching, as in ComfyUI's template). With a selection
+  the edit paints inside it alone (Set Latent Noise Mask), as with every edit model, and
+  Snapback is not used.
+- Before any 4.6 job PhotoCraft asks the server for `Ideogram46MagicPrompt`
+  (`GET /object_info/…`), a node only ComfyUI 0.48 and later have. On an older server the job is
+  refused in words, saying to update the engine, before anything is sent.
+- **Prompt writer** (creating and editing; its settings' *Prompt writer*, Ideogram's
+  prompt-writing LoRA `qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16` in `models/loras`, from
+  ideogram-ai/Ideogram-4.6-dev-Comfy). As in ComfyUI's two 4.6 templates: a Load LoRA node puts
+  it on the text encoder alone (model strength 0, text encoder strength 1),
+  `Ideogram46MagicPrompt` rewrites the prompt with that encoder as the JSON caption the model
+  was trained on (seed the picture's, at most 8192 tokens, temperature 0.7, top k 20, top p
+  0.8), and the caption is encoded by the text encoder without the LoRA. Creating, it is given
+  the size asked for (it frames the caption for its shape); editing, the pictures in the order
+  `ReferenceMultiLatent` gets them, the one edited first, which it reads. A prompt that is
+  already a JSON caption (Regions, or typed) goes in as typed, as does a repaint or a restyle
+  from the Create tab, which the templates don't cover. The prompt you typed is what the layer
+  records. Manage Models › Scan Server sets it when the file is on the server; *(none)* sends
+  the prompt as typed, which keeps exact wording and colour codes. The panel shows "Rewriting
+  the prompt…" while it runs.
+- On 2026-12-11 (ComfyUI 0.48, RTX 4090, seed 42), "poster for a jazz night called Blue Hour"
+  without the writer gave a crowded poster with garbled small print. With it the poster was
+  clean and well set, with readable lines the writer added on its own (a date, a venue, a
+  price). The writer took 21 s the first time and is cached while the prompt and seed stay.
+- Given the prompt-writing LoRA as an ordinary LoRA (the panel's LoRAs, a model's LoRA list or
+  Speed LoRA), a job is refused in words, naming the file and where it belongs: on the image
+  model it would change nothing. The model settings mark it in a LoRA list too.
 
 **HiDream O1** follows ComfyUI's two HiDream O1 templates (2026-10-12):
 
@@ -1242,7 +1246,7 @@ rewriting the prompt as a caption), which can rewrite a layout away.
 
 MOSS Image came to ComfyUI on 2026-10-16, after its 0.41.0 release, so it needs a later
 ComfyUI (ComfyUI Desktop has it); an older server rejects its text encoder type, and the error
-says to update. The Local AI setup pins ComfyUI 0.46.0, which has it, and offers it (the Light
+says to update. The Local AI setup pins ComfyUI 0.48.0, which has it, and offers it (the Light
 preset on a small card); Scan Server finds it on a ComfyUI that has its files (`moss_image_sft_…` or
 `moss_image_base_…`, `qwen3.5_9b_w4a8_gptq…`, `flux2-vae_small…`).
 
@@ -1340,8 +1344,8 @@ Image, Image Edit) in their Turbo mode:
   switched off, so it can differ from what the templates make with their defaults.
 
 SenseNova U1.6 came to ComfyUI with its 0.46.0 release (2026-11-18): an older server rejects
-its conditioning node, and the error says to update. The Local AI setup pins 0.46.0 for it
-(2026-12-01) and offers it unticked (only Everything has it): 18.4 GB, none shared with another
+its conditioning node, and the error says to update. The Local AI setup pinned 0.46.0 for it
+(2026-12-01; 0.48.0 since) and offers it unticked (only Everything has it): 18.4 GB, none shared with another
 model. Code and weights are Apache 2.0. Not yet rendered through LayerShop; masked edits
 (a selection) are untested with it.
 
@@ -1557,7 +1561,8 @@ offers **Set Up Local AI…** instead.
 
 A prompt Enhance wrote is not rewritten again inside the image workflow: the panel passes
 `ai.generate {"enhanced": true}` while the prompt is the enhanced one (typing in it makes it the
-user's again), and a model with a prompt writer of its own (HiDream O1) then leaves it as it is.
+user's again), and a model with a prompt writer of its own (HiDream O1, Ideogram 4.6) then leaves it as it
+is.
 
 Words the user quoted (text to be drawn) keep their quotes: a model that kept the words but
 dropped the quotes has them put back (`enhance::keep_quotes`, for every service).
@@ -1654,9 +1659,9 @@ as `ai.generate` names its params, so they can be passed straight back to it. In
   `crates/engine-core/src/ai_upscale_cmds.rs` (`ai.upscale`, `ai.upscaleModels`,
   `ai.upscaleInstall`; tiling, and the two results), `crates/ui-egui/src/ai_gen_ui/upscale.rs`
   (the tab, Image › AI Upscale and the Preferences page).
-- Node packs: `crates/aigen/src/nodes.rs` (the pinned packs; the upscalers' are in `upscale.rs`),
-  `crates/engine-core/src/ai_nodes.rs` (`ai.modelNodes`, `ai.modelNodesInstall`),
-  `crates/ui-egui/src/ai_gen_ui/nodes.rs` (the Edit tab's Install Nodes card).
+- Node packs: `crates/aigen/src/nodes.rs` (how a pack is pinned; the upscalers' packs are in
+  `upscale.rs`), `crates/engine-core/src/ai_nodes.rs` (where a pack goes in the setup's engine,
+  and which of its files are missing).
 - Style presets: `crates/aigen/src/style.rs` (the presets and their sentences),
   `crates/ui-egui/src/ai_gen_ui/styles.rs` (the Style button and picker), thumbnails in
   `assets/ai-styles` (512 px JPEGs). `GEMINI_API_KEY=… cargo run -p photocraft-aigen --example
