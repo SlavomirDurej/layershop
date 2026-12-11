@@ -4,10 +4,13 @@
 //! edge) and where the result goes, and runs the engine's `ai.removeBackground`. Keeping what is
 //! clicked has the canvas: while that is chosen the pointer places dots on the picture
 //! ([`pointer`], [`canvas`]), as Regions has it for its boxes. The page lists the models with
-//! their licences and installs them.
+//! their licences and installs them. Type's last choice cuts out in the cloud with Nano Banana 3:
+//! it needs a Google Gemini key instead of an install.
 
 use egui::{Color32, RichText, Stroke, vec2};
+use photocraft_aigen::Provider;
 use photocraft_aigen::bg_removal::{self, BgModel};
+use photocraft_engine::ai_bg_cmds::{CLOUD, CLOUD_NAME};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -86,25 +89,35 @@ pub enum Kind {
     /// RMBG 3.0: single strands of hair. Non-commercial, so it is chosen and never the default.
     Fine,
     Graphic,
+    /// Nano Banana 3, in the cloud: it finds what to keep and cuts it, with nothing installed.
+    Cloud,
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Photo, Kind::Fine, Kind::Graphic];
+    const ALL: [Kind; 4] = [Kind::Photo, Kind::Fine, Kind::Graphic, Kind::Cloud];
 
     fn label(self) -> &'static str {
         match self {
             Kind::Photo => "Photo",
             Kind::Fine => "Photo, finest edges",
             Kind::Graphic => "Graphic, logo or glass",
+            Kind::Cloud => "Any, in the cloud (Nano Banana 3)",
         }
     }
 
-    fn model(self) -> &'static BgModel {
+    /// The matting model on this computer that cuts the edge; none in the cloud.
+    fn model(self) -> Option<&'static BgModel> {
         match self {
-            Kind::Photo => &bg_removal::MATTE_MODELS[0],
-            Kind::Graphic => &bg_removal::MATTE_MODELS[1],
-            Kind::Fine => &bg_removal::MATTE_MODELS[2],
+            Kind::Photo => Some(&bg_removal::MATTE_MODELS[0]),
+            Kind::Graphic => Some(&bg_removal::MATTE_MODELS[1]),
+            Kind::Fine => Some(&bg_removal::MATTE_MODELS[2]),
+            Kind::Cloud => None,
         }
+    }
+
+    /// `ai.removeBackground`'s `model`.
+    fn id(self) -> &'static str {
+        self.model().map_or(CLOUD, |m| m.id)
     }
 }
 
@@ -280,7 +293,7 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, painter: &egui::Painte
 
 /// `ai.removeBackground`'s params for the tab as it stands.
 fn params(st: &RemoveBgUi) -> Value {
-    let mut p = json!({"keep": st.keep.key(), "model": st.kind.model().id, "output": st.output.key()});
+    let mut p = json!({"keep": st.keep.key(), "model": st.kind.id(), "output": st.output.key()});
     if st.clean && st.output != Output::Selection {
         p["decontaminate"] = json!(true);
     }
@@ -316,16 +329,23 @@ fn fetch_size(st: &RemoveBgUi, model: &BgModel) -> u64 {
     st.to_fetch.iter().find(|(id, _)| *id == model.id).map_or(model.size, |(_, n)| *n)
 }
 
-/// The models this choice needs and doesn't have.
+/// The models this choice needs and doesn't have. The cloud needs none: it finds what to keep
+/// itself.
 fn missing(st: &RemoveBgUi) -> Vec<&'static BgModel> {
+    let Some(model) = st.kind.model() else { return Vec::new() };
     let mut out = Vec::new();
     if st.keep.needs_target() && !has(st, &bg_removal::TARGET_MODEL) {
         out.push(&bg_removal::TARGET_MODEL);
     }
-    if !has(st, st.kind.model()) {
-        out.push(st.kind.model());
+    if !has(st, model) {
+        out.push(model);
     }
     out
+}
+
+/// Is there a Google Gemini key, which the cloud choice needs?
+fn has_key(app: &PhotocraftApp) -> bool {
+    !app.session.ai.key(Provider::Gemini).trim().is_empty()
 }
 
 /// Why Remove Background can't run now, or `None`.
@@ -337,6 +357,9 @@ fn blocked(app: &PhotocraftApp) -> Option<String> {
         return Some(why);
     }
     let st = &app.ui.ai_gen.remove_bg;
+    if st.kind == Kind::Cloud && !has_key(app) {
+        return Some(tr("Nano Banana 3 needs a Google Gemini API key (Preferences › Generative AI).").to_string());
+    }
     let wanted = missing(st);
     if !wanted.is_empty() {
         let names: Vec<&str> = wanted.iter().map(|m| m.name).collect();
@@ -405,7 +428,11 @@ fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, label: &str, value:
 
 /// The model or models this choice runs, as the model row names them.
 fn model_names(st: &RemoveBgUi) -> String {
-    if st.keep.needs_target() { format!("{} + {}", bg_removal::TARGET_MODEL.name, st.kind.model().name) } else { st.kind.model().name.to_string() }
+    match st.kind.model() {
+        None => format!("{CLOUD_NAME} ({})", tr("cloud")),
+        Some(model) if st.keep.needs_target() => format!("{} + {}", bg_removal::TARGET_MODEL.name, model.name),
+        Some(model) => model.name.to_string(),
+    }
 }
 
 /// The row at the top, as on the other tasks: the model, and the gear to its settings. Keep and
@@ -468,11 +495,17 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     let busy = job.is_some();
     let top = ui.cursor().top();
     look(app, ui.input(|i| i.time));
-    // Without a model that cuts an edge there is nothing to choose between yet.
-    if !busy && bg_removal::MATTE_MODELS.iter().all(|m| !has(&app.ui.ai_gen.remove_bg, m)) {
-        let wanted = missing(&app.ui.ai_gen.remove_bg);
+    // Without a model that cuts an edge, here or in the cloud, there is nothing to choose between yet.
+    if !busy && bg_removal::MATTE_MODELS.iter().all(|m| !has(&app.ui.ai_gen.remove_bg, m)) && !has_key(app) {
+        let wanted = missing(&RemoveBgUi { kind: Kind::Photo, ..app.ui.ai_gen.remove_bg.clone() });
         let names: Vec<&str> = wanted.iter().map(|m| m.name).collect();
-        let hint = format!("{} {}. {}", tr("Install"), names.join(" + "), tr("It runs on this computer, and nothing is uploaded."));
+        let hint = format!(
+            "{} {}. {} {}",
+            tr("Install"),
+            names.join(" + "),
+            tr("It runs on this computer, and nothing is uploaded."),
+            tr("Or add a Google Gemini key to cut out in the cloud with Nano Banana 3.")
+        );
         install_prompt(app, ui, tr("No background removal model yet."), &hint, &wanted, room);
         return;
     }
@@ -491,7 +524,7 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
         let keeps: Vec<(Keep, &str)> = Keep::ALL.iter().map(|k| (*k, tr(k.label()))).collect();
         choice(ui, "ai-remove-bg-keep", tr("Keep"), &mut st.keep, &keeps, tr("What stays. Main subject needs nothing from you. A selection can be rough. Describing or clicking uses SAM 3.1 to find the object"));
         let kinds: Vec<(Kind, &str)> = Kind::ALL.iter().map(|k| (*k, tr(k.label()))).collect();
-        choice(ui, "ai-remove-bg-kind", tr("Type"), &mut st.kind, &kinds, tr("Which model cuts the edge: BiRefNet for quick photo cut-outs, RMBG 3.0 for the finest hair and soft detail (non-commercial), Lucida for graphics, logos, text and glass"));
+        choice(ui, "ai-remove-bg-kind", tr("Type"), &mut st.kind, &kinds, tr("Which model cuts the edge: BiRefNet for quick photo cut-outs, RMBG 3.0 for the finest hair and soft detail (non-commercial), Lucida for graphics, logos, text and glass, or Nano Banana 3 in the cloud (a Google Gemini key, billed per picture; only its outline is used, so the layer's pixels stay as they are)"));
     });
     // The keep chosen has the canvas from this frame on.
     app.ui.ai_gen.remove_bg.keep = st.keep;
@@ -566,6 +599,7 @@ pub(super) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&phot
     let line = match (job, &why) {
         (Some(job), _) => if job.message.is_empty() { job.label.clone() } else { job.message.clone() },
         (None, Some(why)) => why.clone(),
+        (None, None) if app.ui.ai_gen.remove_bg.kind == Kind::Cloud => tr("Sent to Google and billed per picture. One undo takes it away.").to_string(),
         (None, None) => tr("Runs on this computer. One undo takes it away.").to_string(),
     };
     let text = (busy || wanted.is_empty()).then(|| (line, why.is_some() && !busy));
@@ -865,6 +899,10 @@ mod tests {
         st.kind = Kind::Photo;
         st.keep = Keep::Points;
         assert_eq!(missing(&st).iter().map(|m| m.id).collect::<Vec<_>>(), ["sam-3-1"]);
+        // The cloud installs nothing, and is sent as its own model.
+        st.kind = Kind::Cloud;
+        assert!(missing(&st).is_empty());
+        assert_eq!(params(&st)["model"], CLOUD);
     }
 
     #[test]
@@ -877,11 +915,14 @@ mod tests {
         assert_eq!(model_names(&st), "SAM 3.1 + Lucida");
         st.kind = Kind::Fine;
         assert_eq!(model_names(&st), "SAM 3.1 + RMBG 3.0");
+        // The cloud finds what to keep itself.
+        st.kind = Kind::Cloud;
+        assert_eq!(model_names(&st), "Nano Banana 3 (cloud)");
     }
 
     #[test]
     fn the_non_commercial_model_is_never_the_default() {
-        assert_eq!(RemoveBgUi::default().kind.model().id, bg_removal::DEFAULT_MATTE);
+        assert_eq!(RemoveBgUi::default().kind.id(), bg_removal::DEFAULT_MATTE);
         assert_eq!(params(&RemoveBgUi { kind: Kind::Fine, ..Default::default() })["model"], "rmbg-3");
     }
 

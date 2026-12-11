@@ -459,7 +459,8 @@ The other edit models still get the picture alone.
 ## Removing the background (Edit › Remove BG)
 
 Runs on this computer, with nodes that ship with ComfyUI. Nothing is uploaded, and by default the
-result is a layer mask, so no pixel is deleted. One undo takes it away.
+result is a layer mask, so no pixel is deleted. One undo takes it away. Or, with a Google Gemini
+key, it runs in the cloud with Nano Banana 3 and nothing to install (see *In the cloud* below).
 
 Two kinds of model work together, because none does both jobs:
 
@@ -499,6 +500,18 @@ diffusion model on ComfyUI's native Fibo 2 nodes (`TextEncodeFibo2`, no custom n
 ComfyUI's own template runs it: the fixed matting instruction, Euler, CFG 1. It renders about one
 megapixel in the picture's shape, with sides in multiples of 16 so the engine does not crop it. On
 an RTX 4090 a cut-out took about 8 seconds, against 3 for BiRefNet (2026-11-23).
+
+**In the cloud** (Type › Any, in the cloud): Nano Banana 3 does both jobs, for every Keep, with a
+Google Gemini key and nothing installed; the picture is sent to Google and billed per picture
+(about $0.05 at 2K, the size set for it in the model list). It is sent the layer, or the part
+around a selection, and asked for it on a transparent background: the main subject, or what was
+described. For clicks it is also sent the same picture marked with dots (green on what to keep,
+red on what to leave out) and told which is which. It answers with a transparent picture in place
+(it renders in size classes, so the answer is resampled to the size sent). Only that answer's
+alpha is used, as the mask over the layer's own pixels: the model redraws what it keeps a little,
+and Remove BG does not change the layer. A selection holds its answer as it holds a matting
+model's. The result says what it cost (`cost`). `ai.removeBackground` takes it as
+`model: nano-banana-3`.
 
 **Output** is a layer mask, a new layer (the original is hidden) or a selection. **Clean edge
 colours** takes the old background's colour out of soft edges; those are new pixels, so the result

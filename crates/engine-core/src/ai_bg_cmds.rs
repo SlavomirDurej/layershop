@@ -10,12 +10,16 @@
 //!   SAM's, so what it wrongly took for the subject next to the object does not come back.
 //! - The main subject is cut twice when it fills only part of the layer: the model squeezes what
 //!   it is shown into a square, so a second look at a crop around the subject keeps more detail.
+//! - Or Nano Banana 3 cuts it in the cloud (`model: nano-banana-3`, a Google Gemini key, nothing
+//!   installed): it is shown the layer (and, for clicks, the same picture marked with dots) and
+//!   answers with a transparent picture. Only that picture's alpha is used, as the mask over the
+//!   layer's own pixels: the model redraws what it keeps a little, and the layer is not changed.
 //! - `ai.removeBackgroundModels` lists the models and which are installed.
 //! - `ai.removeBackgroundInstall` downloads one, with the Local AI setup's downloader and the
 //!   checksums pinned in its manifest.
 
-use photocraft_aigen::Control;
 use photocraft_aigen::bg_removal::{self, BgModel, Target};
+use photocraft_aigen::{Control, Job, Model, Provider, Source};
 use photocraft_algo::matting;
 use photocraft_algo::resample::{Resample, crop_surface, resize_surface_in_canvas, translate_surface};
 use photocraft_algo::segment::RgbImage;
@@ -339,6 +343,8 @@ struct Cut {
     cleaned: Option<Surface>,
     /// The matting model cut the edge (not SAM's own mask).
     matted: bool,
+    /// What the cloud model billed, in US dollars, when it said.
+    cost: Option<f64>,
 }
 
 /// Everything the job needs, read before it starts.
@@ -346,12 +352,38 @@ struct Plan {
     pixels: Surface,
     area: Rect,
     keep: Keep,
-    model: &'static BgModel,
+    cutter: Cutter,
     clean: bool,
 }
 
+/// What cuts the edge.
+enum Cutter {
+    /// A matting model on the local engine (with SAM 3.1 for a description or clicks).
+    Local(&'static BgModel),
+    /// Nano Banana 3, with the settings it has in the model list and the Gemini key.
+    Cloud { model: Box<Model>, key: String, timeout_seconds: u32 },
+}
+
+/// The id `ai.removeBackground` takes for Nano Banana 3.
+pub const CLOUD: &str = "nano-banana-3";
+/// Its name, as the panel and the results show it.
+pub const CLOUD_NAME: &str = "Nano Banana 3";
+
+/// What Nano Banana 3 is told, for each way of saying what to keep. It answers with the picture
+/// on a transparent background; only that answer's alpha is used.
+const CLOUD_SUBJECT: &str = "Remove the background of this picture. Keep the main subject exactly as it is, in the same place and at the same size, with soft natural edges (hair, fur, glass), and make everything else fully transparent.";
+const CLOUD_DESCRIBE: &str = "Remove everything from this picture except {what}. Keep it exactly as it is, in the same place and at the same size, with soft natural edges, and make everything else fully transparent.";
+const CLOUD_POINTS: &str = "Image 1 is a picture. Image 2 is the same picture with green dots on what to keep{drop}. Return image 1 with only the object or objects under the green dots, exactly as they are, in the same place and at the same size, with soft natural edges, and everything else fully transparent. Do not draw the dots.";
+const CLOUD_DROP: &str = " and red dots on what to leave out";
+/// A dot's radius on the marked picture, as a fraction of its shorter side (at least 5 px).
+const CLOUD_DOT: f64 = 0.012;
+
 /// The work of a cut-out: ask SAM what to keep when it is to be asked, then the matting model.
 fn cut(transport: &dyn photocraft_aigen::Transport, base: &str, plan: &Plan, ctx: &crate::jobs::JobCtx) -> Result<Cut> {
+    let model = match &plan.cutter {
+        Cutter::Local(model) => *model,
+        Cutter::Cloud { model, key, timeout_seconds } => return cut_cloud(transport, plan, (model, key, *timeout_seconds), ctx),
+    };
     let control = Control { cancelled: &|| ctx.cancelled(), progress: &|f, m| ctx.progress(f, m), sleep: &|d| std::thread::sleep(d) };
     let picture = |crop: Rect, side: u32| -> Result<(Vec<u8>, (u32, u32))> {
         let size = fitted(crop.width(), crop.height(), side);
@@ -359,7 +391,7 @@ fn cut(transport: &dyn photocraft_aigen::Transport, base: &str, plan: &Plan, ctx
     };
     // What the matting model is sent: at the size it renders, or as large as it is worth.
     let for_matte = |crop: Rect| -> Result<(Vec<u8>, (u32, u32))> {
-        let size = bg_removal::render_size(plan.model, crop.width(), crop.height()).unwrap_or_else(|| fitted(crop.width(), crop.height(), bg_removal::MATTE_SIDE));
+        let size = bg_removal::render_size(model, crop.width(), crop.height()).unwrap_or_else(|| fitted(crop.width(), crop.height(), bg_removal::MATTE_SIDE));
         Ok((opaque_png(&picture_pixels(&plan.pixels, crop, size)?, size, &[])?, size))
     };
     let area = plan.area;
@@ -397,15 +429,15 @@ fn cut(transport: &dyn photocraft_aigen::Transport, base: &str, plan: &Plan, ctx
     if crop.is_empty() {
         return Err(EngineError::Other("nothing of the layer to cut out there".into()));
     }
-    ctx.progress(0.4, &format!("Cutting the edge with {}…", plan.model.name));
+    ctx.progress(0.4, &format!("Cutting the edge with {}…", model.name));
     let (png, mut size) = for_matte(crop)?;
-    let mut matte = read_mask(&bg_removal::matte(transport, base, plan.model, &png, size, &control).map_err(ai_error)?, size)?;
+    let mut matte = read_mask(&bg_removal::matte(transport, base, model, &png, size, &control).map_err(ai_error)?, size)?;
     ctx.check()?;
     // The model squeezes what it is shown into a square: closer in, the subject keeps more detail.
     if let (Keep::Subject, Some(closer)) = (&plan.keep, closer_crop(&matte, size, crop)) {
-        ctx.progress(0.65, &format!("Refining the edge with {}…", plan.model.name));
+        ctx.progress(0.65, &format!("Refining the edge with {}…", model.name));
         let (png, closer_size) = for_matte(closer)?;
-        let again = read_mask(&bg_removal::matte(transport, base, plan.model, &png, closer_size, &control).map_err(ai_error)?, closer_size)?;
+        let again = read_mask(&bg_removal::matte(transport, base, model, &png, closer_size, &control).map_err(ai_error)?, closer_size)?;
         ctx.check()?;
         if again.iter().any(|v| *v >= 0.5) {
             (crop, size, matte) = (closer, closer_size, again);
@@ -422,12 +454,125 @@ fn cut(transport: &dyn photocraft_aigen::Transport, base: &str, plan: &Plan, ctx
         _ => (matte, true),
     };
     if !mask.iter().any(|v| *v >= 0.5) {
-        return Err(EngineError::Other(format!("{} found no subject there: select it more closely, or describe it", plan.model.name)));
+        return Err(EngineError::Other(format!("{} found no subject there: select it more closely, or describe it", model.name)));
     }
     let mask = mask_surface(&mask, size, crop);
     ctx.check()?;
     let cleaned = plan.clean.then(|| matting::decontaminate_surface(&plan.pixels, &mask, CLEAN_RADIUS, 100.0));
-    Ok(Cut { mask, cleaned, matted })
+    Ok(Cut { mask, cleaned, matted, cost: None })
+}
+
+/// A cut-out by Nano Banana 3: the layer (around the selection, when that says what to keep) is
+/// sent at the size it renders, with the words, or a second picture marked with dots, for what to
+/// keep. The answer's alpha, at the size sent, is the mask; a selection holds it, as it holds a
+/// matting model's.
+fn cut_cloud(
+    transport: &dyn photocraft_aigen::Transport,
+    plan: &Plan,
+    (model, key, timeout_seconds): (&Model, &str, u32),
+    ctx: &crate::jobs::JobCtx,
+) -> Result<Cut> {
+    let control = Control { cancelled: &|| ctx.cancelled(), progress: &|f, m| ctx.progress(0.05 + f * 0.8, m), sleep: &|d| std::thread::sleep(d) };
+    let area = plan.area;
+    let crop = match &plan.keep {
+        Keep::Selection(selection) => padded(selection.content_bounds().intersect(&area), area),
+        _ => area,
+    };
+    if crop.is_empty() {
+        return Err(EngineError::Other("nothing of the layer to cut out there".into()));
+    }
+    let size = photocraft_aigen::source_size(model, crop.width(), crop.height());
+    let pixels = picture_pixels(&plan.pixels, crop, size)?;
+    let image = opaque_png(&pixels, size, &[])?;
+    let (prompt, references) = match &plan.keep {
+        Keep::Subject | Keep::Selection(_) => (CLOUD_SUBJECT.to_string(), Vec::new()),
+        Keep::Text(phrase) => (CLOUD_DESCRIBE.replace("{what}", &format!("the {phrase}")), Vec::new()),
+        Keep::Points { keep, drop } => {
+            let marked = dotted(&pixels, size, &sent_points(keep, crop, size), &sent_points(drop, crop, size));
+            let prompt = CLOUD_POINTS.replace("{drop}", if drop.is_empty() { "" } else { CLOUD_DROP });
+            (prompt, vec![opaque_png(&marked, size, &[])?])
+        }
+    };
+    ctx.check()?;
+    ctx.progress(0.05, &format!("Cutting it out with {CLOUD_NAME}\u{2026}"));
+    let source = Source { image, mask: Vec::new(), width: size.0, height: size.1, strength: 1.0, edit: true, references, shown: Vec::new(), outpaint: false };
+    let job = Job { prompt, width: size.0, height: size.1, seed: 0, alpha: true, source: Some(source), loras: Vec::new(), animation: None };
+    let settings = photocraft_aigen::Settings { timeout_seconds, ..photocraft_aigen::Settings::default() };
+    let made = photocraft_aigen::generate(transport, &settings, model, key, &job, &control).map_err(ai_error)?;
+    ctx.check()?;
+    ctx.progress(0.9, "Making the mask\u{2026}");
+    let alpha = answer_alpha(&made.bytes, size)?;
+    if alpha.iter().all(|v| *v >= 0.99) {
+        return Err(EngineError::Other(format!("{CLOUD_NAME} answered without a transparent background: try again, or say what to keep")));
+    }
+    let mask = match &plan.keep {
+        Keep::Selection(selection) => held(&alpha, &coverage(selection, crop, size), size),
+        _ => alpha,
+    };
+    if !mask.iter().any(|v| *v >= 0.5) {
+        return Err(EngineError::Other(format!("{CLOUD_NAME} kept nothing there: describe what to keep, or click on it")));
+    }
+    let mask = mask_surface(&mask, size, crop);
+    ctx.check()?;
+    let cleaned = plan.clean.then(|| matting::decontaminate_surface(&plan.pixels, &mask, CLEAN_RADIUS, 100.0));
+    Ok(Cut { mask, cleaned, matted: true, cost: made.cost })
+}
+
+/// `pixels` (`size`) with a dot on each point: green on what to keep, red on what to leave out,
+/// each ringed in white so it shows on any colour. The result is opaque.
+fn dotted(pixels: &[[f32; 4]], size: (u32, u32), keep: &[[u32; 2]], drop: &[[u32; 2]]) -> Vec<[f32; 4]> {
+    let (w, h) = (size.0 as i64, size.1 as i64);
+    let radius = (f64::from(size.0.min(size.1)) * CLOUD_DOT).max(5.0);
+    let mut out: Vec<[f32; 4]> = pixels.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect();
+    let dots = keep.iter().map(|p| (p, [0.0, 0.85, 0.2])).chain(drop.iter().map(|p| (p, [0.95, 0.1, 0.1])));
+    for ([x, y], colour) in dots {
+        let reach = (radius * 1.35).ceil() as i64;
+        for dy in -reach..=reach {
+            for dx in -reach..=reach {
+                let (px, py) = (i64::from(*x) + dx, i64::from(*y) + dy);
+                if px < 0 || py < 0 || px >= w || py >= h {
+                    continue;
+                }
+                let d = ((dx * dx + dy * dy) as f64).sqrt();
+                let paint = if d <= radius {
+                    [colour[0], colour[1], colour[2]]
+                } else if d <= radius * 1.35 {
+                    [1.0; 3]
+                } else {
+                    continue;
+                };
+                out[(py * w + px) as usize] = [paint[0], paint[1], paint[2], 1.0];
+            }
+        }
+    }
+    out
+}
+
+/// The alpha of the picture a model answered with, 0..=1, at `size` (bilinear when it answered
+/// at another size: Google renders in size classes, in the shape of what it was sent).
+fn answer_alpha(bytes: &[u8], size: (u32, u32)) -> Result<Vec<f32>> {
+    let image = photocraft_codecs::decode(bytes).map_err(|e| EngineError::Other(format!("{CLOUD_NAME}'s answer is not an image PhotoCraft can read ({e})")))?;
+    let (fw, fh) = image.dimensions();
+    let alpha: Vec<f32> = image.to_rgba8().iter().skip(3).step_by(4).map(|a| f32::from(*a) / 255.0).collect();
+    if (fw, fh) == size {
+        return Ok(alpha);
+    }
+    let (fw, fh) = (fw.max(1) as usize, fh.max(1) as usize);
+    let at = |x: usize, y: usize| alpha.get(y.min(fh - 1) * fw + x.min(fw - 1)).copied().unwrap_or(0.0);
+    let (sx, sy) = (fw as f64 / f64::from(size.0.max(1)), fh as f64 / f64::from(size.1.max(1)));
+    let mut out = Vec::with_capacity(size.0 as usize * size.1 as usize);
+    for j in 0..size.1 {
+        let y = ((f64::from(j) + 0.5) * sy - 0.5).max(0.0);
+        let (y0, ty) = (y.floor() as usize, (y - y.floor()) as f32);
+        for i in 0..size.0 {
+            let x = ((f64::from(i) + 0.5) * sx - 0.5).max(0.0);
+            let (x0, tx) = (x.floor() as usize, (x - x.floor()) as f32);
+            let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
+            let bottom = at(x0, y0 + 1) * (1.0 - tx) + at(x0 + 1, y0 + 1) * tx;
+            out.push(top * (1.0 - ty) + bottom * ty);
+        }
+    }
+    Ok(out)
 }
 
 /// Where a cut-out reads from: the pixels of an unlocked pixel layer inside the canvas.
@@ -445,7 +590,11 @@ fn target_layer<'a>(s: &'a Session, p: &Value) -> Result<(&'a Layer, Rect)> {
 
 fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
     let model_id = p.get("model").map_or(Some(bg_removal::DEFAULT_MATTE), Value::as_str).unwrap_or("?");
-    let model = bg_removal::find_matte(model_id).ok_or_else(|| bad(CMD, "`model` must be birefnet|lucida|rmbg-3"))?;
+    let local = if model_id == CLOUD {
+        None
+    } else {
+        Some(bg_removal::find_matte(model_id).ok_or_else(|| bad(CMD, "`model` must be birefnet|lucida|rmbg-3|nano-banana-3"))?)
+    };
     let output = match p.get("output").map(|o| o.as_str().unwrap_or("?")).unwrap_or("mask") {
         "mask" => Output::Mask,
         "layer" => Output::Layer,
@@ -460,6 +609,24 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "`decontaminate` makes new pixels: use output mask or layer"));
     }
     let transport = transport(s)?;
+    let cutter = match local {
+        Some(model) => Cutter::Local(model),
+        None => {
+            let key = s.ai.key(Provider::Gemini);
+            if key.trim().is_empty() {
+                return Err(EngineError::Other(format!("{CLOUD_NAME} needs a Google Gemini API key (Preferences \u{203a} Generative AI)")));
+            }
+            let ai = settings(s);
+            // Its settings in the model list (its size), else the preset's.
+            let model = ai.models.iter().find(|m| m.is_nano_banana_3()).cloned();
+            let model = model.unwrap_or_else(|| Model::cloud(Provider::Gemini, CLOUD_NAME, "gemini-nano-banana-3", true));
+            Cutter::Cloud { model: Box::new(model), key, timeout_seconds: ai.timeout_seconds }
+        }
+    };
+    let model_id = match &cutter {
+        Cutter::Local(model) => model.id,
+        Cutter::Cloud { .. } => CLOUD,
+    };
     let (id, area, pixels) = {
         let (layer, area) = target_layer(s, p)?;
         let pixels = layer.surface().cloned().ok_or_else(|| EngineError::Other("the layer has no pixels".into()))?;
@@ -473,10 +640,14 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
         Keep::Points { .. } => "points",
     };
     let phrase = if let Keep::Text(text) = &keep { Some(text.clone()) } else { None };
-    refresh_engine_paths(s)?;
+    // A cut-out in the cloud needs nothing of the local engine.
+    let on_engine = matches!(cutter, Cutter::Local(_));
+    if on_engine {
+        refresh_engine_paths(s)?;
+    }
     let ai = settings(s);
-    let server = s.ai.server.clone();
-    let plan = Plan { pixels, area, keep, model, clean };
+    let server = s.ai.server.clone().filter(|_| on_engine);
+    let plan = Plan { pixels, area, keep, cutter, clean };
     crate::jobs::run(
         s,
         LABEL,
@@ -494,7 +665,7 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
             let depth = s.active().ok_or(EngineError::NoDocument)?.doc.depth;
             // Cleaned colours are new pixels: they go on a layer of their own, as Select and Mask does.
             let to_layer = output == Output::Layer || done.cleaned.is_some();
-            let Cut { mask, cleaned, matted } = done;
+            let Cut { mask, cleaned, matted, cost } = done;
             let layer = s.edit(LABEL, |doc, active| {
                 if output == Output::Selection {
                     doc.selection = Some(mask.clone());
@@ -525,12 +696,14 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({
                 "layer": layer.0,
                 "bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()],
-                "model": model.id,
+                "model": model_id,
                 "keep": keep_name,
                 "phrase": phrase,
                 "output": if to_layer { "layer" } else if output == Output::Selection { "selection" } else { "mask" },
                 // false: SAM's own mask, since the matting model took something else for the subject.
                 "matted": matted,
+                // US dollars billed (Nano Banana 3), when it said; else null.
+                "cost": cost,
             }))
         },
     )
@@ -627,7 +800,7 @@ pub fn installed(_: &Session) -> Vec<(&'static str, bool)> {
 
 fn list_models(s: &mut Session, _: &Value) -> Result<Value> {
     let have = installed(s);
-    let models: Vec<Value> = bg_removal::models()
+    let mut models: Vec<Value> = bg_removal::models()
         .iter()
         .map(|m| {
             let on = have.iter().any(|(id, yes)| *id == m.id && *yes);
@@ -636,6 +809,9 @@ fn list_models(s: &mut Session, _: &Value) -> Result<Value> {
                 "licence": m.licence, "licenceUrl": m.licence_url, "page": m.page, "installed": on})
         })
         .collect();
+    // Nano Banana 3 runs in the cloud: nothing to install, ready once there is a Gemini key.
+    models.push(json!({"id": CLOUD, "name": CLOUD_NAME, "role": "Cuts out in the cloud: no install, a Google Gemini key, billed per picture", "kind": "cloud",
+        "installed": true, "ready": !s.ai.key(Provider::Gemini).trim().is_empty()}));
     Ok(json!({"models": models, "default": bg_removal::DEFAULT_MATTE}))
 }
 
@@ -779,7 +955,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "AI Remove Background",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"keep":"subject|selection|describe|points"="subject" (subject: what the matting model takes for the main subject; selection: what is in the selection, a rough one will do; describe: what SAM 3.1 finds from `prompt`; points: what it finds at `points`),"prompt":str? (for describe: a short name, "couple", "woman in red"),"points":[{"x":px,"y":px,"keep":bool=true},…]? (for points, in document pixels, at most 32, at least one to keep),"model":"birefnet|lucida|rmbg-3"="birefnet" (cuts the edge: fast photo cut-outs, graphics, logos and glass, or RMBG 3.0 for the finest hair and soft detail, CC BY-NC 4.0),"output":"mask|layer|selection"="mask" (mask: a layer mask, nothing is deleted; layer: a masked copy above, the layer hidden),"decontaminate":bool=false (cleans the background's colour out of the edge: new pixels, so the result is a layer)} → {layer,bounds,model,keep,phrase,output,matted (false: SAM's own mask was used)}: runs on the local engine, which is started if need be. A background job (cancellable), one undo step. Models: ai.removeBackgroundModels"##,
+            params: r##"{"layer":id?,"keep":"subject|selection|describe|points"="subject" (subject: what the matting model takes for the main subject; selection: what is in the selection, a rough one will do; describe: what SAM 3.1 finds from `prompt`; points: what it finds at `points`),"prompt":str? (for describe: a short name, "couple", "woman in red"),"points":[{"x":px,"y":px,"keep":bool=true},…]? (for points, in document pixels, at most 32, at least one to keep),"model":"birefnet|lucida|rmbg-3|nano-banana-3"="birefnet" (cuts the edge: fast photo cut-outs, graphics, logos and glass, or RMBG 3.0 for the finest hair and soft detail, CC BY-NC 4.0; nano-banana-3: Google's model in the cloud, with a Gemini key and nothing installed, for every keep: it is sent the layer, or for points the layer marked with dots, and its transparent answer's alpha becomes the mask, so the layer's pixels are not changed),"output":"mask|layer|selection"="mask" (mask: a layer mask, nothing is deleted; layer: a masked copy above, the layer hidden),"decontaminate":bool=false (cleans the background's colour out of the edge: new pixels, so the result is a layer)} → {layer,bounds,model,keep,phrase,output,matted (false: SAM's own mask was used),cost (USD billed by nano-banana-3, when it said; else null)}: runs on the local engine, which is started if need be (nano-banana-3: in the cloud). A background job (cancellable), one undo step. Models: ai.removeBackgroundModels"##,
             enabled: can_cut,
             run: remove_background,
             journal: false,
@@ -789,7 +965,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Background Removal Models",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {models:[{id,name,role,kind ("matte": cuts the edge; "target": finds what to keep),file,folder,size (bytes),licence,licenceUrl,page,installed}],default}"##,
+            params: r##"{} → {models:[{id,name,role,kind ("matte": cuts the edge; "target": finds what to keep; "cloud": does both in the cloud, with no file, and is `ready` with a Gemini key),file,folder,size (bytes),licence,licenceUrl,page,installed}],default}"##,
             enabled: |_| Ok(()),
             run: list_models,
             journal: false,

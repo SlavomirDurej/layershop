@@ -275,10 +275,14 @@ fn the_models_are_listed_with_their_licences() {
     let mut s = session(&fake);
     let r = s.execute("ai.removeBackgroundModels", json!({})).unwrap();
     let models = r["models"].as_array().unwrap();
-    assert_eq!(models.iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["birefnet", "lucida", "rmbg-3", "sam-3-1"]);
+    assert_eq!(models.iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["birefnet", "lucida", "rmbg-3", "sam-3-1", "nano-banana-3"]);
     assert_eq!((&models[2]["licence"], &models[2]["kind"]), (&json!("CC BY-NC 4.0"), &json!("matte")));
     assert_eq!(models[3]["licence"], "SAM License");
     assert_eq!(models[3]["kind"], "target");
+    // The cloud one has nothing to install, and is ready once there is a key.
+    assert_eq!((&models[4]["kind"], &models[4]["ready"]), (&json!("cloud"), &json!(false)));
+    s.execute("ai.setKey", json!({"provider": "gemini", "key": "test"})).unwrap();
+    assert_eq!(s.execute("ai.removeBackgroundModels", json!({})).unwrap()["models"][4]["ready"], true);
 }
 
 #[test]
@@ -457,4 +461,84 @@ fn an_empty_layer_has_nothing_to_remove() {
     assert!(nothing_to_remove(&s, &[]));
     let e = s.execute("ai.removeBackground", json!({})).unwrap_err().to_string();
     assert!(e.contains(NOTHING_TITLE), "{e}");
+}
+
+/// A Google that answers every request with a `w`×`h` picture, opaque on its left half and
+/// transparent on the right, with the tokens it billed; it keeps the URLs and the JSON sent.
+struct FakeGoogle {
+    size: (u32, u32),
+    sent: Mutex<Vec<(String, Value)>>,
+}
+
+impl Transport for FakeGoogle {
+    fn send(&self, r: &Request) -> photocraft_aigen::Result<Response> {
+        self.sent.lock().unwrap().push((r.url.clone(), serde_json::from_slice(&r.body).unwrap_or(Value::Null)));
+        let (w, h) = self.size;
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| if i % w < w / 2 { [200, 40, 40, 255] } else { [0, 0, 0, 0] }).collect();
+        let png = photocraft_codecs::encode(&Image::from_u8(w, h, ChannelLayout::Rgba, rgba).unwrap(), Format::Png, &EncodeOptions::default()).unwrap();
+        let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png);
+        let usage = json!({"total_input_tokens": 1200, "total_output_tokens": 1700, "total_thought_tokens": 0, "output_tokens_by_modality": [{"modality": "image", "tokens": 1680}]});
+        let body = json!({"steps": [{"type": "model_output", "content": [{"type": "image", "mime_type": "image/png", "data": data}]}], "usage": usage});
+        Ok(Response { status: 200, body: body.to_string().into_bytes() })
+    }
+}
+
+/// A picture of what Google was sent: `data` in a part of its `input`.
+fn sent_picture(part: &Value) -> Image {
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, part["data"].as_str().unwrap()).unwrap();
+    photocraft_codecs::decode(&bytes).unwrap()
+}
+
+#[test]
+fn nano_banana_3_cuts_out_in_the_cloud_and_only_its_alpha_is_used() {
+    let fake = FakeEngine::new(white, black);
+    let mut s = session(&fake);
+    // It answers at a size of its own, in the shape it was sent.
+    let google = Arc::new(FakeGoogle { size: (64, 32), sent: Mutex::new(Vec::new()) });
+    s.ai.transport = Some(google.clone());
+    let e = s.execute("ai.removeBackground", json!({"model": "nano-banana-3"})).unwrap_err().to_string();
+    assert!(e.contains("Gemini API key"), "{e}");
+    s.execute("ai.setKey", json!({"provider": "gemini", "key": "test"})).unwrap();
+    let before = s.active().unwrap().doc.layers[0].surface().unwrap().clone();
+
+    let r = s.execute("ai.removeBackground", json!({"model": "nano-banana-3"})).unwrap();
+    assert_eq!((&r["model"], &r["output"]), (&json!("nano-banana-3"), &json!("mask")));
+    assert!(r["cost"].as_f64().is_some_and(|c| c > 0.0), "{r}");
+    {
+        let sent = google.sent.lock().unwrap();
+        // Google alone, asked for a transparent picture of the layer, with nothing marked.
+        assert!(sent.iter().all(|(url, _)| url.ends_with("/interactions")), "the local engine is not asked");
+        let (_, body) = sent.last().unwrap();
+        assert_eq!(body["response_format"]["background"], "transparent");
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input.len(), 2, "the layer, then the words");
+        assert!(input[1]["text"].as_str().unwrap().contains("main subject"));
+    }
+    // The answer's alpha is the mask: the left half kept, the right half gone; no pixel changed.
+    let d = s.active().unwrap();
+    let layer = d.doc.layers.iter().find(|l| l.mask.is_some()).expect("a layer mask");
+    assert_eq!(layer.surface().unwrap(), &before, "the layer's pixels are its own");
+    let mask = &layer.mask.as_ref().unwrap().surface;
+    let at = |x: i32, y: i32| mask.read_region(Rect::new(x, y, x + 1, y + 1))[0];
+    assert!(at(10, 20) > 0.9 && at(70, 20) < 0.1, "{} {}", at(10, 20), at(70, 20));
+    s.execute("edit.undo", json!({})).unwrap();
+
+    // Clicks are drawn on a second picture: green on what to keep, red on what to leave out.
+    s.execute("ai.removeBackground", json!({"model": "nano-banana-3", "keep": "points", "points": [{"x": 20, "y": 20}, {"x": 60, "y": 20, "keep": false}]}))
+        .unwrap();
+    let sent = google.sent.lock().unwrap();
+    let input = sent.last().unwrap().1["input"].as_array().unwrap().clone();
+    assert_eq!(input.len(), 3, "the layer, the layer marked, then the words");
+    let text = input[2]["text"].as_str().unwrap();
+    assert!(text.contains("green dots") && text.contains("red dots"), "{text}");
+    let (clean, marked) = (sent_picture(&input[0]).to_rgba8(), sent_picture(&input[1]).to_rgba8());
+    let (w, h) = sent_picture(&input[0]).dimensions();
+    let px = |img: &[u8], fx: f64| {
+        let (x, y) = ((fx * f64::from(w)) as usize, h as usize / 2);
+        img[(y * w as usize + x) * 4..][..3].to_vec()
+    };
+    let (kept, left_out) = (px(&marked, 0.25), px(&marked, 0.75));
+    assert!(kept[1] > 200 && kept[0] < 50, "a green dot on what to keep: {kept:?}");
+    assert!(left_out[0] > 200 && left_out[1] < 50, "a red dot on what to leave out: {left_out:?}");
+    assert_ne!(px(&clean, 0.25), kept, "the first picture is clean");
 }
