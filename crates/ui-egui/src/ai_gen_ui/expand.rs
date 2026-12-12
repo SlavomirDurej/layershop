@@ -72,7 +72,12 @@ pub(super) fn row(ui: &mut egui::Ui, m: &mut Map<String, Value>, loras: Option<&
     }
     if let Some((text, error)) = &state.ended {
         ui.label("");
-        ui.label(RichText::new(text).color(if *error { t.warning } else { t.text_dim }).size(11.0));
+        // Wrapped to the field's width: an error names where to sign in, and a grid cell
+        // would otherwise run it past the dialog's edge.
+        ui.vertical(|ui| {
+            ui.set_max_width(field_width(ui) + 8.0);
+            ui.add(egui::Label::new(RichText::new(text).color(if *error { t.warning } else { t.text_dim }).size(11.0)).wrap());
+        });
         ui.end_row();
     }
     ui.label("");

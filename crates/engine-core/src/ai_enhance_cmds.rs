@@ -236,7 +236,17 @@ fn expand_prompt_install(s: &mut Session, _: &Value) -> Result<Value> {
         return Ok(json!({"file": FILE, "installed": true, "downloaded": false}));
     }
     let dest = own.join("loras").join(FILE);
-    let token = s.ai.hf_token();
+    // A Hugging Face sign-in about to expire is renewed first, as the Local AI setup does.
+    let mut signed = s.ai.hf();
+    let now = photocraft_aisetup::hf::unix_now();
+    if signed.needs_refresh(now)
+        && let Some(transport) = s.ai.transport.clone()
+        && let Ok(fresh) = photocraft_aisetup::hf::refresh(transport.as_ref(), &env.hf_client_id, &signed, now)
+    {
+        s.ai.set_hf(&fresh);
+        signed = fresh;
+    }
+    let token = signed.access;
     crate::jobs::run(
         s,
         "Install Expand Prompt LoRA",
@@ -249,6 +259,10 @@ fn expand_prompt_install(s: &mut Session, _: &Value) -> Result<Value> {
             let progress = |n: u64| ctx.progress(n as f32 / file.size.max(1) as f32, &format!("Downloading the Expand Prompt LoRA\u{2026} {} of {}", human(n), human(file.size)));
             download::download(&dl, &spec, &dest, &progress).map_err(|e| match e {
                 photocraft_aisetup::Error::Cancelled => EngineError::Cancelled,
+                // The setup's own words point at its Models step: here, say where to sign in.
+                photocraft_aisetup::Error::Access(_) => EngineError::Other(
+                    "Hugging Face refused the download: Ideogram's repository is gated. Sign in with Hugging Face in File \u{203a} Set Up Local AI, accept the licence on huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy with that account, then press Install again".into(),
+                ),
                 e => EngineError::Other(e.to_string()),
             })?;
             Ok(dest.display().to_string())
