@@ -1325,6 +1325,29 @@ fn a_saved_control_port_turns_the_agent_connection_on() {
     assert!(!load("{}").connect_agents, "off by default");
 }
 
+/// An Ideogram 4.6 model saved by LayerShop 0.24.4 Preview 1 named files that can't be downloaded
+/// (an unpublished repack, a VAE ComfyUI 0.48 washes out), so it showed as missing with no way to
+/// install it. It loads with the files Ideogram publishes; a file the user chose, and other
+/// models, stay as they were.
+#[test]
+fn ideogram_4_6_saved_on_preview_1_files_loads_with_the_published_ones() {
+    let load = |models: serde_json::Value| {
+        let mut session = crate::session();
+        session.load_prefs_json(&json!({"integrations": {"ai": {"models": models}}}).to_string()).unwrap();
+        session.prefs().integrations.ai.models.clone()
+    };
+    let old = json!({"id": "ideogram-4-6-2", "name": "Ideogram 4.6", "provider": "comfy", "family": "ideogram46",
+        "unet": "ideogram4.6_dev_fp8_scaled.safetensors", "clip": "qwen3vl_8b_fp8_scaled.safetensors", "vae": "ideogram4.6_vae.safetensors"});
+    let mine = json!({"id": "mine", "provider": "comfy", "family": "ideogram46", "unet": "my_ideogram_4.6.safetensors", "vae": "my_vae.safetensors"});
+    let other = json!({"id": "flux", "provider": "comfy", "family": "flux2", "vae": "ideogram4.6_vae.safetensors"});
+    let models = load(json!([old, mine, other]));
+    let current = photocraft_aigen::Family::Ideogram46.preset();
+    assert_eq!((models[0].unet.as_str(), models[0].vae.as_str()), (current.unet.as_str(), current.vae.as_str()));
+    assert_eq!((models[0].id.as_str(), models[0].clip.as_str()), ("ideogram-4-6-2", "qwen3vl_8b_fp8_scaled.safetensors"));
+    assert_eq!((models[1].unet.as_str(), models[1].vae.as_str()), ("my_ideogram_4.6.safetensors", "my_vae.safetensors"));
+    assert_eq!(models[2].vae, "ideogram4.6_vae.safetensors");
+}
+
 /// #17777: the Preset row tells workflow presets apart by name, so `prefs.set` refuses a list that repeats one, by any
 /// path, and keeps what was stored; distinct names are stored.
 #[test]

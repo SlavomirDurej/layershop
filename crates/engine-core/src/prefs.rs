@@ -1468,14 +1468,19 @@ impl Default for RawWorkflowPreset {
 
 /// Before the agents switch, a Control Port other than 0 started the control server by itself.
 /// A saved `integrations` section like that keeps its connection: the port now means "on, at this
-/// port". Every reader of the saved section applies this (the app, its launch read, and
-/// `photocraft-cli mcp`), so they agree.
+/// port". Saved AI models whose files have since been replaced get the new ones
+/// ([`photocraft_aigen::model::migrate_saved`]). Every reader of the saved section applies this
+/// (the app, its launch read, and `photocraft-cli mcp`), so they agree.
 pub fn migrate_integrations(section: &mut Value) {
     if let Some(integrations) = section.as_object_mut()
         && !integrations.contains_key("connectAgents")
         && integrations.get("controlPort").and_then(Value::as_u64).is_some_and(|p| (1..=65535).contains(&p))
     {
         integrations.insert("connectAgents".into(), json!(true));
+    }
+    // Models set up with files that have since been replaced.
+    if let Some(ai) = section.get_mut("ai") {
+        photocraft_aigen::model::migrate_saved(ai);
     }
 }
 

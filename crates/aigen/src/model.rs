@@ -644,6 +644,31 @@ pub fn writes_prompts(file: &str) -> bool {
     ["magic_prompt", "magic-prompt", "magicprompt"].iter().any(|n| name.contains(n))
 }
 
+/// The files LayerShop 0.24.4 Preview 1 set Ideogram 4.6 up with, before ComfyUI ran it: a
+/// repack of the early-access weights that was never published, and a VAE with 4.6's latent
+/// statistics built in (which ComfyUI 0.48 applies again, washing pictures out). Each with the
+/// file Ideogram publishes for ComfyUI that takes its place.
+const RETIRED_IDEOGRAM_46_FILES: [(&str, &str, &str); 2] =
+    [("unet", "ideogram4.6_dev_fp8_scaled.safetensors", IDEOGRAM_46_UNET), ("vae", "ideogram4.6_vae.safetensors", "flux2-vae.safetensors")];
+
+/// Saved settings (`integrations.ai`, as JSON) brought up to date: an Ideogram 4.6 model still on
+/// Preview 1's files ([`RETIRED_IDEOGRAM_46_FILES`]) is given the published ones. Its old file
+/// can't be downloaded anywhere, so it could only ever show as missing; with the published file
+/// the model settings offer to install it. Anything else is left as it is.
+pub fn migrate_saved(ai: &mut serde_json::Value) {
+    let Some(models) = ai.get_mut("models").and_then(serde_json::Value::as_array_mut) else { return };
+    for model in models.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+        if model.get("family").and_then(serde_json::Value::as_str) != Some(Family::Ideogram46.key()) {
+            continue;
+        }
+        for (key, old, new) in RETIRED_IDEOGRAM_46_FILES {
+            if model.get(key).and_then(serde_json::Value::as_str).is_some_and(|f| f.trim() == old) {
+                model.insert(key.into(), new.into());
+            }
+        }
+    }
+}
+
 /// SenseNova U1.6's checkpoint as ComfyUI's templates name it, and its 8-step LoRA.
 pub const SENSENOVA_CHECKPOINT: &str = "sensenova_u1.6_8b_mot_int8_convrot.safetensors";
 pub const SENSENOVA_TURBO_LORA: &str = "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors";

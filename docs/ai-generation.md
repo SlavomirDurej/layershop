@@ -1142,6 +1142,13 @@ it shares.
   threshold 15, blur 8, feather 60, shade matching, as in ComfyUI's template). With a selection
   the edit paints inside it alone (Set Latent Noise Mask), as with every edit model, and
   Snapback is not used.
+- Settings saved by LayerShop 0.24.4 Preview 1 named files that can't be downloaded: an
+  unpublished repack (`ideogram4.6_dev_fp8_scaled`) and a VAE with 4.6's statistics built in
+  (`ideogram4.6_vae`, washed out on ComfyUI 0.48). An Ideogram 4.6 model with either loads
+  with the published file in its place (`ideogram_4.6_int8_convrot`, `flux2-vae`), so its
+  settings offer **Install…** instead of asking for a manual download
+  (`aigen::model::migrate_saved`, applied with the rest of the saved `integrations`). Other
+  file names are left as the user chose them.
 - Before any 4.6 job PhotoCraft asks the server for `Ideogram46MagicPrompt`
   (`GET /object_info/…`), a node only ComfyUI 0.48 and later have. On an older server the job is
   refused in words, saying to update the engine, before anything is sent.
