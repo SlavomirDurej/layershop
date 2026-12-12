@@ -3,9 +3,12 @@
 //! breakfast table, 2026-12-11) it cuts the objects out hard and paints the shadows out of its
 //! background. The layer's own pixels still have them: near an object, where the picture is darker
 //! than the model's background and the model's is not darker there too, that darkness is the
-//! object's shadow. It goes on the object's layer, as black at that strength, and comes out of the
-//! background's pixels, so the group still looks as the layer did and the shadow moves with its
-//! object.
+//! object's shadow. It goes on the object's layer and comes out of the background's pixels (see
+//! `Ground` in the parent module), so the group still looks as the layer did and the shadow moves
+//! with its object. Where the model did draw a shadow, its pixels are not taken as part of the
+//! object (see [`super::body`]), so they are compared too, and count as near it: a shadow it drew
+//! too faint, or short of where the picture's reaches, is made as dark and as long as the
+//! picture's.
 //!
 //! Shadows are soft, so they are found on a grid of cells a few pixels across, where the tiles,
 //! grain and texture the model draws a little differently average out.
@@ -24,16 +27,11 @@ const COMPARE: f32 = 0.006;
 const NOISE: f32 = 0.04;
 /// A shadow is at most this dark.
 const DARKEST: f32 = 0.85;
-/// A layer whose soft pixels (neither clear nor solid) are at least this share of its solid ones
-/// has its shadow from the model already.
-const OWN_SHADOW: f32 = 0.08;
-
-/// What one object's layer, as the model drew it, says about shadows.
+/// Where one object's layer, as the model drew it, is.
 pub(super) struct Object {
-    /// Its alpha, a mean for each cell.
+    /// Its alpha, with any shadow the model drew, a mean for each cell: a shadow near it, or
+    /// near that shadow, is its own.
     cover: Vec<f32>,
-    /// The model drew its shadow on its layer.
-    own_shadow: bool,
 }
 
 /// The grid the shadows are found on, over a `w`×`h` layer.
@@ -76,22 +74,16 @@ fn luma(p: &[f32; 4]) -> f32 {
 /// An object's layer as the model drew it (`drawn`, straight RGBA).
 pub(super) fn object(g: &Grid, drawn: &[[f32; 4]]) -> Object {
     let mut cover = vec![0.0f32; g.gw * g.gh];
-    let (mut soft_px, mut solid) = (0usize, 0usize);
     for (i, p) in drawn.iter().enumerate() {
         cover[g.of(i)] += p[3];
-        match p[3] {
-            a if a >= 0.9 => solid += 1,
-            a if a > 0.05 => soft_px += 1,
-            _ => {}
-        }
     }
     let per = (g.cell * g.cell) as f32;
     cover.iter_mut().for_each(|c| *c /= per);
-    Object { cover, own_shadow: solid > 0 && soft_px as f32 >= OWN_SHADOW * solid as f32 }
+    Object { cover }
 }
 
 /// The shadows found, on the grid: how dark, and each object's share of that (smoothly, so two
-/// objects' shadows meet without a seam), `None` for an object that has its own.
+/// objects' shadows meet without a seam), `None` for the background's place.
 pub(super) struct Shadows {
     g: Grid,
     alpha: Vec<f32>,
@@ -112,14 +104,6 @@ impl Shadows {
             _ => 0.0,
         }
     }
-
-    /// How dark all the shadows found are together at pixel `i`: what comes off the background.
-    pub(super) fn all(&self, i: usize) -> f32 {
-        if self.sample(&self.alpha, i) <= 0.0 {
-            return 0.0;
-        }
-        1.0 - (0..self.shares.len()).map(|k| 1.0 - self.of(i, k)).product::<f32>()
-    }
 }
 
 fn scalar(v: &[f32], g: &Grid, gx: f32, gy: f32) -> f32 {
@@ -135,8 +119,8 @@ fn scalar(v: &[f32], g: &Grid, gx: f32, gy: f32) -> f32 {
 
 /// The shadows in the `original` pixels that the model's `background` does not have, near the
 /// `objects` (indexed as the answer's pictures, `None` for the background's place), with `total`
-/// the cover of all of them at each pixel. `None` when there are none, or the model's background
-/// is too far from the picture to compare with.
+/// the cover of all of them at each pixel. `None` when there are no objects, or the model's
+/// background is too far from the picture to compare with.
 pub(super) fn found(g: &Grid, original: &[[f32; 4]], background: &[[f32; 4]], total: &[f32], objects: &[Option<Object>]) -> Option<Shadows> {
     let n = g.gw * g.gh;
     // The brightness of both where nothing covers the background, a mean for each cell.
@@ -193,16 +177,9 @@ pub(super) fn found(g: &Grid, original: &[[f32; 4]], background: &[[f32; 4]], to
         pulls.push(Some(pull));
     }
     let near: Vec<f32> = near.iter().map(|&p| smoothstep((0.0005, 0.02), p)).collect();
-    // Each object's share of a shadow: its pull over all of theirs. One with its own shadow
-    // keeps its share out of what is found.
-    let shares: Vec<Option<Vec<f32>>> = pulls
-        .into_iter()
-        .zip(objects)
-        .map(|(pull, object)| {
-            let (pull, object) = (pull?, object.as_ref()?);
-            (!object.own_shadow).then(|| pull.iter().zip(&sum).map(|(p, s)| if *s > 0.0 { p / s } else { 0.0 }).collect())
-        })
-        .collect();
+    // Each object's share of a shadow: its pull over all of theirs.
+    let shares: Vec<Option<Vec<f32>>> =
+        pulls.into_iter().map(|pull| Some(pull?.iter().zip(&sum).map(|(p, s)| if *s > 0.0 { p / s } else { 0.0 }).collect())).collect();
     if shares.iter().all(Option::is_none) {
         return None;
     }
@@ -232,10 +209,7 @@ pub(super) fn found(g: &Grid, original: &[[f32; 4]], background: &[[f32; 4]], to
             a[c] = seen[c].min(1.0);
         }
     }
-    let dark = filled(&v, &a, (g.gw, g.gh));
-    let alpha: Vec<f32> = (0..n).map(|c| dark[c][0] * near[c]).collect();
-    if alpha.iter().all(|a| *a < 0.05) {
-        return None;
-    }
+    let dark: Vec<f32> = filled(&v, &a, (g.gw, g.gh)).iter().map(|d| d[0]).collect();
+    let alpha: Vec<f32> = (0..n).map(|c| dark[c] * near[c]).collect();
     Some(Shadows { g: *g, alpha, shares })
 }

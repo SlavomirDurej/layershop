@@ -689,9 +689,9 @@ undo takes it all away. It needs a Google Gemini key, and the picture is sent to
   picks the main objects and the text, and they are named Object 1, Object 2, ….
 - **Keep the original pixels** (on by default): each object's layer keeps the layer's own pixels
   where the object is solid and nothing in front of it covers it, and the background keeps them
-  wherever no object covers it. The model's pixels are used only at soft edges, in shadows and
-  for what was hidden. So the group looks as the layer did. Off, every layer has the model's
-  pixels, which it redraws a little.
+  wherever no object covers it. The model's pixels are used only at soft edges and for what was
+  hidden; shadows are made from the picture (see Shadows below). So the group looks as the layer
+  did. Off, every layer has the model's pixels, which it redraws a little.
 
 The model repaints the whole background, a shade off from the picture (lighter, in testing). So
 that what it filled in doesn't show as a patch once an object is hidden or moved, the fill is
@@ -712,16 +712,30 @@ A layer the model drew somewhere else, or redrew (its solid pixels differ from t
 than about 12% on average), keeps the model's pixels even with Keep the original pixels on: the
 result lists it under `redrawn`.
 
-**Shadows.** The model doesn't always do as asked with shadows: on some pictures it cuts the
-objects out hard and paints their shadows out of the background (a breakfast table, 2026-12-11).
-The layer's own pixels still have them, so PhotoCraft finds them. Near the objects, where the
-picture is darker than the model's background, that darkness is a cast shadow. It goes on the
-nearest object's layer, as a soft black shadow at that strength (shared smoothly between two
-objects where their shadows meet), and comes out of the background's pixels. The group still looks
-as the layer did, and each shadow now moves with its object. Brightness is compared over a small
-blur, so the model's slightly different texture averages out, and darkening of a few percent is
-taken as noise. An object the model drew with its own soft shadow keeps that one. The result lists
-the layers given a shadow under `shadows`.
+**Shadows.** The model doesn't always do as asked with shadows. On some pictures it cuts the
+objects out hard and paints their shadows out of the background (a breakfast table, 2026-12-11);
+on others it draws them far too faint, or dithered, or shorter than they are (a mug in low sun).
+The layer's own pixels still have the shadows, so PhotoCraft finds them. Near each object, and
+along any shadow the model drew for it, where the picture is darker than the model's background,
+that darkness is the object's cast shadow (shared smoothly between two objects where their
+shadows meet). The model's own shadow pixels say only where a shadow is, never how dark.
+
+With Keep the original pixels on, each shadow goes on its object's layer and comes out of the
+background, and the group still looks exactly as the layer did:
+
+- Under a light shadow the background keeps the picture's own texture, lifted, colour channel by
+  colour channel, to the model's light (a shadow is warmer or cooler as well as darker).
+- Under a deep shadow the model's background takes over. Lifting a deep shadow's pixels would
+  bring up a colour the light never had: on a wooden table, the warm light the wood throws back
+  into it, which came out bright orange.
+- The shadow on the object's layer is as dark, and in the colour, that this needs.
+
+Off, the shadows go on the object layers in black over the model's background. The result lists
+the layers that have a shadow under `shadows`.
+
+What the shadows can't tell apart: darkening that spreads further than a shadow reaches, and
+that the model didn't draw a shadow for (light falling off across a table), is left in the
+background. A shadow that falls on another object stays in that object's pixels.
 
 **Cost.** The tab shows an estimate before the run: each picture of the answer is billed (about
 $0.05 at 2K), with the picture sent and the model's thinking on top. A five-layer split at 2K was

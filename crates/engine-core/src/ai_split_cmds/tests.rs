@@ -17,11 +17,16 @@ const H: u32 = 40;
 /// `tint` makes the background the picture lighter by that much everywhere, the object's part
 /// filled in perfectly (a model whose background is a shade off, as Nano Banana 3's was);
 /// `lift` paints the shadow in [`SHADE`] out of the background and leaves it off the object (a
-/// model that dropped the shadow, as Nano Banana 3 did on a live split).
+/// model that dropped the shadow, as Nano Banana 3 did on a live split); with `own_shadow` too,
+/// it draws the near half of that shadow on the object's layer, far fainter than it is (as it
+/// drew a mug's on another picture).
 struct FakeGoogle {
     paint: Option<[u8; 3]>,
     tint: Option<u8>,
     lift: bool,
+    own_shadow: bool,
+    /// How much light the shadow lets through, each channel.
+    shade: [f32; 3],
     sent: Mutex<Vec<Value>>,
 }
 
@@ -31,6 +36,8 @@ const FILL: [u8; 3] = [10, 200, 10];
 /// through.
 const SHADE: [f32; 4] = [BOX[2], BOX[1], BOX[2] + 0.1, BOX[3]];
 const SHADE_LIGHT: f32 = 0.6;
+/// The alpha of the shadow the fake draws with `own_shadow`: a third of the picture's.
+const FAINT: u8 = 34;
 
 fn png(w: u32, h: u32, layout: ChannelLayout, data: Vec<u8>) -> String {
     let bytes = photocraft_codecs::encode(&Image::from_u8(w, h, layout, data).unwrap(), Format::Png, &EncodeOptions::default()).unwrap();
@@ -61,7 +68,7 @@ impl Transport for FakeGoogle {
         let sent_at = |i: u32| {
             let at = (((i / w) * 2 * sw + (i % w) * 2) * 4) as usize;
             let px = [rgb[at], rgb[at + 1], rgb[at + 2]];
-            if self.lift && in_shade(i) { px.map(|v| (f32::from(v) / SHADE_LIGHT).round().min(255.0) as u8) } else { px }
+            if self.lift && in_shade(i) { [0, 1, 2].map(|c| (f32::from(px[c]) / self.shade[c]).round().min(255.0) as u8) } else { px }
         };
         // The background: the picture, with the object painted out.
         let background: Vec<u8> = (0..w * h)
@@ -79,6 +86,8 @@ impl Transport for FakeGoogle {
                 if in_box(i) {
                     let [r, g, b] = self.paint.unwrap_or(sent_at(i));
                     [r, g, b, 255]
+                } else if self.own_shadow && in_shade(i) && ((i % w) as f32 / w as f32) < (SHADE[0] + SHADE[2]) / 2.0 {
+                    [0, 0, 0, FAINT]
                 } else {
                     [0, 0, 0, 0]
                 }
@@ -141,7 +150,7 @@ fn inside_and_outside(s: &Session) -> ((i32, i32), (i32, i32)) {
 
 #[test]
 fn the_layers_go_in_a_group_above_and_keep_the_original_pixels() {
-    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: false, sent: Mutex::new(Vec::new()) });
+    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: false, own_shadow: false, shade: [SHADE_LIGHT; 3], sent: Mutex::new(Vec::new()) });
     let mut s = session(&google);
     let e = s.execute("ai.splitLayers", json!({})).unwrap_err().to_string();
     assert!(e.contains("Gemini API key"), "{e}");
@@ -183,7 +192,7 @@ fn the_layers_go_in_a_group_above_and_keep_the_original_pixels() {
 
 #[test]
 fn the_answer_lands_where_it_was_drawn_through_the_padding() {
-    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: false, sent: Mutex::new(Vec::new()) });
+    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: false, own_shadow: false, shade: [SHADE_LIGHT; 3], sent: Mutex::new(Vec::new()) });
     let mut s = with_key(&google);
     // The model's own pixels: what it drew over the picture it was sent, put back in place.
     let r = s.execute("ai.splitLayers", json!({"pixels": "model", "size": "1K"})).unwrap();
@@ -209,7 +218,8 @@ fn the_answer_lands_where_it_was_drawn_through_the_padding() {
 
 #[test]
 fn a_layer_the_model_redrew_keeps_its_pixels_and_says_so() {
-    let google = Arc::new(FakeGoogle { paint: Some([250, 0, 250]), tint: None, lift: false, sent: Mutex::new(Vec::new()) });
+    let google =
+        Arc::new(FakeGoogle { paint: Some([250, 0, 250]), tint: None, lift: false, own_shadow: false, shade: [SHADE_LIGHT; 3], sent: Mutex::new(Vec::new()) });
     let mut s = with_key(&google);
     let r = s.execute("ai.splitLayers", json!({"layers": ["sign"], "size": "1K"})).unwrap();
     assert_eq!(r["redrawn"], json!(["sign"]));
@@ -222,7 +232,7 @@ fn a_layer_the_model_redrew_keeps_its_pixels_and_says_so() {
 fn the_fill_is_matched_to_the_picture_around_it() {
     // The model's background is a shade lighter than the picture: its fill under the object
     // would show as a lighter patch once the object is hidden.
-    let google = Arc::new(FakeGoogle { paint: None, tint: Some(24), lift: false, sent: Mutex::new(Vec::new()) });
+    let google = Arc::new(FakeGoogle { paint: None, tint: Some(24), lift: false, own_shadow: false, shade: [SHADE_LIGHT; 3], sent: Mutex::new(Vec::new()) });
     let mut s = with_key(&google);
     let r = s.execute("ai.splitLayers", json!({"layers": "mug", "size": "1K"})).unwrap();
     assert_eq!(r["redrawn"], json!([]));
@@ -243,11 +253,9 @@ fn at_share(fx: f32, fy: f32) -> (i32, i32) {
     (padded.x0 + (fx * padded.width() as f32) as i32, padded.y0 + (fy * padded.height() as f32) as i32)
 }
 
-#[test]
-fn a_shadow_the_model_left_out_goes_on_its_object() {
-    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: true, sent: Mutex::new(Vec::new()) });
-    let mut s = with_key(&google);
-    // The picture has the box's shadow beside it.
+/// A session whose picture has the box's shadow beside it, and the shadow's corners.
+fn shaded(google: &Arc<FakeGoogle>) -> (Session, (i32, i32), (i32, i32)) {
+    let mut s = with_key(google);
     let ((x0, y0), (x1, y1)) = (at_share(SHADE[0], SHADE[1]), at_share(SHADE[2], SHADE[3]));
     s.edit("shade", |doc, _| {
         let bg = doc.layers[0].surface_mut().unwrap();
@@ -255,12 +263,19 @@ fn a_shadow_the_model_left_out_goes_on_its_object() {
         let n = bg.channels();
         let mut px = bg.read_region(area);
         for p in px.chunks_exact_mut(n) {
-            p.iter_mut().take(3).for_each(|v| *v *= SHADE_LIGHT);
+            p.iter_mut().take(3).zip(google.shade).for_each(|(v, light)| *v *= light);
         }
         bg.write_region(area, &px);
         Ok(())
     })
     .unwrap();
+    (s, (x0, y0), (x1, y1))
+}
+
+#[test]
+fn a_shadow_the_model_left_out_goes_on_its_object() {
+    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: true, own_shadow: false, shade: [SHADE_LIGHT; 3], sent: Mutex::new(Vec::new()) });
+    let (mut s, (x0, y0), (x1, y1)) = shaded(&google);
     let r = s.execute("ai.splitLayers", json!({"layers": "mug", "size": "1K"})).unwrap();
     assert_eq!(r["shadows"], json!(["mug"]), "{r}");
     let (bg, mug) = (r["layers"][0]["id"].as_u64().unwrap(), r["layers"][1]["id"].as_u64().unwrap());
@@ -279,8 +294,52 @@ fn a_shadow_the_model_left_out_goes_on_its_object() {
 }
 
 #[test]
+fn a_shadow_the_model_drew_is_made_as_dark_and_long_as_the_pictures() {
+    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: true, own_shadow: true, shade: [SHADE_LIGHT; 3], sent: Mutex::new(Vec::new()) });
+    let (mut s, (x0, y0), (x1, y1)) = shaded(&google);
+    let r = s.execute("ai.splitLayers", json!({"layers": "mug", "size": "1K"})).unwrap();
+    assert_eq!(r["shadows"], json!(["mug"]), "{r}");
+    let (bg, mug) = (r["layers"][0]["id"].as_u64().unwrap(), r["layers"][1]["id"].as_u64().unwrap());
+    let y = (y0 + y1) / 2;
+    // Where the model drew its faint shadow, and past where it ends, the layer's shadow is as
+    // dark as the picture's (once, not on top of the model's); the background is without it, and
+    // the two stacked are the picture. (Each half is a few pixels across, about the width the
+    // brightness is compared over, hence the margins.)
+    for x in [x0 + 1, x1 - 3] {
+        let shadow = rgba(&s, mug, x, y);
+        assert!((shadow[3] - (1.0 - SHADE_LIGHT)).abs() < 0.08 && shadow[0] < 0.05, "at {x}: {shadow:?}");
+        let ground = rgba(&s, bg, x, y);
+        assert!(near(ground, original(x, y), 0.08), "at {x}: {ground:?} against {:?}", original(x, y));
+        let stacked = [0, 1, 2].map(|c| ground[c] * (1.0 - shadow[3]) + shadow[c] * shadow[3]);
+        assert!(near([stacked[0], stacked[1], stacked[2], 1.0], original(x, y).map(|v| v * SHADE_LIGHT), 0.05), "at {x}: {stacked:?}");
+    }
+}
+
+#[test]
+fn a_deep_shadow_of_another_colour_leaves_the_ground_its_own() {
+    // Deep in a shadow the light is the floor's own, thrown back: warmer than the light that
+    // casts it, so the shadow is tinted, not only darker. Lifting it would leave the background
+    // in that tint once the object is moved.
+    let shade = [0.5, 0.3, 0.2];
+    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: true, own_shadow: false, shade, sent: Mutex::new(Vec::new()) });
+    let (mut s, (x0, y0), (x1, y1)) = shaded(&google);
+    let r = s.execute("ai.splitLayers", json!({"layers": "mug", "size": "1K"})).unwrap();
+    assert_eq!(r["shadows"], json!(["mug"]), "{r}");
+    let (bg, mug) = (r["layers"][0]["id"].as_u64().unwrap(), r["layers"][1]["id"].as_u64().unwrap());
+    let (x, y) = ((x0 + x1) / 2, (y0 + y1) / 2);
+    let ground = rgba(&s, bg, x, y);
+    assert!(near(ground, original(x, y), 0.06), "{ground:?} against {:?}", original(x, y));
+    // The shadow carries the tint, and the two stacked are the picture.
+    let shadow = rgba(&s, mug, x, y);
+    assert!(shadow[3] > 0.5, "{shadow:?}");
+    let stacked = [0, 1, 2].map(|c| ground[c] * (1.0 - shadow[3]) + shadow[c] * shadow[3]);
+    let shaded = [0, 1, 2].map(|c| original(x, y)[c] * shade[c]);
+    assert!(near([stacked[0], stacked[1], stacked[2], 1.0], shaded, 0.03), "{stacked:?} against {shaded:?}");
+}
+
+#[test]
 fn bad_params_are_refused_and_nothing_is_sent() {
-    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: false, sent: Mutex::new(Vec::new()) });
+    let google = Arc::new(FakeGoogle { paint: None, tint: None, lift: false, own_shadow: false, shade: [SHADE_LIGHT; 3], sent: Mutex::new(Vec::new()) });
     let mut s = with_key(&google);
     for p in [
         json!({"count": 9}),

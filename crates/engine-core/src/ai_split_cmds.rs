@@ -43,6 +43,15 @@ const CLEAR: (f32, f32) = (0.02, 0.1);
 /// The mean colour difference (0..=1 a channel) from the original past which a layer is taken
 /// as drawn somewhere else or redrawn. A layer in place measured 0.01 to 0.04 (2026-12-10).
 const REDRAWN: f32 = 0.12;
+/// A see-through pixel of an object's layer darker than this (luma) is a shadow.
+const SHADOW_DARK: f32 = 0.2;
+/// Shadows darker than the first start taking the model's background under them, and past the
+/// second take it in full: lifting a deep shadow's own pixels brings up a colour the light
+/// never had (the warm light a wooden floor throws back into it), and its noise.
+const DEEP: (f32, f32) = (0.3, 0.6);
+/// The blur (a share of the short side) over which a pixel under a shadow is compared with the
+/// model's background, for how much to lift it.
+const LOCAL: f32 = 0.003;
 /// The fewest solid, uncovered pixels a layer needs for that comparison to say anything.
 const MIN_COMPARED: usize = 64;
 /// How far (a share of the layer's short side, blurred twice, so about twice this) the
@@ -329,49 +338,159 @@ fn surface_of(pixels: &[[f32; 4]], area: Rect, format: PixelFormat) -> Surface {
     surface
 }
 
+/// Whether a pixel of an object's layer, as the model drew it, is shadow: see-through and dark.
+/// (A soft edge of a near-black object reads as one too, and works out the same: it is that
+/// object's black over what is behind.)
+fn is_shadow(p: &[f32; 4]) -> bool {
+    p[3] < SOLID.0 && 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2] < SHADOW_DARK
+}
+
+/// How much a pixel of an object's layer hides what is behind it: none where it is shadow,
+/// which darkens what is behind instead (the background keeps the picture's pixels there).
+fn body(p: &[f32; 4]) -> f32 {
+    if is_shadow(p) { 0.0 } else { p[3].clamp(0.0, 1.0) }
+}
+
 /// `cover` with `drawn` (an object's layer) laid over it.
 fn cover_with(cover: &mut [f32], drawn: &[[f32; 4]]) {
     for (cover, px) in cover.iter_mut().zip(drawn) {
-        *cover = 1.0 - (1.0 - *cover) * (1.0 - px[3].clamp(0.0, 1.0));
+        *cover = 1.0 - (1.0 - *cover) * (1.0 - body(px));
     }
 }
 
-/// The `original` pixels with the shadows found taken out where nothing covers them (`total`):
-/// what the background keeps, the shadows being on their objects' layers now.
-fn lift(original: &mut [[f32; 4]], found: &shadows::Shadows, total: &[f32]) {
-    for (i, o) in original.iter_mut().enumerate() {
-        if total[i] >= CLEAR.1 {
-            continue;
-        }
-        let a = found.all(i);
-        if a > 0.0 {
-            for v in o.iter_mut().take(3) {
-                *v = (*v / (1.0 - a)).min(1.0);
+/// How dark object `k`'s shadow is at pixel `i` (`drawn` its layer's pixel as the model drew
+/// it, `total` the cover of all the objects there): the one found, which takes in any the model
+/// drew (it says where its shadows are, not how dark: it draws some far too faint, and dithered);
+/// the model's own only where nothing could be found. It falls on the background, not on the
+/// other objects. And whether the model drew shadow there.
+fn shadow_at(drawn: &[f32; 4], found: Option<&shadows::Shadows>, k: usize, i: usize, total: f32) -> (f32, bool) {
+    let shade = is_shadow(drawn);
+    let a = match found {
+        Some(found) => found.of(i, k),
+        None if shade => drawn[3].max(0.0),
+        None => 0.0,
+    };
+    if a < 0.004 {
+        return (0.0, shade);
+    }
+    let mine = body(drawn);
+    let others = if mine < 0.999 { (1.0 - (1.0 - total) / (1.0 - mine)).clamp(0.0, 1.0) } else { 0.0 };
+    (a * (1.0 - smoothstep(CLEAR, others)), shade)
+}
+
+/// Where nothing covers the background, keeping the original's pixels: what the background
+/// keeps without the shadows, and how the shadows over it are made so that the group still
+/// looks as the layer did.
+struct Ground {
+    /// The background's pixels without the shadows.
+    pixels: Vec<[f32; 4]>,
+    /// All the shadows together at each pixel: as found, and as fitted to the picture.
+    found: Vec<f32>,
+    fitted: Vec<f32>,
+}
+
+impl Ground {
+    /// The `original` pixels without the shadows over them (`found`, all of them together at
+    /// each pixel). How much each channel of a pixel is lifted is how much darker it is than the
+    /// model's background's (`model`, matched to the original around it) over a few pixels, so
+    /// the picture's own texture stays, in the model's light (a shadow is warmer or cooler as
+    /// well as darker); the shadows found say only where. Under a deep shadow the model's
+    /// background takes over (see [`DEEP`]). The shadows are made as dark, and in the colour,
+    /// that all this needs. `deep` is false when the model's background can't be trusted for
+    /// this: the shadows found are lifted off as they are.
+    fn new(original: &[[f32; 4]], model: &[[f32; 4]], total: &[f32], found: Vec<f32>, deep: bool, size: (usize, usize)) -> Self {
+        let luma = |p: &[f32; 4]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        let deep = deep && found.iter().any(|&l| l > 0.0);
+        let matched = deep.then(|| matched_fill(model, original, |i| if total[i] < CLEAR.0 && found[i] < 0.02 { 1.0 } else { 0.0 }, size));
+        // Each channel of both, blurred a little where nothing covers the background: how much
+        // the model's is brighter.
+        let local: Option<[Vec<f32>; 4]> = matched.as_ref().map(|matched| {
+            let r = ((size.0.min(size.1) as f32 * LOCAL).round() as usize).max(1);
+            let blur = |mut v: Vec<f32>, r: usize| {
+                for _ in 0..2 {
+                    blur_lines(&mut v, size, r, true);
+                    blur_lines(&mut v, size, r, false);
+                }
+                v
+            };
+            let open: Vec<f32> = total.iter().map(|&t| 1.0 - smoothstep(CLEAR, t)).collect();
+            // How deep a shadow is, over a wider blur: where it passes from lifted to the
+            // model's, that is smooth.
+            let soft = |pixels: &[[f32; 4]], c: usize| -> Vec<f32> {
+                let r = if c < 3 { r } else { 3 * r };
+                let weight = blur(open.clone(), r);
+                let v = blur(pixels.iter().zip(&open).map(|(p, w)| w * if c < 3 { p[c] } else { luma(p) }).collect(), r);
+                v.iter().zip(&weight).map(|(v, w)| if *w > 1e-3 { v / w } else { 0.0 }).collect()
+            };
+            [0, 1, 2, 3].map(|c| soft(original, c).iter().zip(soft(matched, c)).map(|(o, m)| (m / o.max(1e-3)).max(1.0)).collect())
+        });
+        let mut pixels = original.to_vec();
+        let mut fitted = vec![0.0f32; found.len()];
+        for (i, o) in original.iter().enumerate() {
+            let l = found[i];
+            if l <= 0.0 {
+                continue;
             }
+            let (gain, t, m) = match (&matched, &local) {
+                (Some(matched), Some(local)) => ([0, 1, 2].map(|c| local[c][i]), smoothstep(DEEP, 1.0 - 1.0 / local[3][i]), matched[i]),
+                _ => ([1.0 / (1.0 - l.min(0.999)); 3], 0.0, [0.0; 4]),
+            };
+            let g: Vec<f32> = (0..3).map(|c| (1.0 - t) * (o[c] * gain[c]).min(1.0) + t * m[c]).collect();
+            // The shadow is as dark as it takes to bring that down to the original in every
+            // channel.
+            let need = 1.0 - (0..3).map(|c| if g[c] > 1e-4 { o[c] / g[c] } else { 1.0 }).fold(f32::MAX, f32::min);
+            pixels[i][..3].copy_from_slice(&g);
+            fitted[i] = need.clamp(0.0, 0.999);
         }
+        Self { pixels, found, fitted }
+    }
+
+    /// One object's shadow `s` (as found) at pixel `i`, fitted, and its colour: what makes the
+    /// `original` pixel over the background's.
+    fn fit(&self, original: &[f32; 4], i: usize, s: f32) -> (f32, [f32; 3]) {
+        let (l, f) = (self.found[i], self.fitted[i]);
+        if s <= 0.0 || l <= 0.0 || f <= 0.0 {
+            return (s, [0.0; 3]);
+        }
+        let s = if (f - l).abs() < 1e-6 { s } else { 1.0 - (1.0 - s).powf((1.0 - f).ln() / (1.0 - l).min(1.0 - 1e-6).ln()) };
+        let g = self.pixels[i];
+        (s, [0, 1, 2].map(|c| ((original[c] - g[c] * (1.0 - f)) / f).clamp(0.0, 1.0)))
     }
 }
 
-/// Object `k`'s layer (`pixels`; `drawn` as the model drew it) over its shadow, where the
-/// shadow falls on the background and not on the other objects (`total` the cover of all of
-/// them). Whether it has one.
-fn cast(pixels: &mut [[f32; 4]], drawn: &[[f32; 4]], found: &shadows::Shadows, k: usize, total: &[f32]) -> bool {
+/// Object `k`'s layer (`pixels`; `drawn` as the model drew it) with its shadow (see
+/// [`shadow_at`]), fitted to the `ground` where nothing covers the background (`total` the cover
+/// of all the objects) and black elsewhere. Whether it has a shadow.
+fn cast(
+    pixels: &mut [[f32; 4]],
+    drawn: &[[f32; 4]],
+    original: &[[f32; 4]],
+    found: Option<&shadows::Shadows>,
+    k: usize,
+    total: &[f32],
+    ground: Option<&Ground>,
+) -> bool {
     let mut any = false;
     for (i, p) in pixels.iter_mut().enumerate() {
-        let a = found.of(i, k);
-        if a < 0.004 {
+        let (s, shade) = shadow_at(&drawn[i], found, k, i, total[i]);
+        if s <= 0.0 && !shade {
             continue;
         }
-        let mine = drawn[i][3].clamp(0.0, 1.0);
-        let others = if mine < 0.999 { (1.0 - (1.0 - total[i]) / (1.0 - mine)).clamp(0.0, 1.0) } else { 0.0 };
-        let s = a * (1.0 - smoothstep(CLEAR, others));
-        if s <= 0.0 {
-            continue;
-        }
+        let (s, colour) = match ground {
+            Some(ground) if total[i] < CLEAR.1 => ground.fit(&original[i], i, s),
+            _ => (s, [0.0; 3]),
+        };
         any |= s > 0.05;
-        let out = p[3] + s * (1.0 - p[3]);
-        if out > 1e-6 {
-            *p = [p[0] * p[3] / out, p[1] * p[3] / out, p[2] * p[3] / out, out];
+        if shade {
+            // The model's shadow pixel gives way to the shadow made here.
+            *p = [colour[0], colour[1], colour[2], s];
+        } else if s > 0.0 {
+            let out = p[3] + s * (1.0 - p[3]);
+            if out > 1e-6 {
+                let under = s * (1.0 - p[3]);
+                let [r, g, b] = [0, 1, 2].map(|c| (p[c] * p[3] + colour[c] * under) / out);
+                *p = [r, g, b, out];
+            }
         }
     }
     any
@@ -388,7 +507,7 @@ fn work(transport: &dyn photocraft_aigen::Transport, plan: &Plan, ctx: &crate::j
     ctx.check()?;
     ctx.progress(0.86, "Placing the layers\u{2026}");
     let area = plan.area;
-    let mut original = picture_pixels(&plan.pixels, area, (area.width(), area.height()))?;
+    let original = picture_pixels(&plan.pixels, area, (area.width(), area.height()))?;
     let size = (area.width() as usize, area.height() as usize);
     let n = original.len();
     let count = answer.layers.len();
@@ -400,7 +519,7 @@ fn work(transport: &dyn photocraft_aigen::Transport, plan: &Plan, ctx: &crate::j
         Ok(drawn)
     };
 
-    // First the objects as drawn: where they are, and whether they have their shadows.
+    // First the objects as drawn: where they are.
     let grid = shadows::Grid::new(size);
     let mut total = vec![0.0f32; n];
     let mut objects: Vec<Option<shadows::Object>> = (0..count).map(|_| None).collect();
@@ -411,7 +530,28 @@ fn work(transport: &dyn photocraft_aigen::Transport, plan: &Plan, ctx: &crate::j
         cover_with(&mut total, &drawn);
     }
     ctx.check()?;
-    let found = shadows::found(&grid, &original, &layer(0)?, &total, &objects);
+    let model_background = layer(0)?;
+    let found = shadows::found(&grid, &original, &model_background, &total, &objects);
+
+    // Keeping the original's pixels: all the shadows over the background together, and what it
+    // keeps without them.
+    let ground = if plan.mode == Pixels::Original {
+        let mut all = vec![0.0f32; n];
+        for k in 1..count {
+            ctx.check()?;
+            let drawn = layer(k)?;
+            for (i, all) in all.iter_mut().enumerate() {
+                if total[i] < CLEAR.1 {
+                    let (s, _) = shadow_at(&drawn[i], found.as_ref(), k, i, total[i]);
+                    *all = 1.0 - (1.0 - *all) * (1.0 - s);
+                }
+            }
+        }
+        Some(Ground::new(&original, &model_background, &total, all, found.is_some(), size))
+    } else {
+        None
+    };
+    drop(model_background);
 
     let mut above = vec![0.0f32; n];
     let mut made = Vec::with_capacity(count);
@@ -423,17 +563,16 @@ fn work(transport: &dyn photocraft_aigen::Transport, plan: &Plan, ctx: &crate::j
         if !object {
             let r = ((size.0.min(size.1) as f32 * FEATHER).round() as usize).max(1);
             covered = feathered(&covered, size, r);
-            // The objects are made: the background takes the picture without their shadows.
-            if let Some(found) = &found {
-                lift(&mut original, found, &total);
-            }
         }
-        let (mut pixels, redrawn) = blended(&drawn, &original, &covered, object, plan.mode, size);
+        // The background takes the picture without the shadows, which are on the objects.
+        let source = match &ground {
+            Some(ground) if !object => &ground.pixels,
+            _ => &original,
+        };
+        let (mut pixels, redrawn) = blended(&drawn, source, &covered, object, plan.mode, size);
         let mut shadow = false;
         if object {
-            if let Some(found) = &found {
-                shadow = cast(&mut pixels, &drawn, found, k, &total);
-            }
+            shadow = cast(&mut pixels, &drawn, &original, found.as_ref(), k, &total, ground.as_ref());
             cover_with(&mut above, &drawn);
         }
         made.push(Made { surface: surface_of(&pixels, area, plan.format), redrawn, shadow });

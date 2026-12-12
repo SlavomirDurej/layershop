@@ -48,8 +48,9 @@ impl Transport for Recorded {
                 Ok(response)
             }
             None => {
-                let saved: Value = serde_json::from_slice(&std::fs::read(&path).map_err(|e| photocraft_aigen::Error::Network(format!("{}: {e}", path.display())))?)
-                    .map_err(|e| photocraft_aigen::Error::Network(e.to_string()))?;
+                let saved: Value =
+                    serde_json::from_slice(&std::fs::read(&path).map_err(|e| photocraft_aigen::Error::Network(format!("{}: {e}", path.display())))?)
+                        .map_err(|e| photocraft_aigen::Error::Network(e.to_string()))?;
                 Ok(Response { status: saved["status"].as_u64().unwrap_or(0) as u16, body: saved["body"].as_str().unwrap_or("").as_bytes().to_vec() })
             }
         }
@@ -85,7 +86,14 @@ fn inspect(args: &[String]) -> Result<(), String> {
         buckets[k] += 1;
     }
     let pct = |c: usize| c as f64 * 100.0 / n as f64;
-    println!("{w}x{h}: alpha 255 {:.2}%, 200-254 {:.2}%, 50-199 {:.2}%, 1-49 {:.2}%, 0 {:.2}%", pct(buckets[0]), pct(buckets[1]), pct(buckets[2]), pct(buckets[3]), pct(buckets[4]));
+    println!(
+        "{w}x{h}: alpha 255 {:.2}%, 200-254 {:.2}%, 50-199 {:.2}%, 1-49 {:.2}%, 0 {:.2}%",
+        pct(buckets[0]),
+        pct(buckets[1]),
+        pct(buckets[2]),
+        pct(buckets[3]),
+        pct(buckets[4])
+    );
     if let Some(other) = args.get(1) {
         let (_, _, b) = load(other)?;
         let (mut sum, mut far, mut m) = (0.0f64, 0usize, 0usize);
@@ -97,7 +105,65 @@ fn inspect(args: &[String]) -> Result<(), String> {
                 m += 1;
             }
         }
-        println!("vs {other}: mean {:.2}/255 over {m} solid pixels, {:.2}% off by more than 24/255", sum / m.max(1) as f64, far as f64 * 100.0 / m.max(1) as f64);
+        println!(
+            "vs {other}: mean {:.2}/255 over {m} solid pixels, {:.2}% off by more than 24/255",
+            sum / m.max(1) as f64,
+            far as f64 * 100.0 / m.max(1) as f64
+        );
+    }
+    Ok(())
+}
+
+/// `brighter a.png b.png out.png`: where `a` is lighter (red) or darker (blue) than `b`, blurred
+/// so textures average out, against how much lighter `a` is overall; prints the worst spots.
+fn brighter(args: &[String]) -> Result<(), String> {
+    let load = |p: &String| -> Result<(usize, usize, Vec<f32>), String> {
+        let image = photocraft_codecs::decode(&std::fs::read(p).map_err(|e| format!("{p}: {e}"))?).map_err(|e| e.to_string())?;
+        let (w, h) = image.dimensions();
+        let px = image.to_rgba8();
+        let l = px.as_chunks::<4>().0.iter().map(|p| (0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])) / 255.0).collect();
+        Ok((w as usize, h as usize, l))
+    };
+    let (w, h, mut a) = load(args.first().ok_or("missing a.png")?)?;
+    let (_, _, mut b) = load(args.get(1).ok_or("missing b.png")?)?;
+    let r = (w.min(h) / 300).max(2);
+    for v in [&mut a, &mut b] {
+        for _ in 0..2 {
+            for across in [true, false] {
+                let (lines, len) = if across { (h, w) } else { (w, h) };
+                for line in 0..lines {
+                    let at = |k: usize| if across { line * w + k } else { k * w + line };
+                    let mut prefix = vec![0.0f64; len + 1];
+                    for k in 0..len {
+                        prefix[k + 1] = prefix[k] + f64::from(v[at(k)]);
+                    }
+                    for k in 0..len {
+                        let (lo, hi) = (k.saturating_sub(r), (k + r + 1).min(len));
+                        v[at(k)] = ((prefix[hi] - prefix[lo]) / (hi - lo) as f64) as f32;
+                    }
+                }
+            }
+        }
+    }
+    let mut q: Vec<f32> = a.iter().zip(&b).map(|(a, b)| a / b.max(0.02)).collect();
+    let mut sorted = q.clone();
+    sorted.sort_by(f32::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    q.iter_mut().for_each(|v| *v = *v / median - 1.0);
+    let out: Vec<[f32; 4]> = q.iter().map(|&d| [(d * 8.0).max(0.0), 0.0, (-d * 8.0).max(0.0), 1.0]).collect();
+    png(std::path::Path::new(args.get(2).ok_or("missing out.png")?), w as u32, h as u32, &out)?;
+    let cell = 64;
+    let mut spots: Vec<(f32, usize, usize)> = Vec::new();
+    for cy in (0..h).step_by(cell) {
+        for cx in (0..w).step_by(cell) {
+            let top = (cy..(cy + cell).min(h)).flat_map(|y| (cx..(cx + cell).min(w)).map(move |x| y * w + x)).map(|i| q[i]).fold(f32::MIN, f32::max);
+            spots.push((top, cx, cy));
+        }
+    }
+    spots.sort_by(|x, y| y.0.total_cmp(&x.0));
+    println!("median ratio {median:.3}; lightest spots (share lighter than that, x, y):");
+    for (d, x, y) in spots.iter().take(12) {
+        println!("  {:+.3} at {x},{y}", d);
     }
     Ok(())
 }
@@ -106,6 +172,21 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("inspect") {
         return inspect(&args[1..]);
+    }
+    // `probe x,y a.png b.png …`: the RGBA of each at one pixel.
+    if args.first().map(String::as_str) == Some("probe") {
+        let r: Vec<u32> = args.get(1).ok_or("missing x,y")?.split(',').filter_map(|v| v.parse().ok()).collect();
+        let [x, y] = r[..] else { return Err("x,y".into()) };
+        for p in &args[2..] {
+            let image = photocraft_codecs::decode(&std::fs::read(p).map_err(|e| format!("{p}: {e}"))?).map_err(|e| e.to_string())?;
+            let (w, _) = image.dimensions();
+            let at = ((y * w + x) * 4) as usize;
+            println!("{:?} {p}", &image.to_rgba8()[at..at + 4]);
+        }
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("brighter") {
+        return brighter(&args[1..]);
     }
     // `crop x,y,w,h out.png a.png b.png …`: the same part of each, side by side, over light grey.
     if args.first().map(String::as_str) == Some("crop") {
@@ -137,11 +218,8 @@ fn run() -> Result<(), String> {
         Some(_) => "replay".to_string(),
         None => std::env::var("GEMINI_API_KEY").map_err(|_| "set GEMINI_API_KEY (or REPLAY)".to_string())?,
     };
-    let transport = Recorded {
-        live: replay.is_none().then(UreqTransport::new),
-        folder: replay.map_or_else(|| out.clone(), std::path::PathBuf::from),
-        next: Mutex::new(0),
-    };
+    let transport =
+        Recorded { live: replay.is_none().then(UreqTransport::new), folder: replay.map_or_else(|| out.clone(), std::path::PathBuf::from), next: Mutex::new(0) };
 
     let mut s = Session::new();
     s.ai.transport = Some(Arc::new(transport));
@@ -173,7 +251,8 @@ fn run() -> Result<(), String> {
         let id = photocraft_doc::LayerId(entry["id"].as_u64().ok_or("no layer id")?);
         let layer = d.doc.layer(id).ok_or("a layer is missing")?;
         let px = read(layer);
-        let name: String = entry["name"].as_str().unwrap_or("layer").chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+        let name: String =
+            entry["name"].as_str().unwrap_or("layer").chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
         png(&out.join(format!("{i:02}-{}.png", name.trim_matches('-'))), w, h, &px)?;
         // Source-over, straight alpha.
         for (dst, src) in stacked.iter_mut().zip(&px) {
