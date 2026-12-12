@@ -318,6 +318,9 @@ impl SavedPrefsExt for Session {
         }
         photocraft_compose::psblend::set_text_gamma(self.color().settings.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(self.color().settings.spot_dot_gain);
+        // Saved AI models whose files have since been replaced get the new ones, from either source
+        // (`parse_prefs_json` migrates the old file's JSON too; the settings file arrives typed).
+        photocraft_aigen::model::migrate_models(&mut prefs.integrations.ai.models);
         self.prefs.edit(|p| *p = prefs);
         self.load_saved_presets_json(presets);
         self.apply_prefs();

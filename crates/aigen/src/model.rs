@@ -678,6 +678,23 @@ pub fn migrate_saved(ai: &mut serde_json::Value) {
     }
 }
 
+/// [`migrate_saved`] for models already read: the settings file (`config.toml`) is read into
+/// [`Model`]s by the settings store, not as JSON, so its load applies this.
+pub fn migrate_models(models: &mut [Model]) {
+    for model in models.iter_mut().filter(|m| m.family == Family::Ideogram46) {
+        for (key, old, new) in RETIRED_IDEOGRAM_46_FILES {
+            let file = match key {
+                "unet" => &mut model.unet,
+                "vae" => &mut model.vae,
+                _ => continue,
+            };
+            if file.trim() == old {
+                *file = new.into();
+            }
+        }
+    }
+}
+
 /// SenseNova U1.6's checkpoint as ComfyUI's templates name it, and its 8-step LoRA.
 pub const SENSENOVA_CHECKPOINT: &str = "sensenova_u1.6_8b_mot_int8_convrot.safetensors";
 pub const SENSENOVA_TURBO_LORA: &str = "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors";

@@ -1348,6 +1348,22 @@ fn ideogram_4_6_saved_on_preview_1_files_loads_with_the_published_ones() {
     assert_eq!(models[2].vae, "ideogram4.6_vae.safetensors");
 }
 
+/// The settings file (`config.toml`) reaches the session already read into models, not as the old
+/// file's JSON: an Ideogram 4.6 model on Preview 1's files is brought up to date there too.
+#[test]
+fn ideogram_4_6_from_the_settings_file_loads_with_the_published_files() {
+    let mut old = photocraft_aigen::Family::Ideogram46.preset();
+    old.unet = "ideogram4.6_dev_fp8_scaled.safetensors".into();
+    old.vae = "ideogram4.6_vae.safetensors".into();
+    let mut saved = SavedPrefs::default();
+    saved.prefs.integrations.ai.models = vec![old];
+    let mut session = crate::session();
+    session.set_saved_prefs(saved);
+    let current = photocraft_aigen::Family::Ideogram46.preset();
+    let loaded = &session.prefs().integrations.ai.models[0];
+    assert_eq!((loaded.unet.as_str(), loaded.vae.as_str()), (current.unet.as_str(), current.vae.as_str()));
+}
+
 /// #17777: the Preset row tells workflow presets apart by name, so `prefs.set` refuses a list that repeats one, by any
 /// path, and keeps what was stored; distinct names are stored.
 #[test]
