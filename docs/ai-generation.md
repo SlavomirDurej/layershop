@@ -1152,25 +1152,37 @@ it shares.
 - Before any 4.6 job PhotoCraft asks the server for `Ideogram46MagicPrompt`
   (`GET /object_info/…`), a node only ComfyUI 0.48 and later have. On an older server the job is
   refused in words, saying to update the engine, before anything is sent.
-- **Prompt writer** (creating and editing; its settings' *Prompt writer*, Ideogram's
-  prompt-writing LoRA `qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16` in `models/loras`, from
-  ideogram-ai/Ideogram-4.6-dev-Comfy). As in ComfyUI's two 4.6 templates: a Load LoRA node puts
-  it on the text encoder alone (model strength 0, text encoder strength 1),
-  `Ideogram46MagicPrompt` rewrites the prompt with that encoder as the JSON caption the model
-  was trained on (seed the picture's, at most 8192 tokens, temperature 0.7, top k 20, top p
-  0.8), and the caption is encoded by the text encoder without the LoRA. Creating, it is given
-  the size asked for (it frames the caption for its shape); editing, the pictures in the order
-  `ReferenceMultiLatent` gets them, the one edited first, which it reads. A prompt that is
-  already a JSON caption (Regions, or typed) goes in as typed, as does a repaint or a restyle
-  from the Create tab, which the templates don't cover. The prompt you typed is what the layer
-  records. Manage Models › Scan Server sets it when the file is on the server; *(none)* sends
-  the prompt as typed, which keeps exact wording and colour codes. The panel shows "Rewriting
-  the prompt…" while it runs.
+- **Expand Prompt** (creating and editing). Ideogram's prompt-expanding LoRA,
+  `qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16` in `models/loras` (ideogram-ai/Ideogram-4.6-dev-Comfy,
+  gated, 840 MB), rewrites the prompt as the detailed caption the model was trained on.
+  - **Installing and choosing it** is the model's settings: the *Expand Prompt LoRA* row of its
+    Files. Without the file it shows **Install**, which downloads it with the Local AI setup's
+    downloader (`ai.expandPromptInstall`, pinned with its checksum; the setup's Hugging Face
+    sign-in is sent, and Ideogram's licence must be accepted on Hugging Face with that account)
+    and names it in every Ideogram 4.6 model that names none. With the file the row picks among
+    the prompt-expanding LoRAs only; *(none)* turns the feature off for that model. Manage
+    Models › Scan Server also names it when the file is on the server. The model's `enhancer`
+    holds it.
+  - **Using it** is the AI Gen panel's **Expand Prompt** box in Advanced, shown for Ideogram 4.6
+    when creating or editing, ticked unless the user unticks it (the panel remembers it). Until
+    the settings name the LoRA the box is off with **Set Up…** beside it, which opens them.
+    The panel sends `ai.generate {"expandPrompt": bool}`; `false` sends the prompt as typed
+    (for exact wording and colour codes). A prompt Enhance wrote is not expanded again.
+  - **In the workflow**, as in ComfyUI's two 4.6 templates: a Load LoRA node puts it on the text
+    encoder alone (model strength 0, text encoder strength 1), `Ideogram46MagicPrompt` rewrites
+    the prompt with that encoder as the JSON caption the model was trained on (seed the
+    picture's, at most 8192 tokens, temperature 0.7, top k 20, top p 0.8), and the caption is
+    encoded by the text encoder without the LoRA. Creating, it is given the size asked for (it
+    frames the caption for its shape); editing, the pictures in the order `ReferenceMultiLatent`
+    gets them, the one edited first, which it reads. A prompt that is already a JSON caption
+    (Regions, or typed) goes in as typed, as does a repaint or a restyle from the Create tab,
+    which the templates don't cover. The prompt you typed is what the layer records. The panel
+    shows "Rewriting the prompt…" while it runs.
 - On 2026-12-11 (ComfyUI 0.48, RTX 4090, seed 42), "poster for a jazz night called Blue Hour"
   without the writer gave a crowded poster with garbled small print. With it the poster was
   clean and well set, with readable lines the writer added on its own (a date, a venue, a
   price). The writer took 21 s the first time and is cached while the prompt and seed stay.
-- Given the prompt-writing LoRA as an ordinary LoRA (the panel's LoRAs, a model's LoRA list or
+- Given the prompt-expanding LoRA as an ordinary LoRA (the panel's LoRAs, a model's LoRA list or
   Speed LoRA), a job is refused in words, naming the file and where it belongs: on the image
   model it would change nothing. The model settings mark it in a LoRA list too.
 

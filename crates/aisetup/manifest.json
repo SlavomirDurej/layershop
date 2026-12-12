@@ -128,6 +128,12 @@
       "size": 17628895236,
       "sha256": "f6e5dc3bfb2023c3d009a8134b8dea8481551afb21b4a03b0e40ce7c651b6f78"
     },
+    "loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors": {
+      "url": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+      "size": 840052936,
+      "sha256": "6619532aa6cd3ee869a5efeb7f808b35fbdf48c0e96e52bcba24fdcedf2670c0",
+      "gated": true
+    },
     "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors": {
       "url": "https://huggingface.co/Comfy-Org/SenseNova-U1/resolve/main/loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors",
       "size": 814855596,

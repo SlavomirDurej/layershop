@@ -292,7 +292,7 @@ pub(super) fn library(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Opti
                 crate::ai_widgets::paint_icon(ui, icon, "triangle-alert", 13.0, t.warning);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(tr("This is Ideogram 4.6's prompt-writing LoRA: it rewrites prompts and does nothing to the picture as a LoRA. Remove it here and choose it as the Prompt writer under Files."))
+                        RichText::new(tr("This is Ideogram 4.6's prompt-expanding LoRA: it rewrites prompts and does nothing to the picture as a LoRA. Remove it here and choose it as the Expand Prompt LoRA under Files."))
                             .color(t.text)
                             .size(11.0),
                     )

@@ -9,6 +9,8 @@
 //! - With `local` chosen, a text model on this computer writes it on the local engine
 //!   (ComfyUI, started if need be): `ai.enhanceLocalModels` lists the three offered and which
 //!   are installed, `ai.enhanceInstall` downloads one with the Local AI setup's downloader.
+//! - `ai.expandPromptInstall` downloads Ideogram 4.6's prompt-expanding LoRA the same way: the
+//!   file the model's Expand Prompt rewrites prompts with (the image workflow runs it).
 //!
 //! The keys are [`crate::ai_cmds::AiRuntime`]'s: OpenAI, xAI and Gemini share their image
 //! models' keys; OpenRouter's and Anthropic's are kept beside them (`ai.setKey`).
@@ -206,6 +208,60 @@ fn enhance_install(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+/// Download Ideogram 4.6's prompt-expanding LoRA ([`photocraft_aigen::model::IDEOGRAM_46_EXPAND_LORA`])
+/// into the engine's models folder, as [`enhance_install`] does a text model. Ideogram's repository
+/// is gated: the Hugging Face sign-in of the Local AI setup is sent, and its licence must have
+/// been accepted on Hugging Face with that account.
+#[cfg(not(target_arch = "wasm32"))]
+fn expand_prompt_install(s: &mut Session, _: &Value) -> Result<Value> {
+    use photocraft_aigen::model::{IDEOGRAM_46_EXPAND_LORA as FILE, IDEOGRAM_46_EXPAND_LORA_SIZE as SIZE};
+    use photocraft_aisetup::download::{self, Spec};
+    let env = s.ai_setup.env.clone().ok_or_else(|| EngineError::Other(crate::ai_setup_cmds::NEEDS_DESKTOP.into()))?;
+    let manifest = match env.manifest.clone() {
+        Some(m) => m,
+        None => crate::ai_setup_cmds::bundled()?,
+    };
+    let file = manifest
+        .files
+        .get(&photocraft_aigen::model::ideogram_46_expand_key())
+        .cloned()
+        .ok_or_else(|| EngineError::Other("Ideogram 4.6's prompt-expanding LoRA has no download pinned in this build".into()))?;
+    let dirs = model_dirs(s);
+    let Some(own) = dirs.first().cloned() else {
+        return Err(EngineError::Other("Set up Local AI first (File \u{203a} Set Up Local AI): it gives the engine its models folder".into()));
+    };
+    let on_disk = dirs.iter().any(|d| std::fs::metadata(d.join("loras").join(FILE)).is_ok_and(|m| m.is_file() && m.len() == SIZE));
+    let on_server = s.ai_setup.record().choices.server_files.as_ref().and_then(|f| f.get("loras")).is_some_and(|names| names.iter().any(|n| n == FILE));
+    if on_disk || on_server {
+        return Ok(json!({"file": FILE, "installed": true, "downloaded": false}));
+    }
+    let dest = own.join("loras").join(FILE);
+    let token = s.ai.hf_token();
+    crate::jobs::run(
+        s,
+        "Install Expand Prompt LoRA",
+        false,
+        move |ctx| {
+            let human = photocraft_aisetup::human_bytes;
+            let dl = download::Ctx { fetch: env.fetch.as_ref(), cancelled: &|| ctx.cancelled(), sleep: &|d| std::thread::sleep(d), free_space: &download::free_space };
+            let spec = Spec { url: &file.url, size: file.size, sha256: &file.sha256, token: (!token.is_empty() && file.gated).then_some(token.as_str()) };
+            ctx.progress(0.0, "Downloading Ideogram 4.6's prompt-expanding LoRA\u{2026}");
+            let progress = |n: u64| ctx.progress(n as f32 / file.size.max(1) as f32, &format!("Downloading the Expand Prompt LoRA\u{2026} {} of {}", human(n), human(file.size)));
+            download::download(&dl, &spec, &dest, &progress).map_err(|e| match e {
+                photocraft_aisetup::Error::Cancelled => EngineError::Cancelled,
+                e => EngineError::Other(e.to_string()),
+            })?;
+            Ok(dest.display().to_string())
+        },
+        move |_, path| Ok(json!({"file": FILE, "installed": true, "downloaded": true, "path": path})),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn expand_prompt_install(_: &mut Session, _: &Value) -> Result<Value> {
+    Err(EngineError::Other("Installing models needs the desktop app".into()))
+}
+
 #[cfg(target_arch = "wasm32")]
 fn enhance_install(_: &mut Session, _: &Value) -> Result<Value> {
     Err(EngineError::Other("Installing models needs the desktop app".into()))
@@ -275,6 +331,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"model":"gemma-4-e2b|qwen3-4b|gemma-4-e4b"} → {model,installed:true,downloaded (false: it was there already),path?}: downloads a local text model for prompt enhancement into the engine's models folder (text_encoders) with the Local AI setup's downloader: the file is pinned with its checksum, and a stopped download resumes. A background job (cancellable)"##,
             enabled: can_enhance,
             run: enhance_install,
+            journal: false,
+        },
+        CommandSpec {
+            id: "ai.expandPromptInstall",
+            label: "Install Expand Prompt LoRA",
+            menu: &[],
+            shortcut: None,
+            params: r##"{} → {file,installed:true,downloaded (false: it was there already),path?}: downloads Ideogram 4.6's prompt-expanding LoRA (qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16, 840 MB) into the engine's models folder (loras) with the Local AI setup's downloader, pinned with its checksum; a stopped download resumes. Ideogram's repository is gated: the setup's Hugging Face sign-in is sent, and its licence must be accepted on huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy with that account. Name it in an Ideogram 4.6 model's settings (enhancer) for ai.generate's expandPrompt. A background job (cancellable)"##,
+            enabled: |_| Ok(()),
+            run: expand_prompt_install,
             journal: false,
         },
     ]

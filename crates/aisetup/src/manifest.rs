@@ -360,7 +360,10 @@ mod tests {
         // Measured from each archive's header (`--example archive_contents`).
         assert!(m.comfy.assets.values().all(|a| a.unpacked_bytes > a.size && (100..=200).contains(&a.longest_path)));
         // Every file is used by a model, by prompt enhancement on this computer, by background
-        // removal or by upscaling: nothing is listed that nobody would download.
+        // removal, by upscaling or by Ideogram 4.6's Expand Prompt: nothing is listed that nobody
+        // would download.
+        let expand = photocraft_aigen::model::ideogram_46_expand_key();
+        assert_eq!(m.files.get(&expand).map(|f| (f.size, f.gated)), Some((photocraft_aigen::model::IDEOGRAM_46_EXPAND_LORA_SIZE, true)));
         let enhancers: Vec<String> = photocraft_aigen::enhance::local::MODELS.iter().map(|x| x.manifest_key()).collect();
         let removers: Vec<String> = photocraft_aigen::bg_removal::models().iter().map(|x| x.manifest_key()).collect();
         let upscalers: Vec<String> =
@@ -372,6 +375,7 @@ mod tests {
             .chain(enhancers.iter().map(String::as_str))
             .chain(removers.iter().map(String::as_str))
             .chain(upscalers.iter().map(String::as_str))
+            .chain(std::iter::once(expand.as_str()))
             .collect();
         assert_eq!(used.len(), m.files.len());
         // Each upscaling model is pinned at the size the app knows it by.

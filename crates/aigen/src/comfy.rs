@@ -641,12 +641,12 @@ fn loaders(g: &mut Graph, model: &Model, job: &Job) -> Result<(Link, Link, Link)
     let chosen = job.loras.iter().take(crate::MAX_LORAS).filter(|l| model.takes_loras() && l.strength != 0.0).map(|l| l.file.trim());
     if let Some(file) = speed.into_iter().chain(chosen).find(|file| crate::model::writes_prompts(file)) {
         let fix = if f == Family::Ideogram46 {
-            "remove it from the LoRAs and choose it as the Prompt writer in this model's settings (Preferences › Generative AI)"
+            "remove it from the LoRAs and choose it as the Expand Prompt LoRA in this model's settings (Preferences › Generative AI), then tick Expand Prompt in the AI Gen panel's Advanced"
         } else {
-            "remove it from the LoRAs: it is for Ideogram 4.6, whose settings take it as the Prompt writer"
+            "remove it from the LoRAs: it is for Ideogram 4.6, whose settings take it as the Expand Prompt LoRA"
         };
         return Err(Error::Config(format!(
-            "{file} is Ideogram 4.6's prompt-writing LoRA: it rewrites the prompt and does nothing to the picture as a LoRA. To use it, {fix}"
+            "{file} is Ideogram 4.6's prompt-expanding LoRA: it rewrites the prompt and does nothing to the picture as a LoRA. To use it, {fix}"
         )));
     }
     let (mut unet, mut clip, vae) = if model.loads_checkpoint() {
@@ -1673,7 +1673,7 @@ mod tests {
         let added = Job { loras: vec![crate::LoraUse { file: writer.into(), strength: 1.0 }], ..job() };
         for m in [Family::Ideogram46.preset(), Family::ZImage.preset()] {
             let e = workflow(&m, &added).unwrap_err().to_string();
-            assert!(e.contains(writer) && e.contains("Prompt writer"), "{e}");
+            assert!(e.contains(writer) && e.contains("Expand Prompt LoRA"), "{e}");
             let as_speed = Model { lora: writer.into(), ..m.clone() };
             assert!(workflow(&as_speed, &job()).unwrap_err().to_string().contains(writer));
         }

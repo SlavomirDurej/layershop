@@ -811,6 +811,8 @@ fn installs_local_ai(id: &str, params: &Value) -> bool {
         | "ai.setup.openModelFolder"
         // Downloads a text model of several gigabytes into the engine's models folder.
         | "ai.enhanceInstall"
+        // Downloads Ideogram 4.6's prompt-expanding LoRA, with the user's Hugging Face sign-in.
+        | "ai.expandPromptInstall"
         // Downloads a background-removal model into the engine's models folder.
         | "ai.removeBackgroundInstall"
         // Downloads an upscaling model (SUPIR with SDXL: 9.6 GB) into the engine's models folder.
