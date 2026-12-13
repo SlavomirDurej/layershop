@@ -115,9 +115,10 @@ fn an_empty_prompt_asks_for_the_selection_to_be_filled_from_around_it() {
     assert_eq!(params(&app, &qwen, " ")["prompt"].as_str(), Some(photocraft_aigen::fill::DEFAULT_EMPTY_PROMPT));
     app.run("prefs.set", json!({"path": "integrations.ai.fill.emptyPrompt", "value": "Clean background"})).unwrap();
     app.run("prefs.set", json!({"path": "integrations.ai.fill.quality", "value": "draft"})).unwrap();
-    app.run("prefs.set", json!({"path": "integrations.ai.fill.context", "value": 1.5})).unwrap();
     let p = params(&app, &qwen, "");
-    assert_eq!((p["prompt"].as_str(), p["quality"].as_str(), p["context"].as_f64()), (Some("Clean background"), Some("draft"), Some(1.5)));
+    assert_eq!((p["prompt"].as_str(), p["quality"].as_str()), (Some("Clean background"), Some("draft")));
+    // The area shown around the selection is the engine's to fit, not asked for.
+    assert!(p.get("context").is_none());
 }
 
 #[test]

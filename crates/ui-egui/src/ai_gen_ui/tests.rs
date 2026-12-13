@@ -729,9 +729,9 @@ fn a_change_lists_the_models_that_edit_or_inpaint_and_keeps_its_own_choice() {
         assert_eq!(old, AiGenUi { mode, ..Default::default() }, "{saved}");
     }
     let old: AiGenUi = serde_json::from_value(json!({"prompt": "x"})).unwrap();
-    assert_eq!((old.mode, old.task, old.method, old.strength, old.context), (Mode::Create, EditTask::Change, Method::Instruct, 1.0, 0.25));
-    let hostile = AiGenUi { strength: f64::NAN, context: -7.0, ..Default::default() };
-    assert_eq!((hostile.strength(), hostile.context()), (1.0, 0.0));
+    assert_eq!((old.mode, old.task, old.method, old.strength), (Mode::Create, EditTask::Change, Method::Instruct, 1.0));
+    let hostile = AiGenUi { strength: f64::NAN, ..Default::default() };
+    assert_eq!(hostile.strength(), 1.0);
 }
 
 #[test]
@@ -749,11 +749,9 @@ fn inpainting_from_the_panel_needs_a_selection_on_a_pixel_layer_and_adds_a_maske
     draw_panel(&mut app);
     app.run("select.rect", json!({"x": 24, "y": 16, "width": 16, "height": 16})).unwrap();
     assert_eq!(generate_blocked(&app, &z), None);
-    // The model renders the selection with a quarter of its edge of context on every side.
-    assert_eq!(target_size(&app), Some((24, 24, true)));
-    app.ui.ai_gen.context = 0.0;
-    assert_eq!(target_size(&app), Some((16, 16, true)));
-    app.ui.ai_gen.context = 0.5;
+    // The model renders the selection with the picture around it: a small one is shown all of
+    // a small canvas.
+    assert_eq!(target_size(&app), Some((64, 48, true)));
     // An empty layer has nothing to repaint.
     app.run("layer.new.layer", json!({})).unwrap();
     assert!(generate_blocked(&app, &z).unwrap().contains("is empty inside the selection"));
@@ -773,7 +771,8 @@ fn inpainting_from_the_panel_needs_a_selection_on_a_pixel_layer_and_adds_a_maske
     draw_panel(&mut app);
     let r = generate(&mut app).unwrap();
     assert_eq!((r["mode"].as_str(), r["model"].as_str()), (Some("inpaint"), Some("z")));
-    assert_eq!(r["bounds"], json!([16, 8, 32, 32]));
+    // The area the panel showed: the small selection and the picture around it.
+    assert_eq!(r["bounds"], json!([0, 0, 64, 48]));
     let d = app.session.active().unwrap();
     assert_eq!(d.doc.layers.len(), before + 1);
     assert!(d.doc.layer(d.active_layer.unwrap()).unwrap().mask.is_some());
@@ -1083,9 +1082,10 @@ fn editing_from_the_panel_picks_a_source_references_and_a_quality() {
     assert_eq!(offered, [SourceRef::Document(doc), SourceRef::Layer(background)]);
     draw_panel(&mut app);
     assert_eq!(app.ui.ai_gen.edit_source, Some(SourceRef::Layer(background)));
-    // A selection scopes the edit: the model is sent it with a quarter of its edge around it.
+    // A selection scopes the edit: the model is sent it with the picture around it (here, all
+    // of a canvas this small).
     app.run("select.rect", json!({"x": 16, "y": 12, "width": 16, "height": 16})).unwrap();
-    assert_eq!(target_size(&app), Some((24, 24, true)));
+    assert_eq!(target_size(&app), Some((64, 48, true)));
     // References: the document's own (ai.setReferences), sent when the prompt names none.
     app.run("ai.setReferences", json!({"references": [{"document": doc}, {"layer": background}, {"document": doc}]})).unwrap();
     draw_panel(&mut app);
@@ -1100,7 +1100,7 @@ fn editing_from_the_panel_picks_a_source_references_and_a_quality() {
     app.ui.ai_gen.edit_quality = GenerationQuality::Draft;
     let before = app.session.active().unwrap().doc.layers.len();
     let r = generate(&mut app).unwrap();
-    assert_eq!((r["mode"].as_str(), r["model"].as_str(), r["bounds"].clone()), (Some("imgEdit"), Some("q21"), json!([12, 8, 24, 24])));
+    assert_eq!((r["mode"].as_str(), r["model"].as_str(), r["bounds"].clone()), (Some("imgEdit"), Some("q21"), json!([0, 0, 64, 48])));
     assert_eq!(app.session.active().unwrap().doc.layers.len(), before + 1);
     let made = {
         let d = app.session.active().unwrap();
@@ -1258,22 +1258,22 @@ fn a_painted_mask_scopes_a_change_by_instruction() {
     let mut app = app();
     let q21 = Model { id: "q21".into(), ..Family::QwenImage21.preset() };
     add_model(&mut app, q21.clone());
-    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("file.new", json!({"width": 1600, "height": 1200})).unwrap();
     app.ui.ai_gen.mode = Mode::Edit;
     app.ui.ai_gen.prompt = "make it a pond".into();
-    app.ui.ai_gen.context = 0.0;
     // An edit model: the change is an instruction, and nothing marked means the whole layer.
     assert_eq!(technique(&app.ui.ai_gen, current_model(&app)), GenerationMode::ImgEdit);
-    assert_eq!((generate_blocked(&app, &q21), target_size(&app)), (None, Some((64, 48, false))));
+    assert_eq!((generate_blocked(&app, &q21), target_size(&app)), (None, Some((1600, 1200, false))));
     // The mask tools are there for an instruction too: what is painted scopes the change.
     app.run("ai.mask", json!({"paint": true})).unwrap();
     app.ui.ai_gen.mask_brush = true;
     app.ui.tool = crate::state::Tool::Brush;
-    app.run("paint.stroke", json!({"points": [[20, 20], [40, 20]], "size": 12, "hardness": 1.0, "color": "#ffffff", "target": "quickMask"})).unwrap();
+    app.run("paint.stroke", json!({"points": [[500, 500], [1000, 500]], "size": 300, "hardness": 1.0, "color": "#ffffff", "target": "quickMask"})).unwrap();
     draw_panel(&mut app);
     assert!(app.ui.ai_gen.mask_brush, "the mode survives drawing");
+    // The stroke and the picture around it, not all of the canvas.
     let (w, h, marked) = target_size(&app).unwrap();
-    assert!(marked && (28..64).contains(&w) && (8..48).contains(&h), "{w}x{h}");
+    assert!(marked && (650..1600).contains(&w) && (300..1200).contains(&h), "{w}x{h}");
     // Generate turns the mask into the selection and the new layer's mask, and ends the mode.
     let before = app.session.active().unwrap().doc.layers.len();
     let r = generate(&mut app).unwrap();
@@ -1328,8 +1328,8 @@ fn the_advanced_section_opens_the_settings_of_the_task_in_front() {
         // Drawing leaves what was chosen as it is, for a local and for a cloud model.
         let ui = &app.ui.ai_gen;
         assert_eq!(
-            (ui.edit_model.as_str(), ui.method, ui.strength, ui.context, ui.edit_quality, ui.seed),
-            (id, method, 1.0, 0.25, GenerationQuality::Standard, Some(7)),
+            (ui.edit_model.as_str(), ui.method, ui.strength, ui.edit_quality, ui.seed),
+            (id, method, 1.0, GenerationQuality::Standard, Some(7)),
             "{id}"
         );
     }
@@ -1389,7 +1389,7 @@ fn generated_layers(app: &mut PhotocraftApp) -> [u64; 4] {
     app.ui.ai_gen.img_source = Some(SourceRef::Layer(background));
     let img = made(app);
     app.run("select.rect", json!({"x": 8, "y": 4, "width": 20, "height": 10})).unwrap();
-    app.ui.ai_gen = AiGenUi { mode: Mode::Edit, edit_model: "z2".into(), prompt: "a pond".into(), strength: 0.75, context: 0.5, ..Default::default() };
+    app.ui.ai_gen = AiGenUi { mode: Mode::Edit, edit_model: "z2".into(), prompt: "a pond".into(), strength: 0.75, ..Default::default() };
     let inpaint = made(app);
     [background, txt, img, inpaint]
 }

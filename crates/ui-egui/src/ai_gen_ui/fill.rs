@@ -55,7 +55,7 @@ pub fn blocked(app: &PhotocraftApp, model: &Model) -> Option<String> {
             return Some(why.to_string());
         }
     } else {
-        if let Err(why) = photocraft_engine::ai_cmds::edit_plan(&app.session, Some(source(doc.doc.id.0)), s.context(), None) {
+        if let Err(why) = photocraft_engine::ai_cmds::edit_plan(&app.session, Some(source(doc.doc.id.0)), photocraft_engine::ai_cmds::change_context(&app.session), None) {
             return Some(why);
         }
         if local && let Err(why) = photocraft_aigen::comfy::check_edit(model) {
@@ -77,7 +77,8 @@ fn source(doc: u64) -> photocraft_engine::ai_cmds::SourceRef {
 /// empty-prompt text).
 pub fn params(app: &PhotocraftApp, model: &Model, typed: &str) -> Value {
     let s = &app.session.prefs().integrations.ai.fill;
-    let mut p = json!({"model": model.id, "prompt": s.prompt_for(typed), "context": s.context(), "references": []});
+    // How much of the picture around the selection the model is shown: `ai.generate` fits it.
+    let mut p = json!({"model": model.id, "prompt": s.prompt_for(typed), "references": []});
     if s.inpaints(model) {
         p["mode"] = json!("inpaint");
         p["strength"] = json!(s.strength());
@@ -256,12 +257,6 @@ pub(super) fn page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<S
             s.method = method;
             ui.end_row();
         }
-        label(ui, "Context:");
-        let mut pct = (s.context() * 100.0).round();
-        ui.add(egui::DragValue::new(&mut pct).range(0.0..=photocraft_aigen::fill::MAX_CONTEXT * 100.0).speed(1.0).suffix("%").max_decimals(0))
-            .on_hover_text(tr("How much of the picture around the selection the model is shown, as a share of the selection's longer side. More helps the fill match its surroundings; less keeps more detail."));
-        s.context = pct / 100.0;
-        ui.end_row();
         if local && !inpaints {
             label(ui, "Quality:");
             let mut quality = s.quality;

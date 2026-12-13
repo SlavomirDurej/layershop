@@ -130,7 +130,6 @@ scopes the change.
 | Method | a change, with a model that does both | **By instruction** or **Fill the selection** |
 | Strength | a fill | how far the result may depart from what is there |
 | Quality | a change by instruction | how much of a local model's schedule to run |
-| Context | a change | how much of the picture around the selection the model is shown |
 | Seed | everything | the number the image starts from. Empty: the model's own setting, a new seed each time unless it has a fixed one. The lock keeps the seed of the last image, so the next one differs only by what you change; click it again for a new seed each time |
 
 Steps, CFG, sampler, scheduler and the other rendering parameters are per model, in its settings
@@ -279,12 +278,18 @@ to replace on a pixel layer, describe what belongs there, press **Generate**.
    empty there or is not pixels (type, shape, adjustment, group), Generate is off and the panel
    says which.
 2. The model is sent that layer around the selection and a mask of the selection. It paints
-   inside the mask and sees the rest, so the light, perspective and colours carry over. For
-   local models the mask fades in over the outer eighth of the selection: there the picture is
-   kept more and more, which makes the model compose what it paints **inside** the selection
-   (a subject is not cut off at its edge) and joins it to the picture without a seam.
-3. The result is a **new layer** above, masked by the selection. The layer you selected on is
-   not changed; hide or delete the new one to compare, or paint on its mask to blend the edge.
+   inside the mask and sees the rest, so the light, perspective and colours carry over. The
+   mask is **all of the selection, grown a little past its edge**: 16 rendered pixels (a cell
+   of the newer models' latent grid) or 2% of the selection's longer edge, whichever is more,
+   then fading out over 16 pixels or 3% more. So a selection drawn tightly round a thing takes
+   all of it, its edge and soft shadow too, and what is painted joins the picture outside the
+   selection. (Until 2026-12-13 the mask faded in over the outer eighth of the selection, which
+   kept part of whatever was near the selection's edge: a car selected tightly left a bit of
+   itself behind.) The dedicated inpainting models and the cloud models that take a plain mask
+   are given the selection as it is.
+3. The result is a **new layer** above, masked by the selection grown as the model painted it.
+   The layer you selected on is not changed; hide or delete the new one to compare, or paint on
+   its mask to blend the edge.
 
 **The mask tools** under the prompt mark what to repaint without leaving the panel:
 
@@ -302,12 +307,13 @@ foreground and background colours are. **Generate** turns a painted mask into th
 new layer's mask as before. Any other way of selecting works too: the Lasso, Select › Subject,
 a saved selection.
 
-- **Context** (Advanced) is how much of the layer around the selection the model is shown, as a share of
-  the selection's longer edge on every side (25% by default). More helps it match the
-  surroundings, but a model frames its subject in the whole picture it is given, so with a lot
-  of context a subject can come out larger than the selection and be cut by it; less keeps it
-  inside and leaves more of the rendered pixels for the selection. The panel
-  shows the sizes (`Selection and context 720 × 760 px → 992 × 1040 px`).
+- **How much of the picture around the selection the model is shown** is not a setting: half
+  the selection's longer edge on every side, or more for a small selection, so the area shown
+  is at least 512 pixels on its shorter side where the canvas has room (`ai_cmds::auto_context`).
+  The model has to see what is around a thing to take it out, and to match the light of what
+  it adds; it paints only inside the mask, so what it adds stays there. The panel shows the
+  sizes (`Selection and context 720 × 760 px → 992 × 1040 px`). Automation may still ask for
+  `"context"` (a share of the longer edge, 0 to 4).
 - **Strength** (Advanced) is how far the result may depart from what is there. 100% paints the
   selection afresh; around 50–70% keeps its shapes and colours and changes the detail. Local
   models only.
@@ -328,7 +334,7 @@ lists them, **Add Model** offers them, and **Scan Server** adds the ones your se
 
 They are given the selection as their mask as it is. **FLUX.2** (Klein, Dev) is not an
 inpainting model but an edit model, and inpaints as well as they do: it is given the picture as a
-reference (*Reference Latent*) and a mask that fades in from the selection's edge. The list shows
+reference (*Reference Latent*) and the selection grown past its edge as the mask. The list shows
 it under all three filters. A change with it is by instruction; to have it fill the selection this
 way, set **Advanced › Method** to **Fill the selection**.
 
@@ -390,9 +396,11 @@ and renders a new one from it; the result is a new layer, and the source is not 
 - **Source** is the picture to change ("image 1" to the model): a **layer** with pixels (the
   active one unasked), **Document (visible layers)**, or another **open document** (fitted to
   the selection or the canvas, as for a restyle).
-- **A selection scopes the edit** (crop, edit, composite). Only the selection's bounds, with a
-  quarter of their longer edge around them for context, are sent to the model, and its answer
-  goes back there on a layer masked by the selection. So everything outside the selection stays
+- **A selection scopes the edit** (crop, edit, composite). Only the selection's bounds, with the
+  picture around them (as for a fill, above: half their longer edge, more for a small
+  selection), are sent to the model, and a local model is told to paint the selection grown a
+  little past its edge (as for a fill). Its answer goes back there on a layer masked by that
+  grown selection. So everything a little way outside the selection stays
   exactly as it was (edit models redraw the whole picture they are given, and it drifts a
   little), and a large picture is edited near its own resolution instead of being rendered at a
   megapixel and scaled back up. Feather the selection for a soft join. Without a selection the
@@ -405,8 +413,8 @@ and renders a new one from it; the result is a new layer, and the source is not 
   redraw a little past it (up to 11 px at 1K on 2026-12-10, about 80 px in a 2K test before),
   which the layer's mask hides. A
   thin strip is sent at least 512 pixels across, as Google requires. It takes 12 references.
-  **Context** (Advanced) is how much around the selection is sent, a quarter of its longer edge
-  unasked.
+  It is sent as much around the selection as the others, and told to paint the selection
+  grown past its edge, without the fade.
 - **Image 2, Image 3, …** are pictures the instruction may refer to, chosen from the same list
   (open a file to refer to it). Name them in the instruction as the rows do. A document keeps up
   to fifteen, and their chips wrap onto more rows; most models take three, Qwen Image Edit two
@@ -1672,7 +1680,7 @@ Settings live at `integrations.ai` (`prefs.get` / `prefs.set`), whatever the dia
 section; `edit.preferences.generativeAi` returns them, and in the app opens the dialog there. The panel's state is
 `ai_gen` in the UI state that `ui.inspect` returns: `mode` (`create` or `edit`), `task` (Edit's:
 `change`, `restyle`, `removeBg`, `upscale` or `split`), `method` (`instruct` or `fill`, for a model that changes a picture both
-ways), `model` (Create and Restyle), `editModel` (Change), `strength`, `context`, `maskBrush`,
+ways), `model` (Create and Restyle), `editModel` (Change), `strength`, `maskBrush`,
 `imgSource`, `imgStrength`, `editSource`, `editReferences`, `editQuality`, `prompt`, `alpha`,
 `seed`, `lastSeed`, `advanced`, `loras` (by model id: `[{file, strength, on}]`), `style` (the
 preset's id; empty: none), `batch` (1 to 10), `createTask` (Create's: `prompt` or `regions`), `region` (the

@@ -8,12 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Model, preferred_edit};
 
-/// How much of the picture around the selection the model is shown by default, as a fraction of
-/// the selection's longer edge. More than the AI Gen panel's: a fill has to continue what is
-/// around it.
-pub const DEFAULT_CONTEXT: f64 = 0.5;
-/// The most context a fill shows (what `ai.generate` takes).
-pub const MAX_CONTEXT: f64 = 4.0;
 /// What the model is told when the Fill dialog's prompt is left empty: take out what is there.
 pub const DEFAULT_EMPTY_PROMPT: &str =
     "Remove what is in the selected area and fill it in so that it continues its surroundings seamlessly, matching their light, colour, texture and perspective.";
@@ -88,8 +82,6 @@ pub struct FillSettings {
     pub model: String,
     /// How a model that edits and inpaints is asked.
     pub method: FillMethod,
-    /// How much of the picture around the selection the model is shown, 0..=[`MAX_CONTEXT`].
-    pub context: f64,
     /// Instructed fills with a local model: how much of its schedule to run.
     pub quality: FillQuality,
     /// Inpainted fills with a local model: how far the result may depart from what is there,
@@ -104,7 +96,6 @@ impl Default for FillSettings {
         Self {
             model: String::new(),
             method: FillMethod::default(),
-            context: DEFAULT_CONTEXT,
             quality: FillQuality::default(),
             strength: 1.0,
             empty_prompt: DEFAULT_EMPTY_PROMPT.to_string(),
@@ -134,11 +125,6 @@ impl FillSettings {
             (true, true) => self.method == FillMethod::Inpaint,
             (edits, _) => !edits,
         }
-    }
-
-    /// The context to ask for, within what `ai.generate` takes.
-    pub fn context(&self) -> f64 {
-        if self.context.is_finite() { self.context.clamp(0.0, MAX_CONTEXT) } else { DEFAULT_CONTEXT }
     }
 
     /// The strength to ask for, within 0..=1.
@@ -220,10 +206,10 @@ mod tests {
 
     #[test]
     fn hostile_numbers_are_kept_within_what_generation_takes() {
-        let s = FillSettings { context: f64::NAN, strength: f64::INFINITY, ..FillSettings::default() };
-        assert_eq!((s.context(), s.strength()), (DEFAULT_CONTEXT, 1.0));
-        let s = FillSettings { context: 99.0, strength: -3.0, ..FillSettings::default() };
-        assert_eq!((s.context(), s.strength()), (MAX_CONTEXT, 0.0));
+        let s = FillSettings { strength: f64::INFINITY, ..FillSettings::default() };
+        assert_eq!(s.strength(), 1.0);
+        let s = FillSettings { strength: -3.0, ..FillSettings::default() };
+        assert_eq!(s.strength(), 0.0);
     }
 
     #[test]
@@ -231,6 +217,6 @@ mod tests {
         let s: crate::Settings = serde_json::from_value(serde_json::json!({"comfyUrl": "http://127.0.0.1:8188"})).unwrap();
         assert_eq!(s.fill, FillSettings::default());
         let s: FillSettings = serde_json::from_value(serde_json::json!({"model": "qwen", "method": "inpaint"})).unwrap();
-        assert_eq!((s.model.as_str(), s.method, s.context), ("qwen", FillMethod::Inpaint, DEFAULT_CONTEXT));
+        assert_eq!((s.model.as_str(), s.method), ("qwen", FillMethod::Inpaint));
     }
 }

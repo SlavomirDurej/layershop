@@ -458,7 +458,7 @@ fn inpainting_repaints_the_selected_part_of_the_layer_on_a_new_masked_layer() {
     let mut s = session(&fake);
     let before = layer_count(&s);
     s.execute("select.rect", json!({"x": 24, "y": 16, "width": 16, "height": 16})).unwrap();
-    let r = s.execute("ai.generate", json!({"prompt": "a green pond", "mode": "inpaint", "strength": 0.75, "seed": 9})).unwrap();
+    let r = s.execute("ai.generate", json!({"prompt": "a green pond", "mode": "inpaint", "strength": 0.75, "seed": 9, "context": 0.25})).unwrap();
     // The model is shown a quarter of the selection's edge more on every side: 4 pixels.
     assert_eq!(r["bounds"], json!([20, 12, 24, 24]));
     assert_eq!((r["mode"].as_str(), r["seed"].as_u64()), (Some("inpaint"), Some(9)));
@@ -469,8 +469,9 @@ fn inpainting_repaints_the_selected_part_of_the_layer_on_a_new_masked_layer() {
         let layer = d.doc.layer(d.active_layer.unwrap()).unwrap();
         assert_eq!(layer.surface().unwrap().content_bounds(), Rect::new(20, 12, 44, 36));
         assert_eq!(layer.name, "[z_image_turbo] a green pond");
-        // The selection is the mask: the new layer shows inside it only.
-        assert_eq!(layer.mask.as_ref().unwrap().surface.content_bounds(), Rect::new(24, 16, 40, 32));
+        // The selection, grown a little, is the mask: the new layer shows there only.
+        let masked = layer.mask.as_ref().unwrap().surface.content_bounds();
+        assert!(masked.contains_rect(&Rect::new(24, 16, 40, 32)) && Rect::new(20, 12, 44, 36).contains_rect(&masked), "{masked:?}");
         assert_eq!(d.history.entries().last().map(String::as_str), Some(INPAINT_LABEL));
     }
     let inside = px(&mut s, 30, 20);
@@ -486,12 +487,11 @@ fn inpainting_repaints_the_selected_part_of_the_layer_on_a_new_masked_layer() {
     let alpha = |x: usize, y: usize| mask.data()[(y * 1008 + x) * 4 + 3];
     // Transparent where the model paints: the selection (168..840 of 1008), opaque around it.
     assert_eq!((alpha(504, 504), alpha(300, 300), alpha(700, 700)), (0, 0, 0));
-    assert_eq!((alpha(10, 10), alpha(100, 504), alpha(900, 504), alpha(504, 950)), (255, 255, 255, 255));
-    // It fades in from the selection's edge, so what is painted joins what is kept: just inside
-    // the edge the picture is mostly kept, a little further in half of it, then none.
-    assert!(alpha(172, 504) > 200 && alpha(504, 836) > 200, "{} {}", alpha(172, 504), alpha(504, 836));
-    assert!((40..215).contains(&alpha(200, 504)), "{}", alpha(200, 504));
-    assert!(alpha(260, 504) < 10, "{}", alpha(260, 504));
+    assert_eq!((alpha(10, 10), alpha(100, 504), alpha(960, 504), alpha(504, 960)), (255, 255, 255, 255));
+    // All of the selection is painted, up to its edge, and what is painted fades out past it
+    // into what is kept: nothing of what was selected is left half there.
+    assert_eq!((alpha(172, 504), alpha(504, 836)), (0, 0));
+    assert!((100..168).any(|x| (1..255).contains(&alpha(x, 504))), "fading out past the edge");
     let queued = fake.queued().to_string();
     for want in [
         "SetLatentNoiseMask",
@@ -601,6 +601,21 @@ fn the_inpaint_area_grows_the_selection_within_the_canvas() {
 }
 
 #[test]
+fn a_small_selection_is_shown_enough_of_the_picture_around_it() {
+    // With no context asked for, a large selection gets the default share of its edge, and a
+    // small one more, so the model reads the scene around a small thing it is to take out.
+    let canvas = Rect::new(0, 0, 4000, 3000);
+    let large = Rect::new(1000, 800, 2200, 1700);
+    assert_eq!(auto_context(large), DEFAULT_CONTEXT);
+    let small = Rect::new(1000, 800, 1060, 840);
+    let area = inpaint_area(small, canvas, auto_context(small));
+    assert!(auto_context(small) > DEFAULT_CONTEXT && f64::from(area.width().min(area.height())) >= MIN_CONTEXT_SIDE, "{area:?}");
+    // Within the canvas still, and nothing selected is not a reason to fail.
+    assert!(canvas.contains_rect(&inpaint_area(Rect::new(0, 0, 4, 4), canvas, auto_context(Rect::new(0, 0, 4, 4)))));
+    assert!(auto_context(Rect::EMPTY).is_finite());
+}
+
+#[test]
 fn the_mask_fades_in_from_the_edge_of_what_it_covers_and_never_grows() {
     // A 40 x 30 picture, covered from x = 10 to 30 over its whole height.
     let (w, h) = (40usize, 30usize);
@@ -684,7 +699,7 @@ fn a_dedicated_inpainting_model_gets_the_selection_as_its_mask_and_does_nothing_
         assert!(e.contains("is an inpainting model"), "{p}: {e}");
     }
     s.execute("select.rect", json!({"x": 24, "y": 16, "width": 16, "height": 16})).unwrap();
-    let r = s.execute("ai.generate", json!({"prompt": "a pond", "mode": "inpaint", "model": "fill"})).unwrap();
+    let r = s.execute("ai.generate", json!({"prompt": "a pond", "mode": "inpaint", "model": "fill", "context": 0.25})).unwrap();
     assert_eq!((r["mode"].as_str(), r["model"].as_str()), (Some("inpaint"), Some("fill")));
     let queued = fake.queued().to_string();
     assert!(queued.contains("InpaintModelConditioning") && queued.contains("flux1-fill-dev.safetensors"), "{queued}");
@@ -1078,7 +1093,7 @@ fn a_transparent_edit_of_a_selection_is_made_in_the_selection_alone() {
     let fake = FakeComfy::new(32, 32, [0, 255, 0, 255]);
     let mut s = edit_session(&fake);
     s.execute("select.rect", json!({"x": 16, "y": 12, "width": 16, "height": 16, "ellipse": true})).unwrap();
-    let r = s.execute("ai.generate", json!({"prompt": "a watch", "mode": "imgEdit", "seed": 3})).unwrap();
+    let r = s.execute("ai.generate", json!({"prompt": "a watch", "mode": "imgEdit", "seed": 3, "context": 0.25})).unwrap();
     assert_eq!(r["bounds"], json!([12, 8, 24, 24]));
     assert!(fake.queued().to_string().contains("SetLatentNoiseMask"));
 }
@@ -1090,7 +1105,7 @@ fn an_edit_with_a_selection_is_cropped_edited_and_composited() {
     let before = layer_count(&s);
     let background = s.active().unwrap().active_layer.unwrap().0;
     s.execute("select.rect", json!({"x": 16, "y": 12, "width": 16, "height": 16})).unwrap();
-    let r = s.execute("ai.generate", json!({"prompt": "make it green", "mode": "imgEdit", "seed": 3})).unwrap();
+    let r = s.execute("ai.generate", json!({"prompt": "make it green", "mode": "imgEdit", "seed": 3, "context": 0.25})).unwrap();
     // The model is sent the selection with a quarter of its edge around it, not the whole layer.
     assert_eq!((r["mode"].as_str(), r["model"].as_str(), &r["bounds"]), (Some("imgEdit"), Some("q21"), &json!([12, 8, 24, 24])));
     // Qwen Image 2.1 renders in multiples of 32, in the area's shape.
@@ -1101,21 +1116,24 @@ fn an_edit_with_a_selection_is_cropped_edited_and_composited() {
     assert_eq!(uploads, 2, "the picture and the selection as a mask");
     let queued = fake.queued().to_string();
     assert!(queued.contains("TextEncodeQwenImage21") && queued.contains("make it green") && queued.contains("SetLatentNoiseMask"), "{queued}");
-    // The model paints only in the selection (transparent), fading in from its edge, so what it
-    // paints is composed inside it and not cut by the layer mask.
+    // The model paints the selection (transparent) up to its edge and a little past it, fading
+    // out there, so the edge of what was selected is the model's too.
     let mask = fake.uploaded("photocraft_inpaint_mask.png");
     assert_eq!((mask.width(), mask.height()), (992, 992));
     let alpha = |x: usize, y: usize| mask.data()[(y * 992 + x) * 4 + 3];
     // The selection is x, y = 4..20 of the 24 px area: 165..827 rendered.
     assert_eq!((alpha(496, 496), alpha(100, 496), alpha(900, 900)), (0, 255, 255));
-    assert!((1..255).contains(&alpha(175, 496)), "{}", alpha(175, 496));
-    // A new layer over that area, masked by the selection: green inside it, untouched outside.
+    assert_eq!(alpha(175, 496), 0);
+    assert!((80..165).any(|x| (1..255).contains(&alpha(x, 496))), "fading out past the edge");
+    // A new layer over that area, masked by the selection grown as the model painted it: green
+    // inside it, untouched further out.
     assert_eq!(layer_count(&s), before + 1);
     {
         let d = s.active().unwrap();
         let layer = d.doc.layer(d.active_layer.unwrap()).unwrap();
         assert_eq!(layer.surface().unwrap().content_bounds(), Rect::new(12, 8, 36, 32));
-        assert_eq!(layer.mask.as_ref().unwrap().surface.content_bounds(), Rect::new(16, 12, 32, 28));
+        let masked = layer.mask.as_ref().unwrap().surface.content_bounds();
+        assert!(masked.contains_rect(&Rect::new(16, 12, 32, 28)) && Rect::new(12, 8, 36, 32).contains_rect(&masked), "{masked:?}");
         let g = layer.generation.clone().unwrap();
         assert_eq!((g.mode, g.source, g.quality, g.seed), (GenerationMode::ImgEdit, Some(GenerationSource::Layer(background)), GenerationQuality::Standard, 3));
         assert_eq!(d.doc.layer(LayerId(background)).unwrap().surface().unwrap().content_bounds(), Rect::new(0, 0, 64, 48), "the source is untouched");
@@ -1130,7 +1148,7 @@ fn an_edit_with_a_selection_is_cropped_edited_and_composited() {
     // One undo step removes the layer.
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(layer_count(&s), before);
-    assert_eq!(edit_plan(&s, None, DEFAULT_CONTEXT, None).unwrap().area, Rect::new(12, 8, 36, 32));
+    assert_eq!(edit_plan(&s, None, 0.25, None).unwrap().area, Rect::new(12, 8, 36, 32));
     // No context: the selection's bounds. A rect names the area outright.
     let r = s.execute("ai.generate", json!({"prompt": "x", "mode": "imgEdit", "source": {"layer": background}, "context": 0})).unwrap();
     assert_eq!(r["bounds"], json!([16, 12, 16, 16]));
@@ -1148,15 +1166,23 @@ fn an_edit_of_all_the_picture_is_not_masked() {
     let uploads = fake.seen.lock().unwrap().iter().filter(|(u, _)| u.ends_with("/upload/image")).count();
     assert_eq!(uploads, 1, "the picture, and no mask");
     assert!(!fake.queued().to_string().contains("SetLatentNoiseMask"));
-    // A selection at the canvas's edge is whole there: it fades in from its inner edges only.
+    // Part of it selected: the model paints all the selection, up to its edge, and a little past
+    // it, fading out into the picture; what is further away is kept.
     let canvas = Rect::new(0, 0, 64, 48);
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 48})).unwrap();
     let selection = s.active().unwrap().doc.selection.clone().unwrap();
-    let opaque = vec![1.0; 640 * 480];
-    let mask = photocraft_codecs::decode(&edit_mask(&selection, canvas, canvas, (640, 480), &opaque).unwrap()).unwrap();
+    let grown = grown_selection(&selection, canvas, (640, 480));
+    let mask = photocraft_codecs::decode(&edit_mask(&grown, canvas, (640, 480)).unwrap()).unwrap();
     let alpha = |x: usize, y: usize| mask.data()[(y * 640 + x) * 4 + 3];
-    assert_eq!((alpha(0, 240), alpha(100, 0), alpha(100, 479), alpha(500, 240)), (0, 0, 0, 255));
-    assert!(alpha(318, 240) > 0, "faded at its inner edge");
+    assert_eq!((alpha(0, 240), alpha(100, 0), alpha(100, 479), alpha(318, 240), alpha(500, 240)), (0, 0, 0, 0, 255));
+    assert_eq!(alpha(322, 240), 0, "wholly painted just past the edge");
+    assert!((320..400).any(|x| (1..255).contains(&alpha(x, 240))), "fading out beyond it");
+    // The new layer's mask is the grown selection: a thing selected tightly goes with its edge.
+    s.execute("ai.generate", json!({"prompt": "remove the box", "mode": "imgEdit", "seed": 3})).unwrap();
+    let d = s.active().unwrap();
+    let layer_mask = &d.doc.layer(d.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface;
+    let at = |x: i32| layer_mask.read_region(Rect::new(x, 24, x + 1, 25)).first().copied().unwrap_or(0.0);
+    assert!(at(31) >= 0.99 && at(32) > 0.0 && at(48) == 0.0, "{} {} {}", at(31), at(32), at(48));
 }
 
 #[test]
@@ -1170,21 +1196,18 @@ fn an_outpainting_edit_paints_up_to_the_picture_it_extends() {
     s.execute("select.rect", json!({"x": 16, "y": 0, "width": 32, "height": 48})).unwrap();
     s.execute("select.inverse", json!({})).unwrap();
     let selection = s.active().unwrap().doc.selection.clone().unwrap();
-    let (w, h) = (640usize, 480usize);
-    // Opaque over the picture (x 160..480 at this size), empty beside it.
-    let opacity: Vec<f32> = (0..w * h).map(|i| if (160..480).contains(&(i % w)) { 1.0 } else { 0.0 }).collect();
-    let mask = photocraft_codecs::decode(&edit_mask(&selection, canvas, canvas, (640, 480), &opacity).unwrap()).unwrap();
+    let w = 640usize;
+    // The picture is x 160..480 at this size, empty beside it.
+    let grown = grown_selection(&selection, canvas, (640, 480));
+    let mask = photocraft_codecs::decode(&edit_mask(&grown, canvas, (640, 480)).unwrap()).unwrap();
     let alpha = |x: usize, y: usize| mask.data()[(y * w + x) * 4 + 3];
-    // Right up to the picture, on both sides, the model paints it all.
-    for x in [100, 150, 154, 486, 490, 540] {
+    // Right up to the picture, on both sides, the model paints it all, and a little into it,
+    // where the new part joins it.
+    for x in [100, 150, 154, 162, 477, 486, 490, 540] {
         assert_eq!(alpha(x, 240), 0, "x {x}");
     }
     // The picture itself is kept.
     assert_eq!(alpha(320, 240), 255);
-    // Had the sides been opaque, the mask would fade in from the picture's edge.
-    let opaque = vec![1.0; w * h];
-    let faded = photocraft_codecs::decode(&edit_mask(&selection, canvas, canvas, (640, 480), &opaque).unwrap()).unwrap();
-    assert!(faded.data()[(240 * w + 150) * 4 + 3] > 0, "faded where there is a picture to keep");
 }
 
 #[test]
@@ -1336,7 +1359,9 @@ fn an_edit_over_a_picture_alone_is_not_an_outpainting() {
     assert!(!fake.queued().to_string().contains("Outpaint"));
     let d = s.active().unwrap();
     let new = d.doc.layer(d.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
-    assert_eq!(new.surface.content_bounds(), Rect::new(16, 12, 32, 28), "the mask is the selection");
+    // The mask is the selection, grown a little past its edge: no outpainting's overlap.
+    let bounds = new.surface.content_bounds();
+    assert!(bounds.contains_rect(&Rect::new(16, 12, 32, 28)) && Rect::new(12, 8, 36, 32).contains_rect(&bounds), "{bounds:?}");
 }
 
 #[test]

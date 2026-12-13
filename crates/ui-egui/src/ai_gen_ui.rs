@@ -180,9 +180,6 @@ pub struct AiGenUi {
     pub model: String,
     /// Change, filling: how far the result may depart from what the layer holds, 0..=1.
     pub strength: f64,
-    /// Change: how much of the picture around the selection the model is shown, as a fraction of
-    /// the selection's longer edge.
-    pub context: f64,
     /// Change: the mask is being painted with the panel's brush (see [`mask_bar`]); while it is,
     /// the Brush adds to the mask and the Eraser takes away, whatever the colours are.
     pub mask_brush: bool,
@@ -288,7 +285,6 @@ impl Default for AiGenUi {
             method: Method::default(),
             model: String::new(),
             strength: 1.0,
-            context: photocraft_engine::ai_cmds::DEFAULT_CONTEXT,
             mask_brush: false,
             img_source: None,
             img_strength: photocraft_engine::ai_cmds::DEFAULT_IMG2IMG_STRENGTH,
@@ -348,10 +344,6 @@ impl AiGenUi {
 
     fn img_strength(&self) -> f64 {
         if self.img_strength.is_finite() { self.img_strength.clamp(0.0, 1.0) } else { photocraft_engine::ai_cmds::DEFAULT_IMG2IMG_STRENGTH }
-    }
-
-    fn context(&self) -> f64 {
-        if self.context.is_finite() { self.context.clamp(0.0, 4.0) } else { photocraft_engine::ai_cmds::DEFAULT_CONTEXT }
     }
 
     /// The seed to ask for, within what `ai.generate` takes (48 bits).
@@ -933,7 +925,6 @@ pub fn generate(app: &mut PhotocraftApp) -> Result<Value, String> {
         }
         GenerationMode::Inpaint => {
             params["strength"] = json!(ui.strength());
-            params["context"] = json!(ui.context());
         }
         GenerationMode::Img2img => {
             params["strength"] = json!(ui.img_strength());
@@ -946,7 +937,6 @@ pub fn generate(app: &mut PhotocraftApp) -> Result<Value, String> {
         GenerationMode::ImgEdit => {
             params["quality"] = json!(ui.edit_quality.key());
             params["alpha"] = json!(ui.alpha);
-            params["context"] = json!(ui.context());
             // The references are the document's own: `ai.generate` sends them when none are named.
             if let Some(source) = edit_source(app) {
                 params["source"] = json!(source);
@@ -1083,7 +1073,7 @@ fn target_size(app: &PhotocraftApp) -> Option<(u32, u32, bool)> {
             // What the model is sent: the selection with its context (asked for transparency: the
             // selection alone), the layer's pixels, or the canvas.
             let transparent = ui.alpha && current_model(app).is_some_and(Model::can_alpha);
-            let context = if transparent { 0.0 } else { ui.context() };
+            let context = if transparent { 0.0 } else { photocraft_engine::ai_cmds::change_context(&app.session) };
             let plan = photocraft_engine::ai_cmds::edit_plan(&app.session, edit_source(app), context, None).ok()?;
             Some((plan.area.width(), plan.area.height(), photocraft_engine::ai_cmds::inpaint_marked(&app.session)))
         }
@@ -1093,7 +1083,7 @@ fn target_size(app: &PhotocraftApp) -> Option<(u32, u32, bool)> {
                 Some(sel) => {
                     let mut b = sel.content_bounds().intersect(&canvas);
                     if kind == GenerationMode::Inpaint {
-                        b = photocraft_engine::ai_cmds::inpaint_area(b, canvas, ui.context());
+                        b = photocraft_engine::ai_cmds::inpaint_area(b, canvas, photocraft_engine::ai_cmds::auto_context(b));
                     }
                     (b.width(), b.height(), true)
                 }
@@ -1751,8 +1741,9 @@ fn method_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
 }
 
 /// Advanced, for a change: how far a fill may depart from what is there, or how much of an
-/// instruction model's schedule to run, and how much of the picture around the selection the
-/// model is shown.
+/// instruction model's schedule to run. How much of the picture around the selection the model
+/// is shown is not asked: `ai.generate` fits it to the selection
+/// ([`photocraft_engine::ai_cmds::auto_context`]).
 fn change_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, fill: bool, width: f32, enabled: bool) {
     let t = Tokens::get(ui.ctx());
     // A cloud model repaints the selection outright, and its quality is its own setting.
@@ -1792,12 +1783,6 @@ fn change_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, fill:
                     }
                 }
             });
-            ui.label(RichText::new(tr("Context")).color(t.text_dim));
-            let mut v = (app.ui.ai_gen.context() * 100.0) as f32;
-            widgets::value_field(ui, &mut v, 0.0..=200.0, "%", field).on_hover_text(tr(
-                "How much of the picture around the selection the model is shown, as a share of the selection's longer edge. More matches the surroundings better; less leaves more detail for the selection",
-            ));
-            app.ui.ai_gen.context = f64::from(v.round()) / 100.0;
         });
     });
     ui.add_space(6.0);
@@ -2605,7 +2590,7 @@ fn generate_blocked(app: &PhotocraftApp, model: &Model) -> Option<String> {
         }
         GenerationMode::ImgEdit => {
             // What the engine would refuse: no picture to change, or none in the selection.
-            if let Err(why) = photocraft_engine::ai_cmds::edit_plan(&app.session, edit_source(app), ui.context(), None) {
+            if let Err(why) = photocraft_engine::ai_cmds::edit_plan(&app.session, edit_source(app), photocraft_engine::ai_cmds::change_context(&app.session), None) {
                 return Some(why);
             }
             // More references than the model takes: the prompt has to say which, by name.
