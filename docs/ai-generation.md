@@ -1152,21 +1152,21 @@ it shares.
 - Before any 4.6 job PhotoCraft asks the server for `Ideogram46MagicPrompt`
   (`GET /object_info/…`), a node only ComfyUI 0.48 and later have. On an older server the job is
   refused in words, saying to update the engine, before anything is sent.
-- **Expand Prompt** (creating and editing). Ideogram's prompt-expanding LoRA,
+- **Magic Prompt** (creating and editing). Ideogram's Magic Prompt LoRA,
   `qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16` in `models/loras` (ideogram-ai/Ideogram-4.6-dev-Comfy,
   gated, 840 MB), rewrites the prompt as the detailed caption the model was trained on.
-  - **Installing and choosing it** is the model's settings: the *Expand Prompt LoRA* row of its
+  - **Installing and choosing it** is the model's settings: the *Magic Prompt LoRA* row of its
     Files. Without the file it shows **Install**, which downloads it with the Local AI setup's
-    downloader (`ai.expandPromptInstall`, pinned with its checksum; the setup's Hugging Face
+    downloader (`ai.magicPromptInstall`, pinned with its checksum; the setup's Hugging Face
     sign-in is sent, and Ideogram's licence must be accepted on Hugging Face with that account)
     and names it in every Ideogram 4.6 model that names none. With the file the row picks among
-    the prompt-expanding LoRAs only; *(none)* turns the feature off for that model. Manage
+    the Magic Prompt LoRAs only; *(none)* turns the feature off for that model. Manage
     Models › Scan Server also names it when the file is on the server. The model's `enhancer`
     holds it.
-  - **Using it** is the AI Gen panel's **Expand Prompt** box in Advanced, shown for Ideogram 4.6
+  - **Using it** is the AI Gen panel's **Magic Prompt** box in Advanced, shown for Ideogram 4.6
     when creating or editing, ticked unless the user unticks it (the panel remembers it). Until
     the settings name the LoRA the box is off with **Set Up…** beside it, which opens them.
-    The panel sends `ai.generate {"expandPrompt": bool}`; `false` sends the prompt as typed
+    The panel sends `ai.generate {"magicPrompt": bool}`; `false` sends the prompt as typed
     (for exact wording and colour codes). A prompt Enhance wrote is not expanded again.
   - **In the workflow**, as in ComfyUI's two 4.6 templates: a Load LoRA node puts it on the text
     encoder alone (model strength 0, text encoder strength 1), `Ideogram46MagicPrompt` rewrites
@@ -1182,7 +1182,7 @@ it shares.
   without the writer gave a crowded poster with garbled small print. With it the poster was
   clean and well set, with readable lines the writer added on its own (a date, a venue, a
   price). The writer took 21 s the first time and is cached while the prompt and seed stay.
-- Given the prompt-expanding LoRA as an ordinary LoRA (the panel's LoRAs, a model's LoRA list or
+- Given the Magic Prompt LoRA as an ordinary LoRA (the panel's LoRAs, a model's LoRA list or
   Speed LoRA), a job is refused in words, naming the file and where it belongs: on the image
   model it would change nothing. The model settings mark it in a LoRA list too.
 

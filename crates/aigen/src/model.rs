@@ -635,7 +635,7 @@ pub const IDEOGRAM_46_UNET: &str = "ideogram_4.6_int8_convrot.safetensors";
 /// schedule whose mean is `mu` plus `alpha` times the log of the pixel count over 512².
 pub const IDEOGRAM_46_SCHEDULE: (f64, f64, f64) = (1.25, 2.25, 0.25);
 
-/// Is the LoRA in `file` Ideogram 4.6's prompt writer ([`IDEOGRAM_46_EXPAND_LORA`] and others
+/// Is the LoRA in `file` Ideogram 4.6's prompt writer ([`IDEOGRAM_46_MAGIC_LORA`] and others
 /// named like it)? It changes the text encoder so that it writes captions, and does
 /// nothing to the picture as an image model's LoRA: it belongs in Ideogram 4.6's
 /// [`Model::enhancer`].
@@ -644,13 +644,13 @@ pub fn writes_prompts(file: &str) -> bool {
     ["magic_prompt", "magic-prompt", "magicprompt"].iter().any(|n| name.contains(n))
 }
 
-/// Ideogram 4.6's prompt-expanding LoRA as Ideogram publishes it (ideogram-ai/Ideogram-4.6-dev-Comfy,
-/// `models/loras`), its size, and its key in the Local AI setup's manifest: Expand Prompt's file
+/// Ideogram 4.6's Magic Prompt LoRA as Ideogram publishes it (ideogram-ai/Ideogram-4.6-dev-Comfy,
+/// `models/loras`), its size, and its key in the Local AI setup's manifest: Magic Prompt's file
 /// ([`Model::enhancer`], [`writes_prompts`]).
-pub const IDEOGRAM_46_EXPAND_LORA: &str = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors";
-pub const IDEOGRAM_46_EXPAND_LORA_SIZE: u64 = 840_052_936;
-pub fn ideogram_46_expand_key() -> String {
-    format!("loras/{IDEOGRAM_46_EXPAND_LORA}")
+pub const IDEOGRAM_46_MAGIC_LORA: &str = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors";
+pub const IDEOGRAM_46_MAGIC_LORA_SIZE: u64 = 840_052_936;
+pub fn ideogram_46_magic_key() -> String {
+    format!("loras/{IDEOGRAM_46_MAGIC_LORA}")
 }
 
 /// The files LayerShop 0.24.4 Preview 1 set Ideogram 4.6 up with, before ComfyUI ran it: a

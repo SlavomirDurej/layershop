@@ -205,10 +205,10 @@ pub struct AiGenUi {
     pub prompt: String,
     /// Ask for a transparent background (models that support it).
     pub alpha: bool,
-    /// Expand Prompt (Advanced, Ideogram 4.6 with its prompt-expanding LoRA set up): the prompt
+    /// Magic Prompt (Advanced, Ideogram 4.6 with its Magic Prompt LoRA set up): the prompt
     /// is rewritten as the detailed caption the model was trained on (`ai.generate`'s
-    /// `expandPrompt`). On until the user unticks it.
-    pub expand_prompt: bool,
+    /// `magicPrompt`). On until the user unticks it.
+    pub magic_prompt: bool,
     /// The seed to render with (Advanced). `None`: the model's own setting, a new one each time
     /// unless it has a fixed seed.
     pub seed: Option<u64>,
@@ -298,7 +298,7 @@ impl Default for AiGenUi {
             edit_quality: GenerationQuality::default(),
             prompt: String::new(),
             alpha: false,
-            expand_prompt: true,
+            magic_prompt: true,
             seed: None,
             advanced: false,
             loras: Default::default(),
@@ -382,9 +382,9 @@ impl AiGenUi {
 
 /// `model` offers Animate (GIF) for a generation of `kind`: a new picture, or an edit (which
 /// animates the picture).
-/// Does Advanced offer Expand Prompt for a generation of `kind` with `model`? Ideogram 4.6, for a
-/// new picture or an edit: the generations its prompt-expanding LoRA rewrites.
-fn expands(model: &Model, kind: GenerationMode) -> bool {
+/// Does Advanced offer Magic Prompt for a generation of `kind` with `model`? Ideogram 4.6, for a
+/// new picture or an edit: the generations its Magic Prompt LoRA rewrites.
+fn magic_prompts(model: &Model, kind: GenerationMode) -> bool {
     model.family == Family::Ideogram46 && matches!(kind, GenerationMode::Txt2img | GenerationMode::ImgEdit)
 }
 
@@ -975,8 +975,8 @@ pub fn generate(app: &mut PhotocraftApp) -> Result<Value, String> {
     if ui.before_enhance.is_some() {
         params["enhanced"] = json!(true);
     }
-    if expands(&model, kind) {
-        params["expandPrompt"] = json!(ui.expand_prompt);
+    if magic_prompts(&model, kind) {
+        params["magicPrompt"] = json!(ui.magic_prompt);
     }
     let result = crate::jobs_ui::run(app, GENERATE, params)?;
     // Inline (no background jobs): the result is here already. A job reports through `finished`.
@@ -1154,11 +1154,11 @@ const STATUS_ICON: f32 = 18.0;
 
 /// The rows the Advanced section opens for a generation of `kind` with `model`: the seed (with,
 /// for a new picture, the render size beside it), for a change also its strength or quality with
-/// the context, the method when the model leaves that open, Expand Prompt for a model that
+/// the context, the method when the model leaves that open, Magic Prompt for a model that
 /// offers it, and Alpha Channel for a new picture or an edit.
 fn advanced_rows(model: Option<&Model>, kind: GenerationMode) -> usize {
-    let expand = usize::from(model.is_some_and(|m| expands(m, kind)));
-    expand
+    let magic = usize::from(model.is_some_and(|m| magic_prompts(m, kind)));
+    magic
         + match kind {
             GenerationMode::Txt2img => 2,
             GenerationMode::Img2img => 1,
@@ -1355,23 +1355,23 @@ fn alpha_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, enable
     ui.add_space(6.0);
 }
 
-/// Advanced's Expand Prompt box ([`expands`]): ticked, Ideogram's prompt-expanding LoRA rewrites
+/// Advanced's Magic Prompt box ([`magic_prompts`]): ticked, Ideogram's Magic Prompt LoRA rewrites
 /// the prompt as the detailed caption the model was trained on. Until the model's settings name
 /// the LoRA the box is off, and Set Up… opens them.
-fn expand_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, enabled: bool) {
+fn magic_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, enabled: bool) {
     let ready = !current.enhancer.trim().is_empty();
     let mut set_up = false;
     ui.horizontal(|ui| {
         ui.add_enabled_ui(enabled && ready, |ui| {
-            let mut on = app.ui.ai_gen.expand_prompt && ready;
-            let resp = widgets::checkbox(ui, &mut on, tr("Expand Prompt"));
+            let mut on = app.ui.ai_gen.magic_prompt && ready;
+            let resp = widgets::checkbox(ui, &mut on, tr("Magic Prompt"));
             if ready {
-                app.ui.ai_gen.expand_prompt = on;
+                app.ui.ai_gen.magic_prompt = on;
                 resp.on_hover_text(tr(
                     "Rewrite the prompt as the detailed caption Ideogram 4.6 was trained on, with Ideogram's Magic Prompt LoRA. Short prompts give much better pictures; it adds a few seconds and may add details of its own. Untick it for exact wording and colour codes",
                 ));
             } else {
-                resp.on_disabled_hover_text(tr("Needs Ideogram's prompt-expanding LoRA, installed in this model's settings: Set Up…"));
+                resp.on_disabled_hover_text(tr("Needs Ideogram's Magic Prompt LoRA, installed in this model's settings: Set Up…"));
             }
         });
         if !ready {
@@ -2224,8 +2224,8 @@ fn advanced_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model,
             }
         }
         loras::section(app, ui, current, !busy);
-        if expands(current, kind) {
-            expand_row(app, ui, current, !busy);
+        if magic_prompts(current, kind) {
+            magic_row(app, ui, current, !busy);
         }
         // A transparent background, for a new picture or an edit: the last row, above the notes.
         if matches!(kind, GenerationMode::Txt2img | GenerationMode::ImgEdit) {
@@ -3948,7 +3948,7 @@ fn models_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
     let footer = 34.0;
     let pane = (bottom - ui.cursor().top() - footer - 4.0).max(MIN_PANE_HEIGHT - footer);
     let files = known_files(f);
-    let expand_state = expand::State::of(f);
+    let magic_state = magic::State::of(f);
     let (show_cloud, show_local) = (ai.get("showCloud").and_then(Value::as_bool).unwrap_or(true), ai.get("showLocal").and_then(Value::as_bool).unwrap_or(true));
     let mut remove = None;
     // A model moved up or down: (its position, the position of the neighbour it passes).
@@ -4122,8 +4122,8 @@ fn models_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
                         act = Some(lack.clone());
                     }
                     if let Some(m) = selected.and_then(|i| models.get_mut(i)).and_then(Value::as_object_mut) {
-                        if model_settings(ui, m, files.as_ref(), selected.unwrap_or(0), &expand_state) {
-                            expand::request(f);
+                        if model_settings(ui, m, files.as_ref(), selected.unwrap_or(0), &magic_state) {
+                            magic::request(f);
                         }
                         ui.add_space(14.0);
                         if widgets::secondary_button(ui, tr("Reset to Defaults…"), 150.0)
@@ -4424,8 +4424,8 @@ fn text_of_value(v: &Value, key: &str) -> String {
 }
 
 /// The settings of one model (`m` is its object in the draft; `files` the server's lists).
-/// Returns whether Ideogram 4.6's Expand Prompt LoRA was asked to be installed ([`expand::row`]).
-fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&Map<String, Value>>, index: usize, expand: &expand::State) -> bool {
+/// Returns whether Ideogram 4.6's Magic Prompt LoRA was asked to be installed ([`magic::row`]).
+fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&Map<String, Value>>, index: usize, magic: &magic::State) -> bool {
     let mut install = false;
     let t = Tokens::get(ui.ctx());
     let folder = |name: &str| files.and_then(|f| f.get(name)).and_then(Value::as_array);
@@ -4495,7 +4495,7 @@ fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&
                 }
                 file_row(ui, m, "vae", "VAE", folder("vae"), false);
                 if family == Family::Ideogram46 {
-                    install = expand::row(ui, m, folder("loras"), expand);
+                    install = magic::row(ui, m, folder("loras"), magic);
                 }
                 if family == Family::QwenInpaint {
                     file_row(ui, m, "controlnet", "ControlNet", folder("controlnet"), false);
@@ -4737,7 +4737,7 @@ pub fn after_body(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
     enhance::follow(app, f);
     remove_bg::follow_install(app, f);
     upscale::follow_install(app, f);
-    expand::follow(app, f);
+    magic::follow(app, f);
     // The list's folded groups are a view, not a setting to confirm: kept at once.
     if let Some(folded) = f.get("values").and_then(|v| v.pointer("/integrations/ai/listCollapsed")).and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         && app.session.prefs().integrations.ai.list_collapsed != folded
@@ -4811,8 +4811,8 @@ pub fn after_body(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
         _ if remove_bg::page_action(app, f, &action) => {}
         // Upscale's Install and Stop.
         _ if upscale::page_action(app, f, &action) => {}
-        // Ideogram 4.6's Expand Prompt LoRA: Install.
-        _ if expand::page_action(app, f, &action) => {}
+        // Ideogram 4.6's Magic Prompt LoRA: Install.
+        _ if magic::page_action(app, f, &action) => {}
         // Models were reset or removed: the LoRAs added for them in the panel go with their own.
         _ if action.starts_with(PANEL_LORAS) => {
             for id in action.trim_start_matches(PANEL_LORAS).lines() {
@@ -4997,7 +4997,7 @@ pub fn paint_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, xf: &ViewXform, 
 }
 
 pub mod enhance;
-mod expand;
+mod magic;
 pub mod fill;
 pub(crate) mod folders;
 pub(crate) mod loras;

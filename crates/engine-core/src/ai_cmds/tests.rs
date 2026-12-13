@@ -1860,12 +1860,12 @@ fn an_enhanced_prompt_skips_the_models_own_prompt_writer() {
     for bad in [json!("yes"), json!(1)] {
         assert!(s.execute("ai.generate", json!({"prompt": "sea", "enhanced": bad})).is_err());
     }
-    // Expand Prompt off (the panel's box, unticked): the prompt goes in as typed.
-    s.execute("ai.generate", json!({"prompt": "sea", "expandPrompt": false})).unwrap();
+    // Magic Prompt off (the panel's box, unticked): the prompt goes in as typed.
+    s.execute("ai.generate", json!({"prompt": "sea", "magicPrompt": false})).unwrap();
     assert!(!writes(&fake), "unticked, the prompt is not expanded");
-    s.execute("ai.generate", json!({"prompt": "sea", "expandPrompt": true})).unwrap();
+    s.execute("ai.generate", json!({"prompt": "sea", "magicPrompt": true})).unwrap();
     assert!(writes(&fake));
-    assert!(s.execute("ai.generate", json!({"prompt": "sea", "expandPrompt": "no"})).is_err());
+    assert!(s.execute("ai.generate", json!({"prompt": "sea", "magicPrompt": "no"})).is_err());
 }
 
 /// An OpenAI that answers every request with `gif` (base64 in `data[0].b64_json`), and keeps

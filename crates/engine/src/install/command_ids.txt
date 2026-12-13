@@ -1022,7 +1022,7 @@ ai.enhancePrompt
 ai.enhanceModels
 ai.enhanceLocalModels
 ai.enhanceInstall
-ai.expandPromptInstall
+ai.magicPromptInstall
 ai.references
 ai.setReferences
 ai.regions

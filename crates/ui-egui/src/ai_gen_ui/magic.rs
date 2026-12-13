@@ -1,10 +1,10 @@
-//! Ideogram 4.6's Expand Prompt in Preferences › Generative AI › Manage Models: the row of its
-//! Files that names Ideogram's prompt-expanding LoRA, and Install, which downloads that LoRA
-//! (`ai.expandPromptInstall`) and names it in every Ideogram 4.6 model that names none. The AI Gen
-//! panel's Expand Prompt box then turns it on or off for each generation.
+//! Ideogram 4.6's Magic Prompt in Preferences › Generative AI › Manage Models: the row of its
+//! Files that names Ideogram's Magic Prompt LoRA, and Install, which downloads that LoRA
+//! (`ai.magicPromptInstall`) and names it in every Ideogram 4.6 model that names none. The AI Gen
+//! panel's Magic Prompt box then turns it on or off for each generation.
 
 use egui::RichText;
-use photocraft_aigen::model::{IDEOGRAM_46_EXPAND_LORA, IDEOGRAM_46_EXPAND_LORA_SIZE, writes_prompts};
+use photocraft_aigen::model::{IDEOGRAM_46_MAGIC_LORA, IDEOGRAM_46_MAGIC_LORA_SIZE, writes_prompts};
 use photocraft_aigen::Family;
 use serde_json::{Map, Value, json};
 
@@ -13,12 +13,12 @@ use crate::PhotocraftApp;
 use crate::ai_widgets as widgets;
 use crate::theme::Tokens;
 
-const CMD: &str = "ai.expandPromptInstall";
+const CMD: &str = "ai.magicPromptInstall";
 /// The dialog's action for Install, its running download (`{id, text, progress}`) and how the
 /// last one ended (`{text, error}`).
-const INSTALL: &str = "expandPromptInstall";
-const JOB: &str = "__aiExpandJob";
-const STATUS: &str = "__aiExpandStatus";
+const INSTALL: &str = "magicPromptInstall";
+const JOB: &str = "__aiMagicJob";
+const STATUS: &str = "__aiMagicStatus";
 
 /// What the row shows of a download: the one that runs, or how the last ended.
 #[derive(Default)]
@@ -37,16 +37,16 @@ impl State {
     }
 }
 
-/// The Expand Prompt LoRA row of an Ideogram 4.6 model's Files (`m` its draft, `loras` the files
+/// The Magic Prompt LoRA row of an Ideogram 4.6 model's Files (`m` its draft, `loras` the files
 /// of `models/loras` the server or the folders have): the LoRA to use, offered among the
-/// prompt-expanding ones only; Install while it isn't there. Returns whether Install was pressed.
+/// Magic Prompt ones only; Install while it isn't there. Returns whether Install was pressed.
 pub(super) fn row(ui: &mut egui::Ui, m: &mut Map<String, Value>, loras: Option<&Vec<Value>>, state: &State) -> bool {
     let t = Tokens::get(ui.ctx());
-    // Only prompt-expanding LoRAs: an image LoRA here would write nothing.
+    // Only Magic Prompt LoRAs: an image LoRA here would write nothing.
     let writers: Vec<Value> = loras.map(|files| files.iter().filter(|f| f.as_str().is_some_and(writes_prompts)).cloned().collect()).unwrap_or_default();
     let mut install = false;
     if writers.is_empty() {
-        label(ui, "Expand Prompt LoRA");
+        label(ui, "Magic Prompt LoRA");
         ui.vertical(|ui| {
             ui.set_max_width(field_width(ui) + 8.0);
             match &state.running {
@@ -57,7 +57,7 @@ pub(super) fn row(ui: &mut egui::Ui, m: &mut Map<String, Value>, loras: Option<&
                     ui.label(RichText::new(text).color(t.text_dim).size(11.0));
                 }
                 None => {
-                    let size = photocraft_aisetup::human_bytes(IDEOGRAM_46_EXPAND_LORA_SIZE);
+                    let size = photocraft_aisetup::human_bytes(IDEOGRAM_46_MAGIC_LORA_SIZE);
                     install = widgets::secondary_button(ui, &format!("{} ({size})", tr("Install")), 120.0)
                         .on_hover_text(tr(
                             "Download Ideogram's Magic Prompt LoRA into the engine's models folder. Ideogram's repository is gated: sign in to Hugging Face in the Local AI setup, and accept the licence on huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy with that account first",
@@ -68,7 +68,7 @@ pub(super) fn row(ui: &mut egui::Ui, m: &mut Map<String, Value>, loras: Option<&
         });
         ui.end_row();
     } else {
-        file_row(ui, m, "enhancer", "Expand Prompt LoRA", Some(&writers), true);
+        file_row(ui, m, "enhancer", "Magic Prompt LoRA", Some(&writers), true);
     }
     if let Some((text, error)) = &state.ended {
         ui.label("");
@@ -85,7 +85,7 @@ pub(super) fn row(ui: &mut egui::Ui, m: &mut Map<String, Value>, loras: Option<&
         ui.set_max_width(field_width(ui) + 8.0);
         ui.label(
             RichText::new(tr(
-                "Ideogram's Magic Prompt LoRA rewrites the prompt as the detailed caption the model was trained on, for creating and editing; it adds a few seconds. The AI Gen panel's Expand Prompt box turns it on or off for each generation. None: prompts always go in as typed.",
+                "Ideogram's Magic Prompt LoRA rewrites the prompt as the detailed caption the model was trained on, for creating and editing; it adds a few seconds. The AI Gen panel's Magic Prompt box turns it on or off for each generation. None: prompts always go in as typed.",
             ))
             .color(t.text_faint)
             .size(11.0),
@@ -131,11 +131,11 @@ fn done(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
         for m in models.iter_mut().filter_map(Value::as_object_mut) {
             let ideogram = m.get("family").and_then(Value::as_str) == Some(Family::Ideogram46.key());
             if ideogram && m.get("enhancer").and_then(Value::as_str).is_none_or(|e| e.trim().is_empty()) {
-                m.insert("enhancer".into(), json!(IDEOGRAM_46_EXPAND_LORA));
+                m.insert("enhancer".into(), json!(IDEOGRAM_46_MAGIC_LORA));
             }
         }
     }
-    f.insert(STATUS.into(), json!({"text": tr("Installed. Press OK to keep it: the AI Gen panel's Expand Prompt box turns it on or off."), "error": false}));
+    f.insert(STATUS.into(), json!({"text": tr("Installed. Press OK to keep it: the AI Gen panel's Magic Prompt box turns it on or off."), "error": false}));
 }
 
 /// Follow the download that runs, from the dialog's frame.
