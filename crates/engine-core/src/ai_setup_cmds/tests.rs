@@ -466,6 +466,33 @@ mod native {
         root
     }
 
+    /// An engine older than the one this version installs is offered as an update, which is
+    /// refused once the engine is current or when the ComfyUI is the user's own.
+    #[test]
+    fn an_older_engine_is_offered_as_an_update_and_a_current_one_is_not() {
+        let mut rig = Rig::new();
+        let old = fake_engine(&rig);
+        let pinned = rig.manifest.comfy.version.clone();
+        let status = rig.run("ai.setup.status", json!({})).unwrap();
+        assert_eq!(status["update"], json!({"from": "0.39.0", "to": pinned}));
+        // The newer one installed beside it: the first listed, and nothing left to update.
+        let current = rig.dir.path().join("engine").join(&pinned);
+        std::fs::create_dir_all(&current).unwrap();
+        runtime::write_marker(&current, &runtime::Marker { version: pinned.clone(), variant: "nvidia".into(), sha256: "ab".into() }).unwrap();
+        let status = rig.run("ai.setup.status", json!({})).unwrap();
+        assert!(status["update"].is_null(), "{status}");
+        assert_eq!(status["engines"][0]["folder"].as_str(), Some(current.to_string_lossy().as_ref()));
+        assert!(rig.run("ai.setup.update", json!({})).unwrap_err().to_string().contains("up to date"));
+        // The user's own ComfyUI is theirs to update.
+        std::fs::remove_dir_all(&current).unwrap();
+        assert!(old.is_dir());
+        let path = rig.s.ai_setup.env.as_ref().unwrap().state_file.clone();
+        let record = state::load(&path);
+        state::save(&path, &SetupState { choices: Choices { route: Route::Existing, ..record.choices.clone() }, ..record }).unwrap();
+        assert!(rig.run("ai.setup.status", json!({})).unwrap()["update"].is_null());
+        assert!(rig.run("ai.setup.update", json!({})).unwrap_err().to_string().contains("yours to update"));
+    }
+
     fn write(path: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
@@ -862,6 +889,7 @@ fn every_setup_command_is_registered_with_its_parameters_documented() {
             "ai.setup.start",
             "ai.setup.cancel",
             "ai.setup.repair",
+            "ai.setup.update",
             "ai.setup.remove",
             "ai.setup.modelFolders",
             "ai.setup.openModelFolder",

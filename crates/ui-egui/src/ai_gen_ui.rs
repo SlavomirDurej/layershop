@@ -3294,6 +3294,7 @@ fn engine_card(ui: &mut egui::Ui, setup: &Value, f: &mut Map<String, Value>, wid
     let installed = setup.get("installed").and_then(Value::as_bool) == Some(true);
     let route = text("route");
     let models = setup.get("models").and_then(Value::as_u64).unwrap_or(0);
+    let update = setup.pointer("/update/to").and_then(Value::as_str).filter(|_| managed).map(str::to_string);
     let (title, whose, about) = if managed {
         (
             format!("ComfyUI {}", text("engineVersion")).trim().to_string(),
@@ -3342,11 +3343,23 @@ fn engine_card(ui: &mut egui::Ui, setup: &Value, f: &mut Map<String, Value>, wid
                 if !line.is_empty() {
                     ui.add(egui::Label::new(RichText::new(line).color(color).size(11.0)).wrap());
                 }
+                // An engine older than the one this version installs: said here, with the button.
+                if let Some(to) = update.as_deref() {
+                    let line = format!("{} {to}. {}", tr("This version of PhotoCraft uses ComfyUI"), tr("Some models need the newer engine."));
+                    ui.add(egui::Label::new(RichText::new(line).color(t.warning).size(11.5)).wrap());
+                }
             });
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if managed {
+                if update.is_some()
+                    && widgets::primary_button(ui, tr("Update Engine"), 130.0)
+                        .on_hover_text(tr("Download the newer engine and switch to it. Your models stay, and the older engine is removed once the new one runs"))
+                        .clicked()
+                {
+                    f.insert(ACTION.into(), json!("setupUpdate"));
+                }
                 if widgets::secondary_button(ui, tr("Repair"), 80.0)
                     .on_hover_text(tr("Check every installed file against its checksum, and download again what is damaged or missing"))
                     .clicked()
@@ -4809,6 +4822,7 @@ pub fn after_body(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
         // The wizard is a window: the dialog is confirmed first, then it opens (see `ai_setup_ui`).
         "setup" => crate::ai_setup_ui::request_from_prefs(app, "open"),
         "setupRepair" => crate::ai_setup_ui::request_from_prefs(app, "repair"),
+        "setupUpdate" => crate::ai_setup_ui::request_from_prefs(app, "update"),
         "setupRemove" => crate::ai_setup_ui::request_from_prefs(app, "remove"),
         // A model's Install in Manage Models: the wizard, with it ticked.
         _ if action.starts_with("install:") => crate::ai_setup_ui::install_from_prefs(app, action.trim_start_matches("install:")),

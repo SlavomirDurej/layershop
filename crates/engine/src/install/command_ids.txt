@@ -1037,6 +1037,7 @@ ai.setup.status
 ai.setup.start
 ai.setup.cancel
 ai.setup.repair
+ai.setup.update
 ai.setup.remove
 ai.setup.modelFolders
 ai.setup.openModelFolder

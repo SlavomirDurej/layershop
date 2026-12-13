@@ -178,6 +178,9 @@ pub struct AiSetupUi {
     /// The Install screen's active row last brought into view, so it is scrolled to once.
     #[serde(skip)]
     shown_active: String,
+    /// The setup running (or last run) replaces an older engine: its version and the new one's.
+    #[serde(skip)]
+    updating: Option<(String, String)>,
 }
 
 impl Default for AiSetupUi {
@@ -220,6 +223,7 @@ impl Default for AiSetupUi {
             hf_seen: 0,
             focused: true,
             shown_active: String::new(),
+            updating: None,
         }
     }
 }
@@ -531,6 +535,7 @@ pub fn summary(app: &PhotocraftApp) -> Value {
         "modelFiles": status.get("modelFiles").cloned().unwrap_or(Value::Null), "catalog": catalog(app),
         "extraModelsDirs": status.pointer("/record/extraModelsDirs").cloned().unwrap_or_else(|| json!([])),
         "route": route, "engineVersion": text(&engine, "/version"), "engineFolder": text(&engine, "/folder"),
+        "update": status.get("update").cloned().unwrap_or(Value::Null),
         "modelsDir": text(status, "/record/modelsDir"), "models": installed,
     })
 }
@@ -611,6 +616,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 open(app);
                 match what.as_str() {
                     "repair" => repair(app),
+                    "update" => update_engine(app),
                     "remove" => app.ui.ai_setup.confirm_remove = true,
                     _ => {
                         // A model's Install in Manage Models: on the Models screen with it ticked.
@@ -795,10 +801,32 @@ fn removed(app: &mut PhotocraftApp) {
 
 fn install(app: &mut PhotocraftApp) {
     let p = params(app);
+    // A new setup of the app's own engine over an older one installs the newer engine too.
+    let updating = engine_update(app).filter(|_| !app.ui.ai_setup.existing);
     match app.session.execute(START, p) {
         Ok(status) => {
             let s = &mut app.ui.ai_setup;
-            (s.status, s.page) = (Some(status), Page::Install);
+            (s.status, s.page, s.updating) = (Some(status), Page::Install, updating);
+            s.note.clear();
+        }
+        Err(e) => app.ui.ai_setup.note = e.to_string(),
+    }
+}
+
+/// The engine the setup installed, when it is older than the one this version installs: its
+/// version and the newer one's (`ai.setup.status` `update`).
+fn engine_update(app: &PhotocraftApp) -> Option<(String, String)> {
+    let update = app.ui.ai_setup.status.as_ref()?.get("update").filter(|u| u.is_object())?;
+    Some((text(update, "/from").to_string(), text(update, "/to").to_string()))
+}
+
+/// Update Engine: the newer engine, with the models already there.
+fn update_engine(app: &mut PhotocraftApp) {
+    let updating = engine_update(app);
+    match app.session.execute("ai.setup.update", json!({})) {
+        Ok(status) => {
+            let s = &mut app.ui.ai_setup;
+            (s.status, s.page, s.updating) = (Some(status), Page::Install, updating);
             s.note.clear();
         }
         Err(e) => app.ui.ai_setup.note = e.to_string(),
@@ -842,7 +870,7 @@ fn repair(app: &mut PhotocraftApp) {
     match app.session.execute("ai.setup.repair", json!({})) {
         Ok(status) => {
             let s = &mut app.ui.ai_setup;
-            (s.status, s.page) = (Some(status), Page::Install);
+            (s.status, s.page, s.updating) = (Some(status), Page::Install, None);
             s.note.clear();
         }
         Err(e) => app.ui.ai_setup.note = e.to_string(),
@@ -1254,6 +1282,20 @@ fn version_warning(app: &PhotocraftApp) -> Option<String> {
     })
 }
 
+/// What the Update Engine row says under its title: the models of the list the installed engine
+/// (`from`) can't run, and what an update does.
+fn update_detail(app: &PhotocraftApp, from: &str) -> String {
+    let too_old: Vec<&str> = app.ui.ai_setup.manifest.as_ref().map_or_else(Vec::new, |m| {
+        list(m, "/models").iter().filter(|model| needs_newer(model, from).is_some()).map(|model| text(model, "/name")).collect()
+    });
+    let does = tr("Updating downloads only the engine: your models stay, and the older engine is removed once the new one runs.");
+    if too_old.is_empty() {
+        format!("{} {does}", tr("Newer features may not work until it is updated."))
+    } else {
+        format!("{} {}. {does}", tr("These models need the newer engine:"), too_old.join(", "))
+    }
+}
+
 /// Tick or untick a model, keeping the preset tab honest.
 fn toggle_model(app: &mut PhotocraftApp, id: &str, on: bool) {
     let s = &mut app.ui.ai_setup;
@@ -1466,8 +1508,22 @@ fn page_pc(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             tr("Local AI is set up with your own ComfyUI").to_string()
         };
         let detail = format!("{installed} {} · {}", tr("models installed"), text(&status, "/record/modelsDir"));
-        info_row(ui, ("check", t.accent), &title, &detail, "");
+        let update = engine_update(app).filter(|_| managed);
+        match &update {
+            Some((from, to)) => {
+                let title = format!("{} {from} {} {to}", tr("ComfyUI"), tr("is installed, and this version of PhotoCraft uses"));
+                info_row(ui, ("triangle-alert", t.warning), &title, &update_detail(app, from), "");
+            }
+            None => info_row(ui, ("check", t.accent), &title, &detail, ""),
+        }
         ui.horizontal(|ui| {
+            if update.is_some()
+                && widgets::primary_button(ui, tr("Update Engine"), 130.0)
+                    .on_hover_text(tr("Download the newer engine and switch to it. Your models stay, and the older engine is removed once the new one runs"))
+                    .clicked()
+            {
+                update_engine(app);
+            }
             if widgets::secondary_button(ui, tr("Add Models…"), 110.0).clicked() {
                 app.ui.ai_setup.existing = !managed;
                 app.ui.ai_setup.page = if managed { Page::Models } else { Page::Location };
@@ -2376,7 +2432,23 @@ fn page_install(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     } else {
         "The setup is not running."
     };
-    heading(ui, if busy { "Installing" } else { "Install" }, sub);
+    let updating = app.ui.ai_setup.updating.clone();
+    let title = match (&updating, busy) {
+        (Some(_), true) => "Updating the Engine",
+        (Some(_), false) => "Engine Update",
+        (None, true) => "Installing",
+        (None, false) => "Install",
+    };
+    heading(ui, title, sub);
+    if let Some((from, to)) = &updating {
+        let line = format!(
+            "{} {from} → {to}. {}",
+            tr("ComfyUI"),
+            tr("Your models stay where they are. The older engine is removed once the new one has started.")
+        );
+        ui.add(egui::Label::new(RichText::new(line).color(t.text).size(12.5)).wrap());
+        ui.add_space(8.0);
+    }
     let progress = status.get("progress").cloned().unwrap_or(Value::Null);
     let (done, total) = (number(&progress, "/bytesDone"), number(&progress, "/bytesTotal"));
     if total > 0 {
@@ -2550,6 +2622,12 @@ fn page_ready(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(RichText::new(why).color(t.text_dim).size(12.0)).wrap().selectable(true));
             }
+            let old = text(&result, "/oldEngineError");
+            if !old.is_empty() {
+                ui.add_space(4.0);
+                let line = format!("{} {old}", tr("The new engine runs, but the older one could not be removed yet; the next update tries again."));
+                ui.add(egui::Label::new(RichText::new(line).color(t.warning).size(12.0)).wrap().selectable(true));
+            }
         });
     });
 }
@@ -2613,6 +2691,11 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
                 if skipped > 0 {
                     line = format!("{line} · {skipped} {}", tr("skipped (needs sign-in)"));
+                }
+                // Installing over an older engine of the app's own installs the newer one: said
+                // beside Install, not found out from the Install screen.
+                if let Some((from, to)) = engine_update(app).filter(|_| !existing) {
+                    line = format!("{line} · {} {from} → {to}", tr("Updates the engine: ComfyUI"));
                 }
                 // Why Install can't be pressed, where it can be seen (untick models to make room).
                 let color = match list(&plan, "/problems").first().and_then(Value::as_str) {

@@ -57,6 +57,7 @@ fn automation_may_look_at_the_local_ai_setup_but_not_run_it() {
         ("ai.setup.start", json!({})),
         ("ai.setup.cancel", json!({})),
         ("ai.setup.repair", json!({})),
+        ("ai.setup.update", json!({})),
         ("ai.setup.remove", json!({"engine": true})),
         ("ai.setup.setToken", json!({"token": "hf_x"})),
         ("ai.setup.hfSignIn", json!({})),

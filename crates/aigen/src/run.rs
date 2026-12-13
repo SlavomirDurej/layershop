@@ -557,7 +557,7 @@ fn poll_comfy(
 fn too_old(model: &Model, e: Error) -> Error {
     use crate::model::Family;
     // The engine the Local AI setup installed is updated by running the setup again.
-    const UPDATE: &str = "update ComfyUI (for the one File › Set Up Local AI installed, run that again: it installs the newer engine)";
+    const UPDATE: &str = "update ComfyUI (for the one File › Set Up Local AI installed, press Update Engine there or in Preferences › Generative AI › Engine)";
     match e {
         Error::Server(msg) if model.family == Family::MossImage && msg.contains("moss_image") => {
             Error::Server(format!("{msg}. This ComfyUI predates MOSS Image, which it supports since its 0.42.0 release: {UPDATE}"))
@@ -596,7 +596,7 @@ fn needs_ideogram_46_nodes(transport: &dyn Transport, base: &str, model: &Model)
     }
     let name = if model.name.trim().is_empty() { model.family.label() } else { model.name.as_str() };
     Err(Error::Config(format!(
-        "{name} needs ComfyUI 0.48 or later, and this ComfyUI is older. Update the engine with File \u{203a} Set Up Local AI, or update a ComfyUI of your own"
+        "{name} needs ComfyUI 0.48 or later, and this ComfyUI is older. Press Update Engine in File \u{203a} Set Up Local AI (or Preferences \u{203a} Generative AI \u{203a} Engine), or update a ComfyUI of your own"
     )))
 }
 

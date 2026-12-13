@@ -244,12 +244,38 @@ pub fn size_of(path: &Path) -> u64 {
     total
 }
 
-/// The ComfyUI versions installed in `engine_dir`: the folders that carry this app's marker.
+/// The ComfyUI versions installed in `engine_dir`: the folders that carry this app's marker,
+/// newest version first (by number: 0.100.0 is newer than 0.48.0).
 pub fn installed_engines(engine_dir: &Path) -> Vec<(PathBuf, Marker)> {
     let Ok(entries) = std::fs::read_dir(engine_dir) else { return Vec::new() };
     let mut out: Vec<(PathBuf, Marker)> = entries.flatten().take(1000).filter_map(|e| read_marker(&e.path()).map(|m| (e.path(), m))).collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.sort_by(|a, b| version_order(&b.1.version, &a.1.version).then_with(|| a.0.cmp(&b.0)));
     out
+}
+
+/// How ComfyUI version `a` compares with `b`; a version that isn't a number sorts as equal.
+fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
+    use photocraft_aigen::launch::at_least;
+    match (at_least(a, b), at_least(b, a)) {
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
+/// The engines in `engine_dir` other than `keep`: what an update to `keep` leaves behind.
+pub fn other_engines(engine_dir: &Path, keep: &Path) -> Vec<PathBuf> {
+    installed_engines(engine_dir).into_iter().map(|(path, _)| path).filter(|path| path != keep).collect()
+}
+
+/// Remove the engines in `engine_dir` other than `keep` (stopping what runs from them), once
+/// `keep` has been seen to work. Returns the bytes freed.
+pub fn remove_other_engines(engine_dir: &Path, keep: &Path) -> Result<u64> {
+    let mut freed = 0u64;
+    for path in other_engines(engine_dir, keep) {
+        freed = freed.saturating_add(remove_folder(&path)?);
+    }
+    Ok(freed)
 }
 
 /// The suffix a folder takes while [`remove_folder`] deletes it.
@@ -540,6 +566,25 @@ mod tests {
         // A marker that is not one (a huge file, junk) marks nothing.
         std::fs::write(theirs.join(MARKER), b"not json").unwrap();
         assert!(read_marker(&theirs).is_none());
+    }
+
+    #[test]
+    fn an_update_keeps_the_newest_engine_and_removes_the_older_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = |version: &str| {
+            let path = dir.path().join(version);
+            std::fs::create_dir_all(&path).unwrap();
+            write_marker(&path, &Marker { version: version.into(), variant: "nvidia".into(), sha256: "ab".into() }).unwrap();
+            path
+        };
+        // Folder names that sort as text the wrong way round.
+        let (old, newer, newest) = (engine("0.9.0"), engine("0.48.0"), engine("0.100.0"));
+        std::fs::create_dir_all(dir.path().join("my notes")).unwrap();
+        let listed: Vec<PathBuf> = installed_engines(dir.path()).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(listed, [newest.clone(), newer.clone(), old.clone()]);
+        assert_eq!(other_engines(dir.path(), &newest), [newer.clone(), old.clone()]);
+        assert!(remove_other_engines(dir.path(), &newest).unwrap() > 0);
+        assert!(newest.is_dir() && !newer.exists() && !old.exists() && dir.path().join("my notes").is_dir());
     }
 
     #[test]

@@ -92,6 +92,8 @@ pub struct Outcome {
     pub test: Option<TestImage>,
     /// Why there is no test image, when one was asked for. Not a failed install.
     pub test_error: Option<String>,
+    /// Why an older engine an update replaced could not be removed. Not a failed install.
+    pub old_engine_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -582,6 +584,15 @@ fn run(env: &Env, job: &Job, shared: &Shared) -> Result<Outcome> {
                 return Err(e);
             }
         }
+        // An engine of an older version still running from this folder (an update) would keep
+        // answering on the port, and the new one would never start: it is stopped, and removed
+        // once the new one has started.
+        let older = runtime::other_engines(&layout.engine_dir, &layout.engine_root);
+        if older.iter().map(|path| photocraft_aigen::launch::stop_processes_in(path)).sum::<usize>() > 0
+            && let Some(server) = &env.server
+        {
+            server.stop();
+        }
         let port = if job.port != 0 {
             job.port
         } else {
@@ -637,7 +648,7 @@ fn run(env: &Env, job: &Job, shared: &Shared) -> Result<Outcome> {
     }
 
     // ----- the engine, and the test image -----
-    let mut outcome = Outcome { route: job.choices.route, url, launch, port, folders, installed, skipped, test: None, test_error: None };
+    let mut outcome = Outcome { route: job.choices.route, url, launch, port, folders, installed, skipped, test: None, test_error: None, old_engine_error: None };
     if let Some(i) = index_of(&plan, &Step::Verify) {
         shared.set(i, StepState::Active, "Starting the engine");
         shared.message("Starting the engine");
@@ -682,6 +693,14 @@ local models can only run on the processor: open this setup again and continue i
                 shared.set(i, StepState::Failed, &e.to_string());
             }
             return Err(e);
+        }
+        // The new engine runs: the older ones an update leaves are no longer needed. One that
+        // can't be removed yet (a file still in use) is not a failed setup; the next one tries again.
+        if managed {
+            shared.note(i, "Removing the older engine");
+            if let Err(e) = runtime::remove_other_engines(&layout.engine_dir, &layout.engine_root) {
+                outcome.old_engine_error = Some(e.to_string());
+            }
         }
         let test_model = configure::test_model(&settings, &configured.ready, &plan.fetched(&job.manifest)).filter(|m| outcome.installed.contains(&m.id) || !managed);
         match test_model {

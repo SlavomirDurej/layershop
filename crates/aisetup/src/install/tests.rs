@@ -359,6 +359,37 @@ fn an_engine_left_half_removed_is_installed_again() {
     assert_eq!(names, ["0.48.0"]);
 }
 
+/// An engine an older version of the app installed, as it leaves one.
+fn older_engine(rig: &Rig) -> PathBuf {
+    let old = rig.dir.path().join("engine").join("0.46.0");
+    std::fs::create_dir_all(old.join("python_embeded")).unwrap();
+    std::fs::write(old.join("python_embeded").join("python.exe"), b"MZ old python").unwrap();
+    runtime::write_marker(&old, &Marker { version: "0.46.0".into(), variant: "nvidia".into(), sha256: "ab".into() }).unwrap();
+    old
+}
+
+/// Update Engine: the newer engine is installed beside the older one, which goes only once the
+/// newer one has started, so an update that fails leaves an engine that works.
+#[test]
+fn an_update_removes_the_older_engine_only_once_the_new_one_runs() {
+    let rig = Rig::with(
+        true,
+        FakeComfy { running: false, fails: None, prompts: AtomicU64::new(0) },
+        FakeServer { refuse: Some("ComfyUI stopped while starting".into()), ..FakeServer::default() },
+    );
+    let old = older_engine(&rig);
+    assert!(rig.run(&["qwen-image-2-1"]).0.is_err());
+    assert!(old.join("python_embeded").join("python.exe").is_file() && rig.layout().python.is_file());
+
+    let rig = Rig::new();
+    let old = older_engine(&rig);
+    let done = rig.run(&["qwen-image-2-1"]).0.unwrap();
+    assert!(!old.exists() && done.old_engine_error.is_none());
+    let layout = rig.layout();
+    assert!(layout.python.is_file());
+    assert_eq!(runtime::installed_engines(&layout.engine_dir).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), [layout.engine_root]);
+}
+
 #[test]
 fn a_setup_stopped_half_way_continues_with_only_what_is_missing() {
     let rig = Rig::new();

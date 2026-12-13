@@ -803,6 +803,7 @@ fn installs_local_ai(id: &str, params: &Value) -> bool {
         "ai.setup.start"
         | "ai.setup.cancel"
         | "ai.setup.repair"
+        | "ai.setup.update"
         | "ai.setup.remove"
         | "ai.setup.setToken"
         | "ai.setup.hfSignIn"

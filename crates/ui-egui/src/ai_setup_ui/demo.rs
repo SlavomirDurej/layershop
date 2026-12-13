@@ -510,6 +510,14 @@ pub fn pretend_installed(app: &PhotocraftApp, dir: &Path) -> Option<std::path::P
     Some(root)
 }
 
+/// After [`pretend_installed`]: the engine as an older version of the app left it, ComfyUI 0.46.0.
+fn make_older(root: &Path) -> Option<()> {
+    use photocraft_aisetup::runtime;
+    let older = root.with_file_name("0.46.0");
+    std::fs::rename(root, &older).ok()?;
+    runtime::write_marker(&older, &runtime::Marker { version: "0.46.0".into(), variant: "nvidia".into(), sha256: "ab".into() }).ok()
+}
+
 /// After [`pretend_installed`]: Z-Image Turbo's model file is not in the setup's folder but in
 /// the user's own (`ComfyUIModels\models`, under the older folder name, with two LoRAs), which
 /// the engine is pointed at. Returns that folder.
@@ -698,12 +706,23 @@ pub fn show(app: &mut PhotocraftApp, dir: &Path, page: &str) -> bool {
         return true;
     }
     // A setup that is there already: its first screen, or its models with what can be deleted;
-    // `-own`: with a models folder of the user's own that has one of the models.
+    // `-own`: with a models folder of the user's own that has one of the models. `-older`: its
+    // engine is older than the one this version installs (Update Engine); `-older-update`: the
+    // update running.
     if let Some(screen) = page.strip_prefix("installed") {
+        let older = screen.contains("-older");
+        let screen = screen.replace("-older", "");
+        let screen = screen.as_str();
         install(app, dir, Scale::Small);
         app.ui.ai_setup.probe = Some(probe(dir));
-        if pretend_installed(app, dir).is_none() {
+        let root = pretend_installed(app, dir);
+        if root.as_ref().is_none_or(|root| older && make_older(root).is_none()) {
             return false;
+        }
+        if older && screen == "-update" {
+            super::open(app);
+            super::update_engine(app);
+            return app.ui.ai_setup.page == Page::Install;
         }
         let own = screen.ends_with("-own");
         if own && own_models_folder(app, dir).is_none() {

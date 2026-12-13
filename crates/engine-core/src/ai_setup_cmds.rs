@@ -11,7 +11,8 @@
 //!   it needs.
 //! - `ai.setup.status` reports the setup that is running, or how the last one ended.
 //! - `ai.setup.start`, `ai.setup.cancel`, `ai.setup.repair` and `ai.setup.remove` install, stop,
-//!   fix and delete.
+//!   fix and delete; `ai.setup.update` replaces an installed engine older than the one this
+//!   version of the app installs (`ai.setup.status` says when there is one).
 //! - Hugging Face, for the gated models: `ai.setup.hfStatus` (signed in, as whom),
 //!   `ai.setup.hfAccess` (where each gated model stands: sign in, accept the licence, ready),
 //!   `ai.setup.hfSignIn` (Sign in with Hugging Face, in the browser), `ai.setup.hfSignOut`,
@@ -154,6 +155,8 @@ mod native {
         pub ready: Vec<String>,
         pub test: Option<TestImage>,
         pub test_error: Option<String>,
+        /// Why an older engine an update replaced is still on disk.
+        pub old_engine_error: Option<String>,
         /// The rows as they ended.
         pub progress: Progress,
     }
@@ -273,6 +276,7 @@ mod native {
                     ready: configured.ready,
                     test: done.test,
                     test_error: done.test_error,
+                    old_engine_error: done.old_engine_error,
                     progress,
                 }
             }
@@ -312,6 +316,7 @@ mod native {
             ready: Vec::new(),
             test: None,
             test_error: None,
+            old_engine_error: None,
             progress,
         }
     }
@@ -600,7 +605,7 @@ mod native {
     fn finished_value(f: &Finished) -> Value {
         json!({
             "ok": f.ok, "cancelled": f.cancelled, "error": f.error, "route": f.route, "url": f.url,
-            "installed": f.installed, "skipped": f.skipped, "ready": f.ready, "testError": f.test_error,
+            "installed": f.installed, "skipped": f.skipped, "ready": f.ready, "testError": f.test_error, "oldEngineError": f.old_engine_error,
             "testImage": f.test.as_ref().map(|t| json!({"model": t.model, "modelName": t.model_name, "seconds": t.seconds, "width": t.width, "height": t.height})),
         })
     }
@@ -624,6 +629,7 @@ mod native {
         };
         let progress = s.ai_setup.progress().or_else(|| s.ai_setup.last.as_ref().map(|f| f.progress.clone()));
         // What is on disk, whatever the record says.
+        // Newest first: the first is the one in use.
         let engines: Vec<Value> = match record.choices.route {
             Route::Managed if !record.choices.engine_dir.trim().is_empty() => runtime::installed_engines(Path::new(&record.choices.engine_dir))
                 .into_iter()
@@ -644,8 +650,13 @@ mod native {
                 .as_ref()
                 .filter(|_| matches!(state, "running" | "failed"))
                 .map(|server| json!({"output": server.output(ENGINE_LINES), "log": server.log_file()}));
+        // An engine older than the one this version installs: what Update Engine would replace.
+        let pinned = manifest(s).map(|m| m.comfy.version.clone()).unwrap_or_default();
+        let newest = engines.first().and_then(|e| e.get("version")).and_then(Value::as_str).unwrap_or_default();
+        let update = (state == "done" && manifest(s).is_ok_and(|m| m.older_than_pinned(newest))).then(|| json!({"from": newest, "to": pinned}));
         Ok(json!({
             "available": s.ai_setup.env.is_some(), "state": state, "running": running, "seq": s.ai_setup.seq, "modelFiles": model_files,
+            "pinnedVersion": pinned, "update": update,
             "engine": engine,
             "record": {
                 "phase": record.phase, "route": record.choices.route, "models": record.choices.models, "engineDir": record.choices.engine_dir,
@@ -728,6 +739,32 @@ mod native {
             return Err(EngineError::Other("There is no setup to repair yet: set up local AI first.".into()));
         }
         let choices = Choices { recheck: true, test_image: true, token: !s.ai.hf_token().is_empty(), ..record.choices };
+        begin(s, choices, None, None, cmd)
+    }
+
+    /// `ai.setup.update`: the last setup again with the engine this version installs, when the
+    /// installed one is older. Only the engine is downloaded (the models are there); the older
+    /// engine is stopped, and removed once the new one has started and rendered its test image.
+    pub(super) fn update(s: &mut Session, _: &Value) -> Result<Value> {
+        let cmd = "ai.setup.update";
+        env(s)?;
+        poll(s);
+        let record = s.ai_setup.record();
+        if record.phase != Phase::Done || record.choices.route != Route::Managed || record.choices.engine_dir.trim().is_empty() {
+            return Err(EngineError::Other(
+                "There is no engine of this app's to update: set up local AI first. A ComfyUI you set up yourself is yours to update.".into(),
+            ));
+        }
+        let m = manifest(s)?;
+        let newest = runtime::installed_engines(Path::new(&record.choices.engine_dir)).first().map(|(_, marker)| marker.version.clone()).unwrap_or_default();
+        if !m.older_than_pinned(&newest) {
+            return Err(EngineError::Other(format!("The engine is up to date: ComfyUI {}.", m.comfy.version)));
+        }
+        let running = s.ai.server.as_ref().is_some_and(|server| server.state() == photocraft_aigen::ServerState::Started);
+        if running && s.has_jobs() {
+            return Err(EngineError::Other("The engine is busy. Update it when what is running has finished.".into()));
+        }
+        let choices = Choices { recheck: false, test_image: true, token: !s.ai.hf_token().is_empty(), ..record.choices };
         begin(s, choices, None, None, cmd)
     }
 
@@ -1148,6 +1185,10 @@ mod web {
         Err(unsupported())
     }
 
+    pub(super) fn update(_: &mut Session, _: &Value) -> Result<Value> {
+        Err(unsupported())
+    }
+
     pub(super) fn cancel(_: &mut Session, _: &Value) -> Result<Value> {
         Ok(json!({"stopping": false}))
     }
@@ -1245,7 +1286,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Local AI Setup Status",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {available,state:none|running|paused|failed|interrupted|done,running,record:{phase,route,models,engineDir,modelsDir,extraModelsDirs,variant,port,comfyVersion,installed,error},engines:[{version,variant,folder}],installedNow:[id],modelFiles:{folder:[file]}? (the installed engine's model files, in its own folder and the user's own folders it reads; null for the user's own ComfyUI),progress:{steps:[{key,label,state:pending|active|done|failed|skipped,done,total,note,download}],bytesDone,bytesTotal,speed (bytes/s),etaSeconds,message}?,result:{ok,cancelled,error,installed,skipped,ready,testImage:{model,modelName,seconds,width,height}?,testError}?,engine:{output:[line] (the last 40 lines the engine the app started printed),log (where all of it is)}? (while a setup runs or after it failed),token (a Hugging Face token is stored)}"##,
+            params: r##"{} → {available,state:none|running|paused|failed|interrupted|done,running,record:{phase,route,models,engineDir,modelsDir,extraModelsDirs,variant,port,comfyVersion,installed,error},pinnedVersion (the ComfyUI this version installs),update:{from,to}? (the installed engine is older: ai.setup.update replaces it),engines:[{version,variant,folder}] (newest first),installedNow:[id],modelFiles:{folder:[file]}? (the installed engine's model files, in its own folder and the user's own folders it reads; null for the user's own ComfyUI),progress:{steps:[{key,label,state:pending|active|done|failed|skipped,done,total,note,download}],bytesDone,bytesTotal,speed (bytes/s),etaSeconds,message}?,result:{ok,cancelled,error,installed,skipped,ready,testImage:{model,modelName,seconds,width,height}?,testError,oldEngineError (an older engine an update replaced could not be removed yet)}?,engine:{output:[line] (the last 40 lines the engine the app started printed),log (where all of it is)}? (while a setup runs or after it failed),token (a Hugging Face token is stored)}"##,
             enabled: always,
             run: imp::status,
             journal: false,
@@ -1278,6 +1319,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{} → ai.setup.status: runs the last setup again, comparing every file with its checksum and downloading again what is damaged or missing"##,
             enabled: can_install,
             run: imp::repair,
+            journal: false,
+        },
+        CommandSpec {
+            id: "ai.setup.update",
+            label: "Update Local AI Engine",
+            menu: &[],
+            shortcut: None,
+            params: r##"{} → ai.setup.status: when the engine the setup installed is older than the one this version installs (ai.setup.status `update`: {from,to}), runs the last setup again with the newer engine. Only the engine is downloaded; the older one is stopped, and removed once the new one has started. Refused when the engine is up to date, a ComfyUI of the user's own is used, or a job is running on it"##,
+            enabled: can_install,
+            run: imp::update,
             journal: false,
         },
         CommandSpec {
