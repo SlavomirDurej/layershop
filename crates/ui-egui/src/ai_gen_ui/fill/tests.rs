@@ -127,9 +127,9 @@ fn a_model_that_does_both_fills_the_way_the_page_says() {
     let mut app = app_with(std::slice::from_ref(&both));
     assert_eq!(params(&app, &both, "x")["mode"].as_str(), Some("imgEdit"));
     app.run("prefs.set", json!({"path": "integrations.ai.fill.method", "value": FillMethod::Inpaint.key()})).unwrap();
-    app.run("prefs.set", json!({"path": "integrations.ai.fill.strength", "value": 0.8})).unwrap();
     let p = params(&app, &both, "x");
-    assert_eq!((p["mode"].as_str(), p["strength"].as_f64(), p.get("source")), (Some("inpaint"), Some(0.8), None));
+    // An inpainted fill paints the selection afresh: no strength is asked for.
+    assert_eq!((p["mode"].as_str(), p.get("strength"), p.get("source")), (Some("inpaint"), None, None));
 }
 
 #[test]

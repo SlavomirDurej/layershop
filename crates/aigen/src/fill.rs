@@ -82,11 +82,9 @@ pub struct FillSettings {
     pub model: String,
     /// How a model that edits and inpaints is asked.
     pub method: FillMethod,
-    /// Instructed fills with a local model: how much of its schedule to run.
+    /// Instructed fills with a local model: how much of its schedule to run. An inpainted fill
+    /// paints the selection afresh (`ai.generate`'s strength 1).
     pub quality: FillQuality,
-    /// Inpainted fills with a local model: how far the result may depart from what is there,
-    /// 0..=1.
-    pub strength: f64,
     /// What the model is told when the dialog's prompt is left empty.
     pub empty_prompt: String,
 }
@@ -97,7 +95,6 @@ impl Default for FillSettings {
             model: String::new(),
             method: FillMethod::default(),
             quality: FillQuality::default(),
-            strength: 1.0,
             empty_prompt: DEFAULT_EMPTY_PROMPT.to_string(),
         }
     }
@@ -125,11 +122,6 @@ impl FillSettings {
             (true, true) => self.method == FillMethod::Inpaint,
             (edits, _) => !edits,
         }
-    }
-
-    /// The strength to ask for, within 0..=1.
-    pub fn strength(&self) -> f64 {
-        if self.strength.is_finite() { self.strength.clamp(0.0, 1.0) } else { 1.0 }
     }
 
     /// The prompt a fill sends: what was typed, else the empty-prompt text, else the default one.
@@ -202,14 +194,6 @@ mod tests {
         assert_eq!(s.prompt_for(""), "Clean plate");
         s.empty_prompt = "  ".into();
         assert_eq!(s.prompt_for(""), DEFAULT_EMPTY_PROMPT);
-    }
-
-    #[test]
-    fn hostile_numbers_are_kept_within_what_generation_takes() {
-        let s = FillSettings { strength: f64::INFINITY, ..FillSettings::default() };
-        assert_eq!(s.strength(), 1.0);
-        let s = FillSettings { strength: -3.0, ..FillSettings::default() };
-        assert_eq!(s.strength(), 0.0);
     }
 
     #[test]

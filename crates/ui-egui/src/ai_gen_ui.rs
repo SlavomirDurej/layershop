@@ -178,8 +178,6 @@ pub struct AiGenUi {
     /// The model chosen for Create and for Restyle, which list the models that generate (empty:
     /// the first enabled one).
     pub model: String,
-    /// Change, filling: how far the result may depart from what the layer holds, 0..=1.
-    pub strength: f64,
     /// Change: the mask is being painted with the panel's brush (see [`mask_bar`]); while it is,
     /// the Brush adds to the mask and the Eraser takes away, whatever the colours are.
     pub mask_brush: bool,
@@ -284,7 +282,6 @@ impl Default for AiGenUi {
             regions: regions::RegionsUi::default(),
             method: Method::default(),
             model: String::new(),
-            strength: 1.0,
             mask_brush: false,
             img_source: None,
             img_strength: photocraft_engine::ai_cmds::DEFAULT_IMG2IMG_STRENGTH,
@@ -336,10 +333,6 @@ impl AiGenUi {
 
     fn chosen_mut(&mut self) -> &mut String {
         if self.changing() { &mut self.edit_model } else { &mut self.model }
-    }
-
-    fn strength(&self) -> f64 {
-        if self.strength.is_finite() { self.strength.clamp(0.0, 1.0) } else { 1.0 }
     }
 
     fn img_strength(&self) -> f64 {
@@ -923,9 +916,8 @@ pub fn generate(app: &mut PhotocraftApp) -> Result<Value, String> {
                 params["regions"] = json!(true);
             }
         }
-        GenerationMode::Inpaint => {
-            params["strength"] = json!(ui.strength());
-        }
+        // A fill paints the selection afresh, at `ai.generate`'s default strength.
+        GenerationMode::Inpaint => {}
         GenerationMode::Img2img => {
             params["strength"] = json!(ui.img_strength());
             // A source that is gone (its layer deleted, its document closed) is not asked for: the
@@ -1143,16 +1135,16 @@ const NOTE_SIZE: f32 = 11.0;
 const STATUS_ICON: f32 = 18.0;
 
 /// The rows the Advanced section opens for a generation of `kind` with `model`: the seed (with,
-/// for a new picture, the render size beside it), for a change also its strength or quality with
-/// the context, the method when the model leaves that open, Magic Prompt for a model that
-/// offers it, and Alpha Channel for a new picture or an edit.
+/// for a new picture, the render size beside it), for a change by instruction also its quality,
+/// the method when the model leaves that open, Magic Prompt for a model that offers it, and
+/// Alpha Channel for a new picture or an edit.
 fn advanced_rows(model: Option<&Model>, kind: GenerationMode) -> usize {
     let magic = usize::from(model.is_some_and(|m| magic_prompts(m, kind)));
     magic
         + match kind {
             GenerationMode::Txt2img => 2,
             GenerationMode::Img2img => 1,
-            GenerationMode::Inpaint => 2 + usize::from(model.is_some_and(both_ways)),
+            GenerationMode::Inpaint => 1 + usize::from(model.is_some_and(both_ways)),
             GenerationMode::ImgEdit => 3 + usize::from(model.is_some_and(both_ways)),
         }
 }
@@ -1740,47 +1732,35 @@ fn method_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     ui.add_space(6.0);
 }
 
-/// Advanced, for a change: how far a fill may depart from what is there, or how much of an
-/// instruction model's schedule to run. How much of the picture around the selection the model
-/// is shown is not asked: `ai.generate` fits it to the selection
+/// Advanced, for a change by instruction: how much of a local model's schedule to run. A fill
+/// asks nothing: it paints the selection afresh, and how much of the picture around the
+/// selection the model is shown is fitted to it by `ai.generate`
 /// ([`photocraft_engine::ai_cmds::auto_context`]).
-fn change_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, fill: bool, width: f32, enabled: bool) {
+fn quality_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, enabled: bool) {
     let t = Tokens::get(ui.ctx());
-    // A cloud model repaints the selection outright, and its quality is its own setting.
+    // A cloud model's quality is its own setting.
     let local = current.provider.is_local();
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let field = ((width - 6.0 * 3.0) / 2.0 - 58.0).clamp(48.0, 74.0);
             ui.add_enabled_ui(local, |ui| {
-                if fill {
-                    ui.label(RichText::new(tr("Strength")).color(t.text_dim));
-                    let mut v = (app.ui.ai_gen.strength() * 100.0) as f32;
-                    widgets::value_field(ui, &mut v, 5.0..=100.0, "%", field)
-                        .on_hover_text(tr("How far the result may depart from what is there. 100% paints the selection afresh; less keeps more of its shapes and colours"))
-                        .on_disabled_hover_text(tr("Cloud models repaint the selection outright"));
-                    if local {
-                        app.ui.ai_gen.strength = f64::from(v.round()) / 100.0;
-                    }
-                } else {
-                    ui.label(RichText::new(tr("Quality")).color(t.text_dim));
-                    let mut quality = app.ui.ai_gen.edit_quality;
-                    let options = [(GenerationQuality::Draft, "Draft"), (GenerationQuality::Standard, "Standard"), (GenerationQuality::Detail, "Detail")];
-                    ui.horizontal(|ui| widgets::dropdown(ui, "ai-gen-quality", tr("Quality"), &mut quality, &options, 96.0))
-                        .response
-                        .on_hover_text(format!(
-                            "{} {} · {} {} · {} {}",
-                            tr("How many of the model's steps to run. Draft, to try an idea:"),
-                            GenerationQuality::Draft.steps(current.steps),
-                            tr("Standard, the model's own:"),
-                            GenerationQuality::Standard.steps(current.steps),
-                            tr("Detail, for hands and fine detail:"),
-                            GenerationQuality::Detail.steps(current.steps),
-                        ))
-                        .on_disabled_hover_text(tr("A cloud model's quality is set in its settings"));
-                    if local {
-                        app.ui.ai_gen.edit_quality = quality;
-                    }
+                ui.label(RichText::new(tr("Quality")).color(t.text_dim));
+                let mut quality = app.ui.ai_gen.edit_quality;
+                let options = [(GenerationQuality::Draft, "Draft"), (GenerationQuality::Standard, "Standard"), (GenerationQuality::Detail, "Detail")];
+                ui.horizontal(|ui| widgets::dropdown(ui, "ai-gen-quality", tr("Quality"), &mut quality, &options, 96.0))
+                    .response
+                    .on_hover_text(format!(
+                        "{} {} · {} {} · {} {}",
+                        tr("How many of the model's steps to run. Draft, to try an idea:"),
+                        GenerationQuality::Draft.steps(current.steps),
+                        tr("Standard, the model's own:"),
+                        GenerationQuality::Standard.steps(current.steps),
+                        tr("Detail, for hands and fine detail:"),
+                        GenerationQuality::Detail.steps(current.steps),
+                    ))
+                    .on_disabled_hover_text(tr("A cloud model's quality is set in its settings"));
+                if local {
+                    app.ui.ai_gen.edit_quality = quality;
                 }
             });
         });
@@ -2143,7 +2123,7 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
     }
 
     // What few generations need.
-    advanced_section(app, ui, &current, kind, width, busy);
+    advanced_section(app, ui, &current, kind, busy);
 
     // A narrow panel's restyle: its strength on a row of its own, above the notes.
     let option_row = option_row && job.is_none();
@@ -2182,9 +2162,9 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
 
 /// The Advanced section: its heading and, open, the rows of the generation in front (each the
 /// panel's own row, so each is as tall as a row is).
-fn advanced_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, kind: GenerationMode, width: f32, busy: bool) {
+fn advanced_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model, kind: GenerationMode, busy: bool) {
     let changing = app.ui.ai_gen.changing();
-    let (inpaint, edit) = (kind == GenerationMode::Inpaint, kind == GenerationMode::ImgEdit);
+    let edit = kind == GenerationMode::ImgEdit;
     let mut open = app.ui.ai_gen.advanced;
     advanced_heading(ui, &mut open);
     app.ui.ai_gen.advanced = open;
@@ -2194,8 +2174,8 @@ fn advanced_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model,
         if changing && both_ways(current) {
             method_row(app, ui, !busy);
         }
-        if inpaint || edit {
-            change_row(app, ui, current, inpaint, width, !busy);
+        if edit {
+            quality_row(app, ui, current, !busy);
         }
         // The seed, and for a new picture the model's render size beside it (the same setting as
         // its page in Preferences).

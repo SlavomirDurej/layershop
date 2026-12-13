@@ -128,7 +128,6 @@ scopes the change.
 | Setting | For | |
 |---|---|---|
 | Method | a change, with a model that does both | **By instruction** or **Fill the selection** |
-| Strength | a fill | how far the result may depart from what is there |
 | Quality | a change by instruction | how much of a local model's schedule to run |
 | Seed | everything | the number the image starts from. Empty: the model's own setting, a new seed each time unless it has a fixed one. The lock keeps the seed of the last image, so the next one differs only by what you change; click it again for a new seed each time |
 
@@ -314,9 +313,8 @@ a saved selection.
   it adds; it paints only inside the mask, so what it adds stays there. The panel shows the
   sizes (`Selection and context 720 × 760 px → 992 × 1040 px`). Automation may still ask for
   `"context"` (a share of the longer edge, 0 to 4).
-- **Strength** (Advanced) is how far the result may depart from what is there. 100% paints the
-  selection afresh; around 50–70% keeps its shapes and colours and changes the detail. Local
-  models only.
+- A fill paints the selection afresh. It has no Strength setting since 2026-12-13 (the panel's
+  Advanced and Edit › Fill's settings had one); automation may still send `"strength"`.
 - Change lists the inpainting models and any other model ticked **Supports inpainting**, next to
   the edit models. Inpainting models are not offered on Create or for Restyle: they can't
   generate from a prompt alone.
@@ -1421,7 +1419,7 @@ To inpaint with a custom workflow, give it two **Load Image** nodes whose `image
 and `%mask%`: PhotoCraft uploads the picture and the mask to ComfyUI's input folder (as
 `photocraft_inpaint_image.png` and `photocraft_inpaint_mask.png`, replaced each time) and fills
 in their names. The mask file is transparent where to paint, so the second node's **MASK**
-output is the mask. `%denoise%` is the panel's Strength (1 for text to image).
+output is the mask. `%denoise%` is a restyle's Strength (1 for text to image and for a fill).
 
 ## Cloud models
 
@@ -1680,7 +1678,7 @@ Settings live at `integrations.ai` (`prefs.get` / `prefs.set`), whatever the dia
 section; `edit.preferences.generativeAi` returns them, and in the app opens the dialog there. The panel's state is
 `ai_gen` in the UI state that `ui.inspect` returns: `mode` (`create` or `edit`), `task` (Edit's:
 `change`, `restyle`, `removeBg`, `upscale` or `split`), `method` (`instruct` or `fill`, for a model that changes a picture both
-ways), `model` (Create and Restyle), `editModel` (Change), `strength`, `maskBrush`,
+ways), `model` (Create and Restyle), `editModel` (Change), `maskBrush`,
 `imgSource`, `imgStrength`, `editSource`, `editReferences`, `editQuality`, `prompt`, `alpha`,
 `seed`, `lastSeed`, `advanced`, `loras` (by model id: `[{file, strength, on}]`), `style` (the
 preset's id; empty: none), `batch` (1 to 10), `createTask` (Create's: `prompt` or `regions`), `region` (the

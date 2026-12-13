@@ -728,10 +728,9 @@ fn a_change_lists_the_models_that_edit_or_inpaint_and_keeps_its_own_choice() {
         let old: AiGenUi = serde_json::from_value(json!({"mode": saved, "inpaintModel": "gone"})).unwrap();
         assert_eq!(old, AiGenUi { mode, ..Default::default() }, "{saved}");
     }
-    let old: AiGenUi = serde_json::from_value(json!({"prompt": "x"})).unwrap();
-    assert_eq!((old.mode, old.task, old.method, old.strength), (Mode::Create, EditTask::Change, Method::Instruct, 1.0));
-    let hostile = AiGenUi { strength: f64::NAN, ..Default::default() };
-    assert_eq!(hostile.strength(), 1.0);
+    // A state saved with settings since removed (a fill's strength, the context) loads.
+    let old: AiGenUi = serde_json::from_value(json!({"prompt": "x", "strength": 0.4, "context": 0.8})).unwrap();
+    assert_eq!(old, AiGenUi { prompt: "x".into(), ..Default::default() });
 }
 
 #[test]
@@ -766,7 +765,6 @@ fn inpainting_from_the_panel_needs_a_selection_on_a_pixel_layer_and_adds_a_maske
         ..Model::default()
     };
     assert!(generate_blocked(&app, &custom).unwrap().contains("%image%"));
-    app.ui.ai_gen.strength = 0.6;
     let before = app.session.active().unwrap().doc.layers.len();
     draw_panel(&mut app);
     let r = generate(&mut app).unwrap();
@@ -806,13 +804,13 @@ fn the_panel_asks_for_room_for_its_generate_button() {
     app.ui.ai_gen.mode = Mode::Edit;
     assert_eq!(wanted_height(&app), base + ROW);
     app.ui.ai_gen.advanced = true;
-    // (The strength and context, the seed, and the LoRAs heading of a local model.)
-    assert_eq!(wanted_height(&app), base + 4.0 * ROW);
+    // (The seed and the LoRAs heading of a local model: a fill asks nothing more.)
+    assert_eq!(wanted_height(&app), base + 3.0 * ROW);
     // A model that changes a picture both ways has the method to choose as well.
     add_model(&mut app, Model { id: "flux".into(), ..Family::Flux2.preset() });
     app.ui.ai_gen.edit_model = "flux".into();
     app.ui.ai_gen.method = Method::Fill;
-    assert_eq!(wanted_height(&app), base + 5.0 * ROW);
+    assert_eq!(wanted_height(&app), base + 4.0 * ROW);
     // Create: the seed with the render size, Alpha Channel and the LoRAs heading.
     app.ui.ai_gen.mode = Mode::Create;
     assert_eq!(wanted_height(&app), base + 3.0 * ROW);
@@ -1300,8 +1298,8 @@ fn the_advanced_section_opens_the_settings_of_the_task_in_front() {
         let model = current_model(app);
         advanced_rows(model, technique(&app.ui.ai_gen, model))
     };
-    // Closed, it is its heading; open, the rows of the task: the seed, for a change also its
-    // strength or quality with the context, and the method when the model leaves that open.
+    // Closed, it is its heading; open, the rows of the task: the seed, for a change by
+    // instruction also its quality, and the method when the model leaves that open.
     let closed = wanted_height(&app);
     app.ui.ai_gen.advanced = true;
     app.ui.ai_gen.seed = Some(7);
@@ -1313,13 +1311,14 @@ fn the_advanced_section_opens_the_settings_of_the_task_in_front() {
     draw_panel(&mut app);
     app.ui.ai_gen.task = EditTask::Change;
     for (id, method, want) in [
-        // (An instruction also has Alpha Channel; a fill paints what is there.)
+        // (An instruction also has its quality and Alpha Channel; a fill asks nothing more. A
+        // model that only edits is asked by instruction, whatever the method.)
         ("flux", Method::Instruct, 4),
-        ("flux", Method::Fill, 3),
-        ("fill", Method::Instruct, 2),
+        ("flux", Method::Fill, 2),
+        ("fill", Method::Instruct, 1),
         ("q21", Method::Fill, 3),
         ("gpt", Method::Instruct, 4),
-        ("gpt", Method::Fill, 3),
+        ("gpt", Method::Fill, 2),
     ] {
         app.ui.ai_gen.edit_model = id.into();
         app.ui.ai_gen.method = method;
@@ -1328,8 +1327,8 @@ fn the_advanced_section_opens_the_settings_of_the_task_in_front() {
         // Drawing leaves what was chosen as it is, for a local and for a cloud model.
         let ui = &app.ui.ai_gen;
         assert_eq!(
-            (ui.edit_model.as_str(), ui.method, ui.strength, ui.edit_quality, ui.seed),
-            (id, method, 1.0, GenerationQuality::Standard, Some(7)),
+            (ui.edit_model.as_str(), ui.method, ui.edit_quality, ui.seed),
+            (id, method, GenerationQuality::Standard, Some(7)),
             "{id}"
         );
     }
@@ -1389,7 +1388,7 @@ fn generated_layers(app: &mut PhotocraftApp) -> [u64; 4] {
     app.ui.ai_gen.img_source = Some(SourceRef::Layer(background));
     let img = made(app);
     app.run("select.rect", json!({"x": 8, "y": 4, "width": 20, "height": 10})).unwrap();
-    app.ui.ai_gen = AiGenUi { mode: Mode::Edit, edit_model: "z2".into(), prompt: "a pond".into(), strength: 0.75, ..Default::default() };
+    app.ui.ai_gen = AiGenUi { mode: Mode::Edit, edit_model: "z2".into(), prompt: "a pond".into(), ..Default::default() };
     let inpaint = made(app);
     [background, txt, img, inpaint]
 }

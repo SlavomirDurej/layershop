@@ -77,11 +77,11 @@ fn source(doc: u64) -> photocraft_engine::ai_cmds::SourceRef {
 /// empty-prompt text).
 pub fn params(app: &PhotocraftApp, model: &Model, typed: &str) -> Value {
     let s = &app.session.prefs().integrations.ai.fill;
-    // How much of the picture around the selection the model is shown: `ai.generate` fits it.
+    // How much of the picture around the selection the model is shown: `ai.generate` fits it;
+    // an inpainted fill paints the selection afresh, at its default strength.
     let mut p = json!({"model": model.id, "prompt": s.prompt_for(typed), "references": []});
     if s.inpaints(model) {
         p["mode"] = json!("inpaint");
-        p["strength"] = json!(s.strength());
     } else {
         p["mode"] = json!("imgEdit");
         p["quality"] = json!(s.quality.key());
@@ -263,14 +263,6 @@ pub(super) fn page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<S
             let options: Vec<(FillQuality, &str)> = FillQuality::ALL.iter().map(|x| (*x, x.label())).collect();
             widgets::dropdown(ui, "ai-fill-quality", tr("Quality:"), &mut quality, &options, 160.0);
             s.quality = quality;
-            ui.end_row();
-        }
-        if local && inpaints {
-            label(ui, "Strength:");
-            let mut pct = (s.strength() * 100.0).round();
-            ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(1.0).suffix("%").max_decimals(0))
-                .on_hover_text(tr("How far the fill may depart from what the layer holds there: 100% paints it anew."));
-            s.strength = pct / 100.0;
             ui.end_row();
         }
         label(ui, "Empty prompt:");
