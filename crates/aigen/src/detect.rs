@@ -249,6 +249,12 @@ pub fn adopted(existing: &Model, detected: &Model) -> Model {
     }
 }
 
+/// A checkpoint a tool downloads for itself (SUPIR's SDXL base, for Upscale): it would load as
+/// an image model, but the user never chose it as one, so it isn't offered.
+fn tool_checkpoint(file: &str) -> bool {
+    crate::upscale::MODELS.iter().flat_map(|m| m.shared).any(|s| s.folder == "checkpoints" && s.file == file)
+}
+
 /// Models for the text-to-image, inpainting and edit files in `folders` (as [`crate::comfy_models`] returns them),
 /// each with its family's reference settings and the encoder / VAE files the server has.
 pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
@@ -372,7 +378,7 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
         m.vae = choose(vaes, &m.vae, &["qwen_image_vae"]);
         out.push(m);
     }
-    for file in checkpoints.iter().take(500) {
+    for file in checkpoints.iter().take(500).filter(|f| !tool_checkpoint(f)) {
         let n = file.to_ascii_lowercase();
         if n.contains("hidream_o1") || n.contains("hidream-o1") {
             let mut m = Family::HidreamO1.preset();
@@ -511,6 +517,15 @@ mod tests {
             assert!(!names.iter().any(|n| n.contains(skipped)), "{skipped} in {names:?}");
         }
         assert_eq!(found.iter().filter(|m| !m.checkpoint.is_empty()).count(), 2);
+    }
+
+    #[test]
+    fn a_tools_own_checkpoint_is_not_offered() {
+        let supir_base = crate::upscale::MODELS.iter().flat_map(|m| m.shared).find(|s| s.folder == "checkpoints").map(|s| s.file.to_string()).unwrap();
+        let mine = "my_sdxl_finetune.safetensors".to_string();
+        let found = detect(&BTreeMap::from([("checkpoints".to_string(), vec![supir_base, mine.clone()])]));
+        let listed: Vec<&str> = found.iter().map(|m| m.checkpoint.as_str()).collect();
+        assert_eq!(listed, [mine.as_str()]);
     }
 
     #[test]
