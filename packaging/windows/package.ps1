@@ -230,8 +230,8 @@ Invoke-Native 'wix build' {
     -d "DocsDir=$Docs" -d "HasCraftFontLicences=$HasCraftFontLicences" `
     -o $Msi
 }
-Invoke-Native 'MSI shortcut icon validation (ICE50)' {
-  wix msi validate $Msi -ice ICE50 -intermediateFolder (Join-Path $Stage 'msi-validation')
+Invoke-Native 'MSI shortcut, icon and component scope validation' {
+  wix msi validate $Msi -ice ICE38 -ice ICE43 -ice ICE50 -ice ICE57 -intermediateFolder (Join-Path $Stage 'msi-validation')
 }
 # Upstream's check-install-policy.ps1 is not run: it checks PhotoCraft's per-user installer
 # (install-policy.wxi, Programs\ArtCraft\PhotoCraft), and LayerShop's MSI installs per machine.

@@ -5,10 +5,10 @@
 ;            /DICON=<.ico> /DWELCOMEBMP=<164x314 BMP> /DOUTFILE=<setup .exe> layershop.nsi
 ;
 ; It does what the MSI does: a per-machine install into Program Files\LayerShop (the folder can be
-; changed), a Start Menu shortcut and an optional desktop shortcut, .pcraft owned by LayerShop and
-; LayerShop offered under "Open with" for PSD/PSB and images, an entry in Apps & features, and a
+; changed), a Start Menu shortcut and an optional desktop shortcut, LayerShop offered under
+; "Open with" for .pcraft, PSD/PSB and images, an entry in Apps & features, and a
 ; Finish page that offers to start the app. Uninstalling asks whether the local AI and the settings
-; go too (`photocraft.exe --uninstall-cleanup`). `setup.exe /S` installs silently.
+; go too (`layershop.exe --uninstall-cleanup`). `setup.exe /S` installs silently.
 ;
 ; It refuses to install over the MSI version: uninstall that first (Apps & features).
 
@@ -30,11 +30,11 @@ RequestExecutionLevel admin
 
 ; An image format LayerShop is offered for under "Open with" (and listed as supporting).
 !macro OpenWithImage EXT
-  WriteRegStr HKLM "Software\Classes\${EXT}\OpenWithProgids" "Photocraft.Image" ""
-  WriteRegStr HKLM "Software\Classes\Applications\photocraft.exe\SupportedTypes" "${EXT}" ""
+  WriteRegStr HKLM "Software\Classes\${EXT}\OpenWithProgids" "LayerShop.Image" ""
+  WriteRegStr HKLM "Software\Classes\Applications\layershop.exe\SupportedTypes" "${EXT}" ""
 !macroend
 !macro un.OpenWithImage EXT
-  DeleteRegValue HKLM "Software\Classes\${EXT}\OpenWithProgids" "Photocraft.Image"
+  DeleteRegValue HKLM "Software\Classes\${EXT}\OpenWithProgids" "LayerShop.Image"
 !macroend
 
 Name "${PRODUCT} ${VERSION}"
@@ -85,22 +85,74 @@ Function .onInit
   ReadRegStr $1 HKLM "${UNINSTKEY}" "UninstallString"
   ${If} $0 != ""
   ${AndIf} $1 == ""
-    MessageBox MB_ICONEXCLAMATION "${PRODUCT} is already installed from its .msi installer.$\r$\n$\r$\nUninstall it first (Settings > Apps), then run this setup again." /SD IDOK
+    MessageBox MB_ICONEXCLAMATION "Update ${PRODUCT} with its .msi installer, or uninstall it first and keep your settings and local AI files." /SD IDOK
     Abort
   ${EndIf}
+  ${If} $0 != ""
+    StrCpy $INSTDIR $0
+  ${EndIf}
+FunctionEnd
+
+; Old setup.exe used PhotoCraft's names. Never run its uninstaller, which would
+; delete shared registrations unconditionally. Retire only our own old targets.
+Function RetirePreview
+  ReadRegStr $0 HKLM "${UNINSTKEY}" "DisplayIcon"
+  ${If} $0 != '"$INSTDIR\photocraft.exe",0'
+    Return
+  ${EndIf}
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\photocraft.exe" ""
+  ${If} $0 == "$INSTDIR\photocraft.exe"
+    DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\photocraft.exe" ""
+    DeleteRegKey /ifempty HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\photocraft.exe"
+  ${EndIf}
+  !define PREVIEW_COMMAND '"$INSTDIR\photocraft.exe" "%1"'
+  ReadRegStr $0 HKLM "Software\Classes\Photocraft.Document\shell\open\command" ""
+  ${If} $0 == '${PREVIEW_COMMAND}'
+    ReadRegStr $0 HKLM "Software\Classes\.pcraft" ""
+    ${If} $0 == "Photocraft.Document"
+      DeleteRegValue HKLM "Software\Classes\.pcraft" ""
+    ${EndIf}
+  ${EndIf}
+  !macro RemovePreviewHandler KEY
+    ReadRegStr $0 HKLM "Software\Classes\${KEY}\shell\open\command" ""
+    ${If} $0 == '${PREVIEW_COMMAND}'
+      DeleteRegKey HKLM "Software\Classes\${KEY}"
+    ${EndIf}
+  !macroend
+  !insertmacro RemovePreviewHandler "Photocraft.Document"
+  !insertmacro RemovePreviewHandler "Photocraft.PhotoshopDocument"
+  !insertmacro RemovePreviewHandler "Photocraft.Image"
+  !insertmacro RemovePreviewHandler "Applications\photocraft.exe"
+  Delete "$INSTDIR\photocraft.exe"
+  Delete "$INSTDIR\photocraft-cli.exe"
 FunctionEnd
 
 ; The app starts as the signed-in user, not with this installer's admin rights: Explorer runs it.
 Function LaunchApp
-  Exec '"$WINDIR\explorer.exe" "$INSTDIR\photocraft.exe"'
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\layershop.exe"'
 FunctionEnd
 
 Section "${PRODUCT}" SecMain
   SectionIn RO
+  ReadRegStr $0 HKLM "${REGKEY}" "InstallDir"
+  ${If} $0 != ""
+  ${AndIf} $0 != $INSTDIR
+    MessageBox MB_ICONSTOP "Update LayerShop in its existing folder $0." /SD IDOK
+    Abort
+  ${EndIf}
+  ReadRegStr $0 HKLM "Software\PhotoCraft" "InstallDir"
+  ReadRegStr $1 HKCU "Software\PhotoCraft" "InstallDir"
+  ${If} $0 == "$INSTDIR\"
+  ${OrIf} $1 == "$INSTDIR\"
+  ${OrIf} $0 == $INSTDIR
+  ${OrIf} $1 == $INSTDIR
+    MessageBox MB_ICONSTOP "Choose a separate folder for LayerShop. PhotoCraft is already installed here." /SD IDOK
+    Abort
+  ${EndIf}
   SetShellVarContext all
   SetOutPath "$INSTDIR"
-  File "${PAYLOAD}\photocraft.exe"
-  File "${PAYLOAD}\photocraft-cli.exe"
+  File /oname=layershop.exe "${PAYLOAD}\photocraft.exe"
+  File /oname=layershop-cli.exe "${PAYLOAD}\photocraft-cli.exe"
   File /nonfatal "${PAYLOAD}\LICENSE-MIT"
   File /nonfatal "${PAYLOAD}\LICENSE-APACHE"
   File /nonfatal "${PAYLOAD}\README.md"
@@ -114,31 +166,30 @@ Section "${PRODUCT}" SecMain
   File /nonfatal "${PAYLOAD}\vc-runtime\*.*"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  Call RetirePreview
 
-  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\photocraft.exe" "" "$INSTDIR\photocraft.exe" 0 SW_SHOWNORMAL "" "${PRODUCT} image editor"
+  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\layershop.exe" "" "$INSTDIR\layershop.exe" 0 SW_SHOWNORMAL "" "${PRODUCT} image editor"
 
   WriteRegStr HKLM "${REGKEY}" "InstallDir" "$INSTDIR"
 
-  ; .pcraft: PhotoCraft's own format; LayerShop is its default app.
-  WriteRegStr HKLM "Software\Classes\.pcraft" "" "Photocraft.Document"
-  WriteRegStr HKLM "Software\Classes\.pcraft" "Content Type" "application/x-photocraft"
-  WriteRegStr HKLM "Software\Classes\Photocraft.Document" "" "${PRODUCT} Document"
-  WriteRegStr HKLM "Software\Classes\Photocraft.Document\DefaultIcon" "" '"$INSTDIR\photocraft.exe",0'
-  WriteRegStr HKLM "Software\Classes\Photocraft.Document\shell\open\command" "" '"$INSTDIR\photocraft.exe" "%1"'
+  WriteRegStr HKLM "Software\Classes\.pcraft\OpenWithProgids" "LayerShop.Document" ""
+  WriteRegStr HKLM "Software\Classes\LayerShop.Document" "" "${PRODUCT} Document"
+  WriteRegStr HKLM "Software\Classes\LayerShop.Document\DefaultIcon" "" '"$INSTDIR\layershop.exe",0'
+  WriteRegStr HKLM "Software\Classes\LayerShop.Document\shell\open\command" "" '"$INSTDIR\layershop.exe" "%1"'
   ; PSD/PSB and images: offered under "Open with", never forced as the default.
-  WriteRegStr HKLM "Software\Classes\Photocraft.PhotoshopDocument" "" "PSD Document"
-  WriteRegStr HKLM "Software\Classes\Photocraft.PhotoshopDocument\DefaultIcon" "" '"$INSTDIR\photocraft.exe",0'
-  WriteRegStr HKLM "Software\Classes\Photocraft.PhotoshopDocument\shell\open\command" "" '"$INSTDIR\photocraft.exe" "%1"'
-  WriteRegStr HKLM "Software\Classes\Photocraft.Image" "" "Image"
-  WriteRegStr HKLM "Software\Classes\Photocraft.Image\DefaultIcon" "" '"$INSTDIR\photocraft.exe",0'
-  WriteRegStr HKLM "Software\Classes\Photocraft.Image\shell\open\command" "" '"$INSTDIR\photocraft.exe" "%1"'
-  WriteRegStr HKLM "Software\Classes\.psd\OpenWithProgids" "Photocraft.PhotoshopDocument" ""
-  WriteRegStr HKLM "Software\Classes\.psb\OpenWithProgids" "Photocraft.PhotoshopDocument" ""
-  WriteRegStr HKLM "Software\Classes\Applications\photocraft.exe" "FriendlyAppName" "${PRODUCT}"
-  WriteRegStr HKLM "Software\Classes\Applications\photocraft.exe\shell\open\command" "" '"$INSTDIR\photocraft.exe" "%1"'
-  WriteRegStr HKLM "Software\Classes\Applications\photocraft.exe\SupportedTypes" ".pcraft" ""
-  WriteRegStr HKLM "Software\Classes\Applications\photocraft.exe\SupportedTypes" ".psd" ""
-  WriteRegStr HKLM "Software\Classes\Applications\photocraft.exe\SupportedTypes" ".psb" ""
+  WriteRegStr HKLM "Software\Classes\LayerShop.Psd" "" "PSD Document"
+  WriteRegStr HKLM "Software\Classes\LayerShop.Psd\DefaultIcon" "" '"$INSTDIR\layershop.exe",0'
+  WriteRegStr HKLM "Software\Classes\LayerShop.Psd\shell\open\command" "" '"$INSTDIR\layershop.exe" "%1"'
+  WriteRegStr HKLM "Software\Classes\LayerShop.Image" "" "Image"
+  WriteRegStr HKLM "Software\Classes\LayerShop.Image\DefaultIcon" "" '"$INSTDIR\layershop.exe",0'
+  WriteRegStr HKLM "Software\Classes\LayerShop.Image\shell\open\command" "" '"$INSTDIR\layershop.exe" "%1"'
+  WriteRegStr HKLM "Software\Classes\.psd\OpenWithProgids" "LayerShop.Psd" ""
+  WriteRegStr HKLM "Software\Classes\.psb\OpenWithProgids" "LayerShop.Psd" ""
+  WriteRegStr HKLM "Software\Classes\Applications\layershop.exe" "FriendlyAppName" "${PRODUCT}"
+  WriteRegStr HKLM "Software\Classes\Applications\layershop.exe\shell\open\command" "" '"$INSTDIR\layershop.exe" "%1"'
+  WriteRegStr HKLM "Software\Classes\Applications\layershop.exe\SupportedTypes" ".pcraft" ""
+  WriteRegStr HKLM "Software\Classes\Applications\layershop.exe\SupportedTypes" ".psd" ""
+  WriteRegStr HKLM "Software\Classes\Applications\layershop.exe\SupportedTypes" ".psb" ""
   !insertmacro OpenWithImage ".pdn"
   !insertmacro OpenWithImage ".ora"
   !insertmacro OpenWithImage ".kra"
@@ -157,14 +208,14 @@ Section "${PRODUCT}" SecMain
   !insertmacro OpenWithImage ".avif"
   !insertmacro OpenWithImage ".qoi"
   !insertmacro OpenWithImage ".ico"
-  ; The Run dialog (Win+R "photocraft").
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\photocraft.exe" "" "$INSTDIR\photocraft.exe"
+  ; The Run dialog (Win+R "layershop").
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\layershop.exe" "" "$INSTDIR\layershop.exe"
 
   ; Apps & features.
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "${UNINSTKEY}" "Publisher" "${PUBLISHER}"
-  WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" '"$INSTDIR\photocraft.exe",0'
+  WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" '"$INSTDIR\layershop.exe",0'
   WriteRegStr HKLM "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UNINSTKEY}" "URLInfoAbout" "${WEBSITE}"
   WriteRegStr HKLM "${UNINSTKEY}" "HelpLink" "https://github.com/SlavomirDurej/layershop/issues"
@@ -180,7 +231,7 @@ SectionEnd
 
 Section "Desktop shortcut" SecDesktop
   SetShellVarContext all
-  CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\photocraft.exe" "" "$INSTDIR\photocraft.exe" 0 SW_SHOWNORMAL "" "${PRODUCT} image editor"
+  CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\layershop.exe" "" "$INSTDIR\layershop.exe" 0 SW_SHOWNORMAL "" "${PRODUCT} image editor"
   WriteRegDWORD HKLM "${REGKEY}" "DesktopShortcut" 1
 SectionEnd
 
@@ -200,14 +251,14 @@ Section "Uninstall"
   ; folders' trailing backslash from escaping the closing quote.
   SetShellVarContext current
   ${IfNot} ${Silent}
-    ExecWait '"$INSTDIR\photocraft.exe" --uninstall-cleanup --local "$LOCALAPPDATA\." --roaming "$APPDATA\."'
+    ExecWait '"$INSTDIR\layershop.exe" --uninstall-cleanup --local "$LOCALAPPDATA\." --roaming "$APPDATA\."'
   ${EndIf}
 
   SetShellVarContext all
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$DESKTOP\${PRODUCT}.lnk"
-  Delete "$INSTDIR\photocraft.exe"
-  Delete "$INSTDIR\photocraft-cli.exe"
+  Delete "$INSTDIR\layershop.exe"
+  Delete "$INSTDIR\layershop-cli.exe"
   Delete "$INSTDIR\LICENSE-MIT"
   Delete "$INSTDIR\LICENSE-APACHE"
   Delete "$INSTDIR\README.md"
@@ -216,15 +267,12 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 
-  DeleteRegKey HKLM "Software\Classes\Photocraft.Document"
-  DeleteRegKey HKLM "Software\Classes\Photocraft.PhotoshopDocument"
-  DeleteRegKey HKLM "Software\Classes\Photocraft.Image"
-  ReadRegStr $0 HKLM "Software\Classes\.pcraft" ""
-  ${If} $0 == "Photocraft.Document"
-    DeleteRegKey HKLM "Software\Classes\.pcraft"
-  ${EndIf}
-  DeleteRegValue HKLM "Software\Classes\.psd\OpenWithProgids" "Photocraft.PhotoshopDocument"
-  DeleteRegValue HKLM "Software\Classes\.psb\OpenWithProgids" "Photocraft.PhotoshopDocument"
+  DeleteRegKey HKLM "Software\Classes\LayerShop.Document"
+  DeleteRegKey HKLM "Software\Classes\LayerShop.Psd"
+  DeleteRegKey HKLM "Software\Classes\LayerShop.Image"
+  DeleteRegValue HKLM "Software\Classes\.pcraft\OpenWithProgids" "LayerShop.Document"
+  DeleteRegValue HKLM "Software\Classes\.psd\OpenWithProgids" "LayerShop.Psd"
+  DeleteRegValue HKLM "Software\Classes\.psb\OpenWithProgids" "LayerShop.Psd"
   !insertmacro un.OpenWithImage ".pdn"
   !insertmacro un.OpenWithImage ".ora"
   !insertmacro un.OpenWithImage ".kra"
@@ -243,8 +291,8 @@ Section "Uninstall"
   !insertmacro un.OpenWithImage ".avif"
   !insertmacro un.OpenWithImage ".qoi"
   !insertmacro un.OpenWithImage ".ico"
-  DeleteRegKey HKLM "Software\Classes\Applications\photocraft.exe"
-  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\photocraft.exe"
+  DeleteRegKey HKLM "Software\Classes\Applications\layershop.exe"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\layershop.exe"
   DeleteRegKey HKLM "${REGKEY}"
   DeleteRegKey HKLM "${UNINSTKEY}"
 

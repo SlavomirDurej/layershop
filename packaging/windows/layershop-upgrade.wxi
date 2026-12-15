@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Include xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Preview MSIs shared PhotoCraft's family. OnlyDetect keeps that family out of
+       RemoveExistingProducts. Look up the exact detected ProductCode before considering
+       a migration. Preview 1 called itself PhotoCraft and must be left alone. -->
+  <Upgrade Id="D9660F32-2D0A-4ABE-B73D-17BE25F1542C">
+    <UpgradeVersion Property="LEGACY_PRODUCTS" OnlyDetect="yes"
+        Maximum="$(var.Version)" IncludeMaximum="yes" />
+  </Upgrade>
+  <InstallUISequence>
+    <FindRelatedProducts Before="AppSearch" />
+  </InstallUISequence>
+  <InstallExecuteSequence>
+    <FindRelatedProducts Before="AppSearch" />
+  </InstallExecuteSequence>
+  <?define UninstallKey = "Software\Microsoft\Windows\CurrentVersion\Uninstall" ?>
+  <Property Id="LEGACY_NAME" Secure="yes">
+    <RegistrySearch Id="PreviousName" Root="HKLM" Key="$(var.UninstallKey)\[LEGACY_PRODUCTS]" Name="DisplayName" Type="raw" />
+  </Property>
+  <Property Id="LEGACY_PUBLISHER" Secure="yes">
+    <RegistrySearch Id="PreviousPublisher" Root="HKLM" Key="$(var.UninstallKey)\[LEGACY_PRODUCTS]" Name="Publisher" Type="raw" />
+  </Property>
+  <Property Id="PREVIOUS_FOLDER" Secure="yes">
+    <RegistrySearch Id="PreviousInstallFolder" Root="HKLM" Key="Software\$(var.ProductName)" Name="InstallDir" Type="raw" />
+  </Property>
+  <Property Id="NSIS_UNINSTALL" Secure="yes">
+    <RegistrySearch Id="NsisUninstall" Root="HKLM" Key="$(var.UninstallKey)\$(var.ProductName)" Name="UninstallString" Type="raw" />
+  </Property>
+  <Property Id="PHOTOCRAFT_FOLDER" Secure="yes">
+    <RegistrySearch Id="PhotoCraftFolder" Root="HKLM" Key="Software\PhotoCraft" Name="InstallDir" Type="raw" />
+  </Property>
+  <Property Id="PHOTOCRAFT_USER_FOLDER" Secure="yes">
+    <RegistrySearch Id="PhotoCraftUserFolder" Root="HKCU" Key="Software\PhotoCraft" Name="InstallDir" Type="raw" />
+  </Property>
+  <Launch Condition="Installed OR NOT NSIS_UNINSTALL"
+      Message="LayerShop was installed using setup.exe. Update it with setup.exe or uninstall it first and keep your settings and local AI files." />
+
+  <!-- A single verified preview is migrated by MSI inside the upgrade transaction.
+       UPGRADINGPRODUCTCODE suppresses its uninstall cleanup, including in full UI.
+       Never pass a list of candidates to removal or guess from a folder alone. -->
+  <SetProperty Id="WIX_UPGRADE_DETECTED" Action="MigrateLayerShopPreview" Value="[LEGACY_PRODUCTS]"
+      After="AppSearch" Sequence="execute"
+      Condition='NOT Installed AND NOT WIX_UPGRADE_DETECTED AND PREVIOUS_FOLDER AND NOT NSIS_UNINSTALL AND LEGACY_PRODUCTS AND NOT (LEGACY_PRODUCTS &gt;&lt; ";") AND LEGACY_NAME = "LayerShop" AND LEGACY_PUBLISHER = Manufacturer' />
+  <CustomAction Id="StopUnverifiedUpgrade" Error="Setup could not verify the previous LayerShop installation. Repair it or uninstall LayerShop and keep your settings and local AI files. Leave PhotoCraft installed." />
+  <CustomAction Id="StopSharedFolder" Error="Choose a separate folder for LayerShop. PhotoCraft is already installed in this folder." />
+  <InstallExecuteSequence>
+    <Custom Action="StopUnverifiedUpgrade" After="MigrateLayerShopPreview"
+        Condition="NOT Installed AND PREVIOUS_FOLDER AND NOT NSIS_UNINSTALL AND NOT WIX_UPGRADE_DETECTED AND NOT WIX_DOWNGRADE_DETECTED" />
+    <Custom Action="StopSharedFolder" After="CostFinalize"
+        Condition="NOT Installed AND (INSTALLFOLDER ~= PHOTOCRAFT_FOLDER OR INSTALLFOLDER ~= PHOTOCRAFT_USER_FOLDER OR (PREVIOUS_FOLDER AND (PREVIOUS_FOLDER ~= PHOTOCRAFT_FOLDER OR PREVIOUS_FOLDER ~= PHOTOCRAFT_USER_FOLDER)))" />
+  </InstallExecuteSequence>
+  <SetProperty Id="INSTALLFOLDER" Action="RestoreLayerShopFolder" Value="[PREVIOUS_FOLDER]"
+      After="AppSearch" Sequence="both" Condition="PREVIOUS_FOLDER" />
+</Include>

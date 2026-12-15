@@ -48,8 +48,11 @@ $Work = Join-Path $Root 'target\nsis'
 Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 Expand-Archive -Path $Zip -DestinationPath $Work
-$Payload = Join-Path $Work $ZipName
-if (-not (Test-Path (Join-Path $Payload 'photocraft.exe'))) { throw "$Zip has no $ZipName\photocraft.exe" }
+# Current archives unpack directly. Older previews included a top-level directory.
+$Payload = if (Test-Path (Join-Path $Work 'photocraft.exe')) { $Work } else { Join-Path $Work $ZipName }
+foreach ($exe in 'photocraft.exe', 'photocraft-cli.exe') {
+  if (-not (Test-Path -LiteralPath (Join-Path $Payload $exe) -PathType Leaf)) { throw "$Zip has no $exe" }
+}
 
 # The Welcome and Finish pages' 164x314 left panel: the app icon on the dark panel colour with the
 # accent stripe, as the MSI's (package.ps1, New-InstallerArt). A 24-bit BMP.

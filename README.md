@@ -86,6 +86,14 @@ Get the latest build from the **[download page](https://layershop.aardvarkstudio
 
 **The files are not code-signed yet**, so Windows SmartScreen may show "Windows protected your PC". Choose **More info › Run anyway**, and compare the file's SHA-256 with `SHA256SUMS.txt` if you want to check it.
 
+### Upgrading alongside PhotoCraft
+
+Close both editors and run the new LayerShop MSI **before** installing or updating PhotoCraft. Older MSIs could replace each other. The new installer upgrades an existing LayerShop MSI in place and keeps your settings, recovery files and local AI downloads. If PhotoCraft already replaced LayerShop, install the new LayerShop MSI to reuse your existing LayerShop profile. Keep the two programs in separate folders.
+
+The installed programs are now `layershop.exe` and `layershop-cli.exe`. Update any custom shortcuts and automation paths. Use **Open with** to choose which editor opens `.pcraft` files. If you installed LayerShop with `setup.exe`, use the updated EXE installer for an in-place upgrade.
+
+**0.9.0 Preview 1 only** appeared in Windows as PhotoCraft and shared its profile. The installer leaves that copy and its files alone. To reuse those preferences, close both apps and copy `preferences.json` from `%APPDATA%\PhotoCraft` to `%APPDATA%\LayerShop` before first launch, only if you recognise the profile and the destination has no preferences yet. Keep the original.
+
 ## The editor underneath
 
 LayerShop's editor is [PhotoCraft](https://github.com/storytold/photocraft), an open-source, clean-room Photoshop-style editor written entirely in Rust (native egui on wgpu, no Electron or web view). That means:

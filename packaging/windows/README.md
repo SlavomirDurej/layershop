@@ -1,6 +1,31 @@
 # Windows packaging
 
-See [installation policy checks](INSTALLATION.md) for the installer scope and path gates.
+## LayerShop upgrades
+
+LayerShop installs per machine. Keep its UpgradeCode stable across releases. The old
+PhotoCraft family in `layershop-upgrade.wxi` is detection-only. A single matching
+LayerShop name, publisher and previous install path allow a legacy MSI upgrade.
+Windows Installer removes that product inside the transaction, with the old
+uninstall cleanup disabled by `UPGRADINGPRODUCTCODE`. Never run the old uninstaller
+as a separate upgrade step. Keep the NSIS and MSI upgrade paths separate.
+
+To exercise the installers, put `test-layershop-upgrade.ps1` beside the following
+x64 packages in a read-only folder mapped into a fresh Windows Sandbox.
+
+* `previous.msi` is a branded LayerShop preview with the old shared UpgradeCode.
+* `new.msi` and `next.msi` are two independent builds with distinct ProductCodes
+  and equal or increasing versions. Use versioned executables for both.
+* `PhotoCraft.msi` is a dual-scope PhotoCraft installer, ideally the same numeric version.
+* Optionally include `previous-setup.exe` and `layershop-setup.exe` for the NSIS migration.
+
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\test-layershop-upgrade.ps1`
+inside the sandbox. The script checks both install orders, custom paths, both
+PhotoCraft scopes, registration, desktop shortcut targets and opt-out, uninstall,
+settings and local model retention.
+It writes verbose MSI logs to the sandbox temp folder or `-Results`.
+
+The [upstream installation policy checks](INSTALLATION.md) describe PhotoCraft's
+dual-scope installer.
 
 ## Nightly build and signing boundary
 
