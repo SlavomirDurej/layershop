@@ -78,6 +78,11 @@
       "size": 4858559240,
       "sha256": "32de113cbf8282b02cbff0794b637b9d6676da09314a1db5a30bcea9bf4ee01c"
     },
+    "diffusion_models/flux-2-klein-4b-fp8.safetensors": {
+      "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/5b4408e59397a4a37ccb46afe426d8ed86379441/flux-2-klein-4b-fp8.safetensors",
+      "size": 4070624520,
+      "sha256": "97ed34fe0567e436200f2faee3939b88f2b5d99f8af2a4dc16532c4245c0ccb6"
+    },
     "vae/flux2-vae.safetensors": {
       "url": "https://huggingface.co/Comfy-Org/Flux-2-Dev/resolve/main/split_files/vae/flux2-vae.safetensors",
       "size": 336213556,
@@ -356,6 +361,24 @@
       "minComfy": "0.41.0"
     },
     {
+      "id": "flux-2-klein-4b",
+      "name": "FLUX.2 Klein 4B",
+      "about": "Creates pictures, edits them and fills selections in four steps.",
+      "family": "flux2",
+      "files": [
+        "diffusion_models/flux-2-klein-4b-fp8.safetensors",
+        "text_encoders/qwen_3_4b.safetensors",
+        "vae/flux2-vae.safetensors"
+      ],
+      "does": ["create", "edit", "fill"],
+      "licence": { "name": "Apache 2.0", "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8", "commercial": true },
+      "page": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8",
+      "gated": false,
+      "minVramGb": null,
+      "testedVramGb": [24],
+      "minComfy": "0.9.2"
+    },
+    {
       "id": "moss-image",
       "name": "MOSS Image",
       "about": "Pictures from a prompt at the selection's own size and shape. Light on graphics memory.",
@@ -554,6 +577,7 @@
       "qwen-image-2-1",
       "z-image-turbo",
       "flux-3-klein",
+      "flux-2-klein-4b",
       "moss-image",
       "krea-2-turbo",
       "ideogram-4",

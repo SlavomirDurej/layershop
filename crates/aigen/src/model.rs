@@ -1033,6 +1033,18 @@ impl Model {
         ]
     }
 
+    /// The four-step Klein. Keep the family's manual preset on the undistilled 9B.
+    pub(crate) fn flux2_klein_4b() -> Model {
+        Model {
+            name: "FLUX.2 Klein 4B".into(),
+            unet: "flux-2-klein-4b-fp8.safetensors".into(),
+            clip: "qwen_3_4b.safetensors".into(),
+            steps: 4,
+            cfg: 1.0,
+            ..Family::Flux2.preset()
+        }
+    }
+
     /// The models a new installation lists, best and newest first: the cloud models (in the
     /// order of Artificial Analysis' text-to-image board of 2026-10-13, with GPT Image 2.6 in
     /// place of 2.5 since 2026-11-26), then the local ones.
@@ -1072,6 +1084,7 @@ impl Model {
             // its Turbo LoRA, with up to four references; Qwen Image 2.1 stays the recommended
             // edit model.
             Some(local(Family::SenseNovaU1, "SenseNova U1.6")),
+            Some(Model::flux2_klein_4b()),
             // Added 2026-12-10 (not in that comparison), on ComfyUI's own nodes for it (0.48):
             // lettering like Ideogram 4, and edits with up to four references; Qwen Image 2.1
             // stays the recommended edit model.
@@ -1454,6 +1467,7 @@ mod tests {
                 "fibo-2-dev",
                 "minimax-h3-image",
                 "sensenova-u1-6",
+                "flux-2-klein-4b",
                 "ideogram-4-6",
                 "ideogram-4",
                 "hidream-o1",

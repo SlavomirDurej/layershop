@@ -412,13 +412,15 @@ mod tests {
         // Image (2026-11-12) shares nothing: its 32B text encoder alone is 27.1 GB. Nor does
         // SenseNova U1.6 (2026-12-01), one checkpoint and its LoRA. Ideogram 4.6 (2026-12-10)
         // shares Qwen Image 2.1's text encoder and FLUX.2's VAE: it adds its diffusion model.
-        assert_eq!(gb(m.preset("everything")), 267.8);
+        // Klein 4B shares Z-Image Turbo's encoder and FLUX.3 Klein's VAE.
+        assert_eq!(gb(m.preset("everything")), 271.9);
         assert_eq!(m.preset("everything").len(), m.models.len());
         assert!(m.preset("nope").is_empty());
         for (id, alone) in [
             ("qwen-image-2-1", 18.5),
             ("z-image-turbo", 14.6),
             ("flux-3-klein", 11.0),
+            ("flux-2-klein-4b", 12.5),
             ("moss-image", 13.0),
             ("krea-2-turbo", 19.0),
             ("ming-image-0-2-design", 25.9),
@@ -439,6 +441,7 @@ mod tests {
         assert_eq!(extra("hidream-o1", &["z-image-turbo"]), 37.7);
         assert_eq!(extra("ernie-image-turbo", &["flux-3-klein"]), 23.8);
         assert_eq!(extra("fibo-2-dev", &["flux-3-klein"]), 8.4);
+        assert_eq!(extra("flux-2-klein-4b", &["z-image-turbo", "flux-3-klein"]), 4.1);
         assert_eq!(extra("qwen-image-2-1", &["qwen-image-2-1"]), 0.0);
         assert_eq!(m.download_bytes(&ids(&["no-such-model"])), 0);
     }

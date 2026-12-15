@@ -111,6 +111,28 @@ fn qwen_edit_aio_settings(m: &mut Model) {
     m.scheduler = "beta".into();
 }
 
+/// Both base and distilled Klein 4B use Qwen 3 4B. Ignore folder names and quantisation.
+/// The caller has lowercased the file name.
+fn klein_4b(file: &str) -> bool {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    name.contains("klein") && name.split(['-', '_', ' ', '.']).any(|word| word == "4b")
+}
+
+fn klein_settings(m: &mut Model, file: &str) {
+    if klein_4b(file) {
+        let small = Model::flux2_klein_4b();
+        m.clip = small.clip;
+        // Give the wizard's file the same id on installations predating this default.
+        if m.unet == small.unet {
+            m.name = small.name;
+        }
+    }
+    // Only the distilled Klein renders in four steps.
+    if !file.rsplit(['/', '\\']).next().unwrap_or(file).contains("base") {
+        (m.steps, m.cfg) = (4, 1.0);
+    }
+}
+
 /// A model set up in a way that is known not to run, and what to do: files of one architecture
 /// under another's settings. Only the combinations that are certain to fail are reported (the
 /// user is free to try anything else); the alternative is ComfyUI's own error, a tensor shape.
@@ -120,6 +142,10 @@ pub fn problem(model: &Model) -> Option<String> {
     let unet = model.unet.to_ascii_lowercase();
     let is_21_file = family_of(&model.unet) == Some(Family::QwenImage21);
     match model.family {
+        // Older scans paired every Klein with the 9B model's encoder.
+        Family::Flux2 if klein_4b(&unet) && model.clip.to_ascii_lowercase().contains("qwen_3_8b") => {
+            Some(format!("{name}: FLUX.2 Klein 4B needs the Qwen 3 4B text encoder (qwen_3_4b…). {fix}, or choose that text encoder."))
+        }
         // The model that prompted this: scanned as Qwen Image before 2.1 had its own settings.
         Family::QwenImage if is_21_file => Some(format!(
             "{name}: {} is a Qwen Image 2.1 model, but it is set up as Qwen Image, whose text encoder and VAE it can't use. {fix}, or set its Architecture to Qwen Image 2.1.",
@@ -280,12 +306,7 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
             Family::Flux3 if n.contains("klein_sd") || n.contains("klein-sd") || (n.contains("flux3-image-klein-") && !n.contains("-base-")) => {
                 (m.steps, m.cfg) = (16, 1.0);
             }
-            Family::Flux2 if n.contains("klein") => {
-                // The "base" Klein is the undistilled one; the other renders in four steps.
-                if !n.contains("base") {
-                    (m.steps, m.cfg) = (4, 1.0);
-                }
-            }
+            Family::Flux2 if n.contains("klein") => klein_settings(&mut m, &n),
             // With Ideogram's prompt-writing LoRA on the server, prompts are rewritten as the
             // captions the model was trained on, as ComfyUI's templates do by default.
             Family::Ideogram46 => {
@@ -317,6 +338,7 @@ pub fn detect(folders: &BTreeMap<String, Vec<String>>) -> Vec<Model> {
         }
         let clip_needles: &[&str] = match family {
             Family::ZImage => &["qwen_3_4b"],
+            Family::Flux2 if klein_4b(&n) => &["qwen_3_4b"],
             Family::Krea2 | Family::Flux3 | Family::Fibo2 => &["qwen3vl_4b"],
             Family::Flux2 if n.contains("klein") => &["qwen_3_8b"],
             Family::Flux2 => &["mistral_3_small_flux2", "mistral"],

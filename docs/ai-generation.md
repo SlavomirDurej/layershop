@@ -836,9 +836,15 @@ dialog: the editor stays usable beside it.
   arrives wrong is fetched once more, then refused with both checksums in the message.
 - **Shared files are downloaded once** (Ideogram 4 uses Qwen Image 2.1's text encoder), and the
   totals count them once: Light 13.0 GB, Starter 18.5 GB, Recommended 44.1 GB, Everything
-  258.3 GB. FIBO 2 Dev (13.6 GB alone, 8.4 GB beside FLUX.3 Klein), MiniMax H3 Image
+  271.9 GB. FIBO 2 Dev (13.6 GB alone, 8.4 GB beside FLUX.3 Klein), MiniMax H3 Image
   (49.3 GB, sharing no file) and SenseNova U1.6 (18.4 GB, sharing no file) are offered
   unticked: only Everything has them.
+- **FLUX.2 Klein 4B** is optional. Tick it on the Models step to install the
+  [four-step FP8 model](https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8)
+  for generation, editing and masked fill. It needs no sign-in. The download is 12.45 GB
+  from scratch or 4.07 GB if you already have Z-Image Turbo's Qwen 3 4B text encoder
+  and FLUX.3 Klein's full FLUX.2 VAE. If an earlier scan paired it with Klein 9B's
+  Qwen 3 8B encoder, run **Manage Models › Scan Server** again to correct the pairing.
 - **A small card starts on Light.** With less than 16 GB of video memory
   (`photocraft_aisetup::manifest::LIGHT_BELOW_VRAM_GB`), the Models step starts on the Light
   preset, MOSS Image (13.0 GB, Apache 2.0, ungated), and lists it first; larger cards and
@@ -904,7 +910,7 @@ dialog: the editor stays usable beside it.
 - **An older ComfyUI of one's own is told what won't run.** Each model of the setup names the
   first ComfyUI release that runs it (`minComfy` in `crates/aisetup/manifest.json`, read from
   ComfyUI's release tags: the newest of its architecture, its nodes and its weight format):
-  Ernie 0.19.0, HiDream O1 0.21.1, Ideogram 4 0.24.0, Z-Image Turbo and Krea 2 0.27.0 (int8
+  FLUX.2 Klein 4B 0.9.2, Ernie 0.19.0, HiDream O1 0.21.1, Ideogram 4 0.24.0, Z-Image Turbo and Krea 2 0.27.0 (int8
   weights), Qwen Image 2.1 0.37.0, Ming Image 0.38.0, FLUX.3 Klein 0.41.0, MOSS Image 0.42.0,
   FIBO 2 0.43.0, MiniMax H3 Image 0.45.0, SenseNova U1.6 0.46.0, Ideogram 4.6 0.48.0. None may be later than the pinned engine (the manifest is refused otherwise).
   The version is what the ComfyUI says when Connect reaches it (`ai.comfyModels` › `version`),
@@ -1003,10 +1009,9 @@ stopped when PhotoCraft quits.
 
 ## The recommended models
 
-A new installation lists fifteen text-to-image models, each with the settings it was judged at:
-one prompt (a coffee-shop scene with two people) rendered by every model at 1920 x 1080 on
-2026-10-13, and the ones whose result was acceptable kept. `Model::defaults()` in
-`crates/aigen/src/model.rs` is the list.
+A new installation lists the models in `Model::defaults()` in `crates/aigen/src/model.rs`.
+The original comparison on 2026-10-13 used one prompt (a coffee-shop scene with two people)
+rendered at 1920 x 1080. The list also includes models added since that comparison.
 
 They are in the **recommended order**, best and newest first, which is the order of the AI Gen
 panel's model list; the first is the one `ai.generate` uses when no model is named. Cloud
@@ -1033,6 +1038,7 @@ ones follow as that comparison left them (our own judgement: the board ranks one
 | FIBO 2 Dev | local | 50 steps, CFG 5, structured negative, 1 MP |
 | MiniMax H3 Image | local | 6 steps, CFG 1, 4 MP |
 | SenseNova U1.6 | local | Turbo LoRA, 8 steps, CFG 1, 4 MP |
+| FLUX.2 Klein 4B | local | distilled FP8, 4 steps, CFG 1, 1 MP |
 | Ideogram 4 | local | 28 steps, CFG 5, shift 5, 1 MP |
 | HiDream O1 | local | 40 steps, CFG 5, `dpmpp_2m_sde_gpu`, noise scale 8, its trained sizes; prompt written by Gemma 4, result refined by Z-Image Turbo at 0.35 |
 | Ernie Image Turbo | local | 8 steps, CFG 1, 2 MP |

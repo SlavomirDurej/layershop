@@ -174,8 +174,8 @@ mod tests {
         assert_eq!((s.comfy_url.as_str(), s.comfy_autostart, &s.comfy_launch), ("http://127.0.0.1:8190", true, &launch()));
         assert_eq!(local_enabled(&s), ["qwen-image-2-1"]);
         assert_eq!(done.ready, ["qwen-image-2-1"]);
-        // The twelve other local defaults are unticked, not removed; nothing was added twice.
-        assert_eq!((done.added, done.repaired, done.unlisted), (0, 0, 12));
+        // The other local defaults are unticked, not removed; nothing was added twice.
+        assert_eq!((done.added, done.repaired, done.unlisted), (0, 0, manifest().models.len() - 1));
         assert_eq!(s.models.len(), Settings::default().models.len());
         // Cloud models are not the engine's business.
         assert_eq!(s.models.iter().filter(|m| !m.provider.is_local()).cloned().collect::<Vec<_>>(), cloud_before);
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(s.model("mine"), Some(&custom));
         // A model whose file is on another server can't run on this engine: unticked, kept.
         assert_eq!(s.model("sdxl").map(|m| m.enabled), Some(false));
-        assert_eq!(done.unlisted, 13);
+        assert_eq!(done.unlisted, manifest().models.len());
         assert_eq!(local_enabled(&s), ["z-image-turbo", "mine"]);
     }
 
@@ -267,6 +267,27 @@ mod tests {
         // Scanning again changes nothing.
         let again = scan(&mut s.clone(), &files);
         assert_eq!((again.added, again.repaired, again.matched), (0, 0, 0));
+    }
+
+    #[test]
+    fn scanning_klein_repairs_an_old_4b_entry_even_when_the_9b_encoder_is_available() {
+        let mut s = Settings::default_without_models();
+        let small = "flux-2-klein-4b-fp8.safetensors";
+        let large = Family::Flux2.preset();
+        s.models.push(Model { id: "old".into(), name: "My Klein".into(), unet: small.into(), ..large.clone() });
+        let files = BTreeMap::from([
+            ("diffusion_models".into(), vec![large.unet.clone(), small.into()]),
+            ("text_encoders".into(), vec![large.clip.clone(), "qwen_3_4b.safetensors".into()]),
+            ("vae".into(), vec![large.vae.clone()]),
+        ]);
+        let done = scan(&mut s, &files);
+        assert_eq!((done.added, done.repaired), (1, 1));
+        let repaired = s.model("old").unwrap();
+        assert_eq!((repaired.name.as_str(), repaired.clip.as_str()), ("My Klein", "qwen_3_4b.safetensors"));
+        let base = s.models.iter().find(|m| m.unet == large.unet).unwrap();
+        assert_eq!(base.clip, large.clip);
+        assert!(repaired.steps < base.steps && repaired.cfg < base.cfg);
+        assert_eq!(scan(&mut s, &files), Configured::default());
     }
 
     #[test]
