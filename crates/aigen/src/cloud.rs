@@ -1,5 +1,5 @@
-//! Cloud image models: requests for the OpenAI, Gemini, xAI, Meta and Black Forest Labs image
-//! APIs, and their answers.
+//! Cloud image models: requests for the OpenAI, Gemini, xAI, Meta, Black Forest Labs and
+//! OpenRouter image APIs, and their answers.
 
 use base64::Engine;
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ const XAI_EDIT_URL: &str = "https://api.x.ai/v1/images/edits";
 const META_URL: &str = "https://api.meta.ai/v1/images/generations";
 const META_EDIT_URL: &str = "https://api.meta.ai/v1/images/edits";
 const BFL_URL: &str = "https://api.bfl.ai/v1";
+/// OpenRouter's images API, which serves image models from several providers with one key.
+const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/images";
 
 /// Aspect ratios xAI's image models accept (it also takes 19.5:9, a phone screen's).
 const XAI_RATIOS: [(u32, u32); 13] = [(1, 1), (16, 9), (9, 16), (4, 3), (3, 4), (3, 2), (2, 3), (2, 1), (1, 2), (20, 9), (9, 20), (21, 9), (5, 2)];
@@ -32,6 +34,9 @@ const BFL_RATIOS: [(u32, u32); 15] =
 
 /// Aspect ratios the Gemini image models accept.
 const GEMINI_RATIOS: [(u32, u32); 10] = [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9)];
+/// The aspect ratios asked of a model through OpenRouter: those every one of its endpoints the
+/// presets name lists (each has an allowlist of its own; another one may be refused).
+const OPENROUTER_RATIOS: [(u32, u32); 10] = [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9)];
 /// Nano Banana 3's: those, and the long strips it added.
 const NANO_BANANA_3_RATIOS: [(u32, u32); 14] =
     [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9), (1, 4), (4, 1), (1, 8), (8, 1)];
@@ -424,6 +429,64 @@ pub fn meta_request(model: &Model, job: &Job, key: &str, timeout_seconds: u64) -
     Ok(Request::post_json(url, body.to_string().into_bytes()).header("Authorization", &format!("Bearer {key}")).timeout(timeout_seconds))
 }
 
+/// An OpenRouter model id: `author/slug` (`qwen/qwen-image-2.1-pro`), with an optional
+/// `:variant`. It goes in the body, not the address, but stays what model ids are made of.
+fn openrouter_model(model: &Model) -> Result<&str> {
+    let id = model.api_model.trim();
+    let part = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':'));
+    match id.split_once('/') {
+        Some((author, slug)) if id.len() <= 100 && part(author) && part(slug) => Ok(id),
+        _ => Err(Error::Config(format!("{}: `{id}` is not an OpenRouter model id, such as qwen/qwen-image-2.1-pro (Preferences › Generative AI)", model.name))),
+    }
+}
+
+/// The supported aspect ratio closest to a `width` × `height` selection (OpenRouter).
+pub fn openrouter_ratio(width: u32, height: u32) -> (u32, u32) {
+    nearest_ratio(width, height, &OPENROUTER_RATIOS).unwrap_or((1, 1))
+}
+
+/// The request that renders `job` with a model on OpenRouter, through its images API (one JSON
+/// request, one image back in `data[0].b64_json`, as OpenAI's). A new image is asked for in the
+/// closest common aspect ratio at a size tier; an edit sends its pictures in `input_references`
+/// as data URLs and takes the first one's shape. No model there takes a mask: it goes as a
+/// second picture with an instruction ([`masked_instruction`]).
+pub fn openrouter_request(model: &Model, job: &Job, key: &str, timeout_seconds: u64) -> Result<Request> {
+    let id = openrouter_model(model)?;
+    let key = key_of(model, key)?;
+    let mut body = json!({"model": id, "prompt": job.prompt, "n": 1, "response_format": "b64_json"});
+    match &job.source {
+        Some(source) => {
+            let (prompt, sent) = pictures(job, source);
+            body["prompt"] = json!(prompt);
+            body["input_references"] = Value::Array(sent.iter().map(|bytes| json!({"type": "image_url", "image_url": {"url": data_url(bytes)}})).collect());
+        }
+        None => {
+            let (rw, rh) = openrouter_ratio(job.width, job.height);
+            body["aspect_ratio"] = json!(format!("{rw}:{rh}"));
+        }
+    }
+    // OpenAI's models take no size tier there, and a quality; the others a tier.
+    if id.starts_with("openai/") {
+        body["output_format"] = json!("png");
+        let quality = model.quality.trim();
+        if matches!(quality, "low" | "medium" | "high" | "xhigh" | "max") {
+            body["quality"] = json!(quality);
+        }
+    } else {
+        // 1K and 2K are the tiers every one of those endpoints lists.
+        body["resolution"] = json!(if matches!(model.image_size.trim(), "2K" | "4K") { "2K" } else { "1K" });
+    }
+    if job.alpha && model.can_alpha() {
+        body["background"] = json!("transparent");
+    }
+    Ok(Request::post_json(OPENROUTER_URL, body.to_string().into_bytes()).header("Authorization", &format!("Bearer {key}")).timeout(timeout_seconds))
+}
+
+/// What an OpenRouter request cost in US dollars: its answer's `usage.cost`.
+pub fn openrouter_cost(usage: &Value) -> Option<f64> {
+    crate::pricing::reported(usage.get("cost").and_then(Value::as_f64)?, 1.0)
+}
+
 /// The supported aspect ratio closest to a `width` × `height` selection (FLUX 3 Image).
 pub fn bfl_ratio(width: u32, height: u32) -> (u32, u32) {
     nearest_ratio(width, height, &BFL_RATIOS).unwrap_or((1, 1))
@@ -578,10 +641,13 @@ fn api_error(provider: Provider, status: u16, v: &Value) -> Error {
         ));
     }
     let msg = raw.map(|m| clip(m, 400));
-    let hint = match status {
-        401 | 403 => " (check the API key in Preferences › Generative AI)",
-        404 => " (check the model id in Preferences › Generative AI)",
-        429 => " (rate limit or quota reached)",
+    let hint = match (status, provider) {
+        // OpenRouter answers 403 for a moderation flag or a spent key limit, 402 for no credits.
+        (402, Provider::Openrouter) => " (the OpenRouter account is out of credits)",
+        (403, Provider::Openrouter) => " (refused: the prompt or a picture was flagged, or the key's spending limit is reached)",
+        (401 | 403, _) => " (check the API key in Preferences › Generative AI)",
+        (404, _) => " (check the model id in Preferences › Generative AI)",
+        (429, _) => " (rate limit or quota reached)",
         _ => "",
     };
     Error::Server(match msg {
@@ -613,7 +679,7 @@ pub fn parse_openai_with_usage(status: u16, body: &[u8]) -> Result<(Vec<u8>, Opt
 }
 
 /// The image bytes in an answer shaped like OpenAI's images API (`data[0].b64_json`), which
-/// xAI's and Meta's are too, and its `usage` object when it has one.
+/// xAI's, Meta's and OpenRouter's are too, and its `usage` object when it has one.
 pub fn parse_images(provider: Provider, status: u16, body: &[u8]) -> Result<(Vec<u8>, Option<Value>)> {
     let who = provider.label();
     let v = json_of(provider, status, body)?;
@@ -1007,6 +1073,79 @@ mod tests {
             assert!(parse_images(Provider::Xai, 200, junk).is_err());
             assert!(parse_images(Provider::Meta, 500, junk).is_err());
         }
+    }
+
+    #[test]
+    fn openrouter_requests_go_to_its_images_api_with_a_shape_or_the_pictures_as_references() {
+        let presets = Model::cloud_presets();
+        let qwen = presets.iter().find(|m| m.api_model == "qwen/qwen-image-2.1-pro").unwrap();
+        let r = openrouter_request(qwen, &job(1920, 1080, true), " or-key ", 120).unwrap();
+        assert_eq!((r.url.as_str(), r.timeout_seconds), ("https://openrouter.ai/api/v1/images", 120));
+        assert!(r.headers.contains(&("Authorization".into(), "Bearer or-key".into())) && !format!("{r:?}").contains("or-key"));
+        // A shape and a size tier; Qwen takes no transparent background, so none is asked.
+        assert_eq!(
+            body(&r),
+            json!({"model": "qwen/qwen-image-2.1-pro", "prompt": "a \"red\" frog", "n": 1, "response_format": "b64_json", "aspect_ratio": "16:9", "resolution": "1K"})
+        );
+        // An edit: the pictures as data URLs in `input_references`, the one to edit first, and no
+        // shape (the answer takes the first picture's).
+        let b = body(&openrouter_request(qwen, &edit_job(b"", &[b"SHIRT"]), "k", 60).unwrap());
+        let sent: Vec<&str> = b["input_references"].as_array().unwrap().iter().map(|i| i["image_url"]["url"].as_str().unwrap()).collect();
+        assert_eq!(sent, [format!("data:image/png;base64,{}", b64(b"PICTURE")), format!("data:image/png;base64,{}", b64(b"SHIRT"))]);
+        assert!(b["input_references"][0]["type"] == "image_url" && b.get("aspect_ratio").is_none() && b["prompt"] == "a \"red\" frog");
+        // No mask input: the mask is a second picture, with what it means.
+        let b = body(&openrouter_request(qwen, &edit_job(b"MASK", &[b"IGNORED"]), "k", 60).unwrap());
+        assert_eq!(b["input_references"].as_array().unwrap().len(), 2);
+        assert!(b["prompt"].as_str().unwrap().contains("transparent in the second image"));
+        // GPT Image there: a quality and PNG, no size tier, and transparency when marked for it.
+        let mut gpt = presets.iter().find(|m| m.api_model == "openai/gpt-image-2.6-sunburst").unwrap().clone();
+        gpt.quality = "high".into();
+        let b = body(&openrouter_request(&gpt, &job(600, 900, true), "k", 60).unwrap());
+        assert_eq!((b["quality"].as_str(), b["output_format"].as_str(), b["background"].as_str()), (Some("high"), Some("png"), Some("transparent")));
+        assert!(b.get("resolution").is_none() && b["aspect_ratio"] == "2:3");
+        assert!(body(&openrouter_request(&gpt, &job(600, 900, false), "k", 60).unwrap()).get("background").is_none());
+        // A tier the endpoints don't all list is asked as the largest they do.
+        let big = Model { image_size: "4K".into(), ..qwen.clone() };
+        assert_eq!(body(&openrouter_request(&big, &job(64, 64, false), "k", 60).unwrap())["resolution"], "2K");
+        // Ids are `author/slug`; a key is needed.
+        for id in ["", "qwen-image", "a/b/c", "/x", "x/", "a b/c", "x/y?z"] {
+            let m = Model { api_model: id.into(), ..qwen.clone() };
+            assert!(matches!(openrouter_request(&m, &job(64, 64, false), "k", 60), Err(Error::Config(_))), "{id}");
+        }
+        assert!(openrouter_request(&Model { api_model: "x/y:free".into(), ..qwen.clone() }, &job(64, 64, false), "k", 60).is_ok());
+        assert!(matches!(openrouter_request(qwen, &job(64, 64, false), " ", 60), Err(Error::Config(s)) if s.contains("OpenRouter needs an API key")));
+    }
+
+    #[test]
+    fn openrouter_answers_give_the_image_and_what_the_account_was_charged() {
+        let ok = br#"{"created":1748372400,"data":[{"b64_json":"aGVsbG8=","media_type":"image/png"}],"usage":{"prompt_tokens":0,"completion_tokens":4175,"total_tokens":4175,"cost":0.046}}"#;
+        let (bytes, usage) = parse_images(Provider::Openrouter, 200, ok).unwrap();
+        assert_eq!(bytes, b"hello");
+        assert!((openrouter_cost(&usage.unwrap()).unwrap() - 0.046).abs() < 1e-12);
+        for junk in [json!({}), json!({"cost": "x"}), json!({"cost": -1}), json!({"cost": 1e300}), json!(null)] {
+            assert_eq!(openrouter_cost(&junk), None, "{junk}");
+        }
+        // Errors say what the user can do about them, and a 200 that carries one is one.
+        let e = parse_images(
+            Provider::Openrouter,
+            402,
+            br#"{"error":{"code":402,"message":"Insufficient credits","metadata":{"limit_source":"openrouter_credits"}}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("OpenRouter: Insufficient credits") && e.contains("out of credits"), "{e}");
+        let e = parse_images(Provider::Openrouter, 403, br#"{"error":{"code":403,"message":"Input was flagged","metadata":{"reasons":["violence"]}}}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("flagged") && !e.contains("check the API key"), "{e}");
+        assert!(
+            parse_images(Provider::Openrouter, 401, br#"{"error":{"code":401,"message":"No auth credentials found"}}"#)
+                .unwrap_err()
+                .to_string()
+                .contains("check the API key")
+        );
+        assert!(parse_images(Provider::Openrouter, 200, br#"{"error":{"code":502,"message":"Provider returned error"}}"#).is_err());
+        assert!(matches!(parse_images(Provider::Openrouter, 200, br#"{"data":[{"url":"https://x","media_type":"image/png"}]}"#), Err(Error::BadResponse(_))));
     }
 
     #[test]

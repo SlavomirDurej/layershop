@@ -140,10 +140,11 @@ pub fn source_size(model: &Model, width: u32, height: u32) -> (u32, u32) {
         Provider::Comfy => render_size(width, height, model.family.source_megapixels(model.megapixels), model.family.size_multiple()),
         Provider::Openai => cloud::openai_size(model, width, height),
         // These answer in the shape of the image they are given: send about what they render.
-        Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl => {
+        Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl | Provider::Openrouter => {
             let size = render_size(width, height, if model.image_size.trim() == "1K" { 1.0 } else { 4.0 }, 8);
-            // Nano Banana 3 refuses a picture to edit with a side under 512 (a long thin strip).
-            if model.is_nano_banana_3() { at_least(size, NANO_BANANA_3_MIN_SIDE) } else { size }
+            // Nano Banana 3 refuses a picture to edit with a side under 512 (a long thin strip),
+            // and OpenRouter's endpoints have their own smallest sides (FLUX 3: 256).
+            if model.is_nano_banana_3() || model.provider == Provider::Openrouter { at_least(size, NANO_BANANA_3_MIN_SIDE) } else { size }
         }
     }
 }
@@ -228,7 +229,7 @@ pub fn generate(transport: &dyn Transport, settings: &Settings, model: &Model, k
     match model.provider {
         Provider::Comfy => generate_comfy(transport, settings, model, job, control, timeout),
         Provider::Bfl => generate_bfl(transport, model, key, job, control, timeout),
-        Provider::Openai | Provider::Gemini | Provider::Xai | Provider::Meta => {
+        Provider::Openai | Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Openrouter => {
             let who = model.provider.label();
             // An edit comes back in the shape of the picture it was given.
             let given = job.source.as_ref().map(|source| (source.width, source.height));
@@ -243,6 +244,7 @@ pub fn generate(transport: &dyn Transport, settings: &Settings, model: &Model, k
                 (None, Provider::Openai) => (cloud::openai_request(model, job, key, timeout)?, cloud::openai_job_size(model, job)),
                 (_, Provider::Xai) => (cloud::xai_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
                 (_, Provider::Meta) => (cloud::meta_request(model, job, key, timeout)?, given.unwrap_or_else(|| cloud::meta_size(job.width, job.height))),
+                (_, Provider::Openrouter) => (cloud::openrouter_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
                 (_, _) if model.is_nano_banana_3() => (cloud::nano_banana_3_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
                 (_, _) => (cloud::gemini_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
             };
@@ -278,6 +280,11 @@ pub fn generate(transport: &dyn Transport, settings: &Settings, model: &Model, k
                 Provider::Meta => {
                     let (bytes, _) = cloud::parse_images(Provider::Meta, response.status, &response.body)?;
                     (bytes, model.api_model.trim().starts_with("muse-image").then_some(crate::pricing::MUSE_IMAGE_USD))
+                }
+                // OpenRouter's answer says what it charged the account.
+                Provider::Openrouter => {
+                    let (bytes, usage) = cloud::parse_images(Provider::Openrouter, response.status, &response.body)?;
+                    (bytes, usage.as_ref().and_then(cloud::openrouter_cost))
                 }
                 // Nano Banana 3's answer says how many tokens it billed.
                 _ if model.is_nano_banana_3() => {
@@ -1355,6 +1362,25 @@ mod tests {
         let refused = Fake::new(|_, _| Ok(Response { status: 429, body: br#"{"error":{"message":"slow down"}}"#.to_vec() }));
         let e = generate(&refused, &settings(), &m, "k", &job(), &control(&|| false)).unwrap_err().to_string();
         assert!(e.contains("xAI: slow down"), "{e}");
+    }
+
+    #[test]
+    fn openrouter_answers_at_once_with_what_the_account_was_charged() {
+        let router = Fake::new(|r, _| {
+            assert_eq!(r.url, "https://openrouter.ai/api/v1/images");
+            ok(r#"{"data":[{"b64_json":"aGVsbG8=","media_type":"image/png"}],"usage":{"cost":0.046}}"#)
+        });
+        let m = Model::cloud(Provider::Openrouter, "Qwen Image 2.1 Pro (OpenRouter)", "qwen/qwen-image-2.1-pro", false);
+        let g = generate(&router, &settings(), &m, "k", &job(), &control(&|| false)).unwrap();
+        assert_eq!((g.bytes.as_slice(), g.cost), (&b"hello"[..], Some(0.046)));
+        // An edit goes to the same address and comes back at the size of the picture given.
+        let edit = Job { source: Some(Source { mask: Vec::new(), edit: true, ..source() }), ..job() };
+        let g = generate(&router, &settings(), &m, "k", &edit, &control(&|| false)).unwrap();
+        assert_eq!((g.width, g.height), edit.source.as_ref().map(|s| (s.width, s.height)).unwrap());
+        assert_eq!(router.urls().len(), 2);
+        // A picture to edit is never sent with a side too short for the endpoints.
+        let (w, h) = source_size(&m, 4000, 100);
+        assert!(w > h && h >= 512, "{w}x{h}");
     }
 
     fn meta_any() -> Fake {

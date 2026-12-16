@@ -1659,7 +1659,9 @@ fn render_sizes(model: &Model) -> Option<RenderSizes> {
     match model.provider {
         Provider::Comfy | Provider::Openai => Some(RenderSizes::Megapixels),
         Provider::Gemini | Provider::Bfl => Some(RenderSizes::Named(&["1K", "2K", "4K"])),
-        Provider::Xai => Some(RenderSizes::Named(&["1K", "2K"])),
+        // OpenRouter's OpenAI models take no size tier there.
+        Provider::Openrouter if model.api_model.trim().starts_with("openai/") => None,
+        Provider::Xai | Provider::Openrouter => Some(RenderSizes::Named(&["1K", "2K"])),
         Provider::Meta => None,
     }
 }
@@ -2013,8 +2015,12 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
                 let (fw, fh) = photocraft_aigen::cloud::gif_frame_size(&current, w, h, ai.frames());
                 format!("{area} {w} × {h} px → {} × {fw} × {fh} px", ai.frames())
             // These are asked for a shape and a size tier, not for pixels.
-            } else if matches!(current.provider, Provider::Gemini | Provider::Xai | Provider::Bfl) && !given {
-                format!("{area} {w} × {h} px → {rw}:{rh}, {}", current.image_size)
+            } else if matches!(current.provider, Provider::Gemini | Provider::Xai | Provider::Bfl | Provider::Openrouter) && !given {
+                // OpenRouter's OpenAI models are asked for a shape alone.
+                match render_sizes(&current) {
+                    Some(_) => format!("{area} {w} × {h} px → {rw}:{rh}, {}", current.image_size),
+                    None => format!("{area} {w} × {h} px → {rw}:{rh}"),
+                }
             } else {
                 format!("{area} {w} × {h} px → {rw} × {rh} px")
             }
@@ -2022,7 +2028,7 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
     };
     let price = match current.provider {
         Provider::Openai => Some(price_note(app, &current)),
-        Provider::Xai | Provider::Meta | Provider::Bfl => reported_price_note(app, &current),
+        Provider::Xai | Provider::Meta | Provider::Bfl | Provider::Openrouter => reported_price_note(app, &current),
         Provider::Gemini if current.is_nano_banana_3() => Some(nano_banana_3_price_note(app, &current)),
         Provider::Comfy | Provider::Gemini => None,
     };
@@ -2609,6 +2615,7 @@ fn render_size(model: &Model, w: u32, h: u32) -> (u32, u32) {
         Provider::Xai => cloud::xai_ratio(w, h),
         Provider::Meta => cloud::meta_size(w, h),
         Provider::Bfl => cloud::bfl_ratio(w, h),
+        Provider::Openrouter => cloud::openrouter_ratio(w, h),
     }
 }
 
@@ -2749,6 +2756,11 @@ fn key_source(p: Provider) -> (&'static str, &'static str, &'static str) {
             "https://dashboard.bfl.ai",
             "dashboard.bfl.ai",
             "Add a key under your project's API keys in the dashboard. Images are paid for with credits bought there.",
+        ),
+        Provider::Openrouter => (
+            "https://openrouter.ai/settings/keys",
+            "openrouter.ai",
+            "Create a key in your OpenRouter account. One key reaches image models from several providers; images are paid for from the credits on that account.",
         ),
         Provider::Comfy => ("", "", ""),
     }
@@ -4517,6 +4529,7 @@ fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&
                 Provider::Xai => "grok-imagine-image-2.0",
                 Provider::Meta => "muse-image-1.0",
                 Provider::Bfl => "flux-3-image",
+                Provider::Openrouter => "qwen/qwen-image-2.1-pro",
                 Provider::Gemini | Provider::Comfy => "gemini-3-pro-image-preview",
             };
             text_row(ui, m, "apiModel", "Model ID", example);
@@ -4534,6 +4547,15 @@ fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&
                 }
                 // Muse Image has one quality and one size: the request only gives it a shape.
                 Provider::Meta => {}
+                // OpenAI's models there take a quality, the others a size tier.
+                Provider::Openrouter if text_of(m, "apiModel").trim().starts_with("openai/") => {
+                    group(ui, "Output");
+                    choice_row(ui, m, "quality", "Quality", &["auto", "low", "medium", "high", "xhigh", "max"]);
+                }
+                Provider::Openrouter => {
+                    group(ui, "Output");
+                    choice_row(ui, m, "imageSize", "Image size", &["1K", "2K"]);
+                }
                 Provider::Gemini | Provider::Bfl | Provider::Comfy => {
                     group(ui, "Output");
                     choice_row(ui, m, "imageSize", "Image size", &["1K", "2K", "4K"]);
@@ -4541,9 +4563,10 @@ fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&
             }
         }
         label(ui, "Transparency");
-        // Only an OpenAI model's request can ask for it, so only there is it the user's to say;
+        // Only an OpenAI or OpenRouter model's request can ask for it, so only there is it the
+        // user's to say (an OpenRouter model can when its endpoint lists `background`);
         // for the rest the box shows what the model does ([`Model::can_alpha`]).
-        if provider == Provider::Openai {
+        if matches!(provider, Provider::Openai | Provider::Openrouter) {
             let mut alpha = m.get("alpha").and_then(Value::as_bool).unwrap_or(false);
             widgets::checkbox(ui, &mut alpha, tr("Can generate it")).on_hover_text(tr("The model can return a transparent background. Enables the Alpha Channel box in the AI Gen panel for it"));
             m.insert("alpha".into(), json!(alpha));

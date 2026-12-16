@@ -63,8 +63,8 @@ impl TextProvider {
     /// it needs no key).
     pub const ALL: [TextProvider; 5] = [TextProvider::Openrouter, TextProvider::Openai, TextProvider::Xai, TextProvider::Gemini, TextProvider::Anthropic];
 
-    /// Its key in the settings and in the stored API keys. OpenAI, xAI and Gemini share their
-    /// image models' keys ([`Provider::key`]).
+    /// Its key in the settings and in the stored API keys. OpenRouter, OpenAI, xAI and Gemini
+    /// share their image models' keys ([`Provider::key`]).
     pub fn key(self) -> &'static str {
         match self {
             TextProvider::Openrouter => "openrouter",
@@ -121,7 +121,8 @@ impl TextProvider {
             TextProvider::Openai => Some(Provider::Openai),
             TextProvider::Xai => Some(Provider::Xai),
             TextProvider::Gemini => Some(Provider::Gemini),
-            TextProvider::Openrouter | TextProvider::Anthropic | TextProvider::Local => None,
+            TextProvider::Openrouter => Some(Provider::Openrouter),
+            TextProvider::Anthropic | TextProvider::Local => None,
         }
     }
 

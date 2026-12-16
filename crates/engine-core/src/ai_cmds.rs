@@ -247,14 +247,15 @@ impl AiRuntime {
     pub fn load_keys_json(&mut self, text: &str) {
         self.keys.clear();
         let Ok(Value::Object(m)) = serde_json::from_str::<Value>(text) else { return };
+        let usable = |k: &&str| k.len() <= 2048 && !k.chars().any(char::is_control);
         for p in Provider::ALL {
-            if let Some(k) = m.get(p.key()).and_then(Value::as_str) {
+            if let Some(k) = m.get(p.key()).and_then(Value::as_str).filter(usable) {
                 self.set_key(p, k);
             }
         }
-        // The keys only prompt enhancement uses (OpenRouter, Anthropic).
+        // The keys only prompt enhancement uses (Anthropic).
         for p in TextProvider::ALL.into_iter().filter(|p| p.image_provider().is_none()) {
-            if let Some(k) = m.get(p.key()).and_then(Value::as_str).filter(|k| k.len() <= 2048 && !k.chars().any(char::is_control)) {
+            if let Some(k) = m.get(p.key()).and_then(Value::as_str).filter(usable) {
                 self.set_text_key(p, k);
             }
         }
@@ -2498,7 +2499,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set AI API Key",
             menu: &[],
             shortcut: None,
-            params: r##"{"provider":"openai|gemini|xai|meta|bfl|openrouter|anthropic","key":str (empty removes it)} (kept for this session; the app saves it apart from the preferences; openrouter and anthropic are used by prompt enhancement only, openai, xai and gemini by both)"##,
+            params: r##"{"provider":"openai|gemini|xai|meta|bfl|openrouter|anthropic","key":str (empty removes it)} (kept for this session; the app saves it apart from the preferences; anthropic is used by prompt enhancement only, openai, xai, gemini and openrouter by both)"##,
             enabled: always,
             run: set_key,
             journal: false,
