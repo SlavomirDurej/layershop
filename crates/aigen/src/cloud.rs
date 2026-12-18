@@ -393,17 +393,41 @@ pub fn xai_request(model: &Model, job: &Job, key: &str, timeout_seconds: u64) ->
     Ok(Request::post_json(url, body.to_string().into_bytes()).header("Authorization", &format!("Bearer {key}")).timeout(timeout_seconds))
 }
 
-/// The `size` asked of Muse Image for a `width` × `height` selection. It sets the shape of the
-/// picture, not its pixels, and a shape beyond 16:1 is refused.
-pub fn meta_size(width: u32, height: u32) -> (u32, u32) {
+/// The `size` asked of a Meta model for a `width` × `height` selection: Muse Image 2's in
+/// pixels ([`muse_image_2_size`]), else Muse Image's, which sets the shape of the picture and not
+/// its pixels, and refuses a shape beyond 16:1.
+pub fn meta_size(model: &Model, width: u32, height: u32) -> (u32, u32) {
+    if model.is_muse_image_2() {
+        return muse_image_2_size(model, width, height);
+    }
     let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
     let aspect = (w / h).clamp(1.0 / 16.0, 16.0);
     let (w, h) = if aspect >= 1.0 { ((1024.0 * aspect).round() as u32, 1024) } else { (1024, (1024.0 / aspect).round() as u32) };
     render_size(w, h, 1.0, 8)
 }
 
+/// The most pixels Muse Image 2 renders: 4,608,000 in Meta's limits, kept a little under so a
+/// size rounded to multiples of 16 stays inside.
+const MUSE_IMAGE_2_MAX_MP: f64 = 4.5;
+/// The fewest: 262,144 (512 × 512), kept a little over likewise.
+const MUSE_IMAGE_2_MIN_MP: f64 = 0.3;
+
+/// The size Muse Image 2 renders for a `width` × `height` area: its shape, up to 4:1 (Meta's
+/// limit), at about the model's megapixels (0: the area's own), between 0.3 and 4.5
+/// megapixels, edges in multiples of 16. Meta returns this size exactly.
+pub fn muse_image_2_size(model: &Model, width: u32, height: u32) -> (u32, u32) {
+    let own = f64::from(width.max(1)) * f64::from(height.max(1)) / 1e6;
+    let mp = if model.megapixels.is_finite() && model.megapixels > 0.0 { model.megapixels } else { own };
+    // `render_size` keeps a shape near 4:1, Muse Image 2's own limit, but rounding the edges to
+    // 16 can take it just past: the long edge is then cut to four times the short.
+    let (w, h) = render_size(width, height, mp.clamp(MUSE_IMAGE_2_MIN_MP, MUSE_IMAGE_2_MAX_MP), 16);
+    (w.min(h * 4), h.min(w * 4))
+}
+
 /// The request that renders `job` with a Meta image model (Muse Image): OpenAI's images API in
 /// shape, with an edit sent as JSON (`images`, as data URLs). It takes no mask and no seed.
+/// Muse Image 2 is also told the size of an edit (the picture's, which [`crate::source_size`]
+/// made one it renders), and reads the panel's "image 2" as `@Image2`.
 pub fn meta_request(model: &Model, job: &Job, key: &str, timeout_seconds: u64) -> Result<Request> {
     let id = api_model(model)?;
     let key = key_of(model, key)?;
@@ -411,17 +435,27 @@ pub fn meta_request(model: &Model, job: &Job, key: &str, timeout_seconds: u64) -
     let url = match &job.source {
         Some(source) => {
             let (prompt, sent) = pictures(job, source);
-            body["prompt"] = json!(prompt);
+            body["prompt"] = json!(if model.is_muse_image_2() { muse_pictures(&prompt) } else { prompt });
             body["images"] = Value::Array(sent.iter().map(|bytes| json!({"image_url": data_url(bytes)})).collect());
+            if model.is_muse_image_2() {
+                let (w, h) = muse_image_2_size(&Model { megapixels: 0.0, ..model.clone() }, source.width, source.height);
+                body["size"] = json!(format!("{w}x{h}"));
+            }
             META_EDIT_URL
         }
         None => {
-            let (w, h) = meta_size(job.width, job.height);
+            let (w, h) = meta_size(model, job.width, job.height);
             body["size"] = json!(format!("{w}x{h}"));
             META_URL
         }
     };
     Ok(Request::post_json(url, body.to_string().into_bytes()).header("Authorization", &format!("Bearer {key}")).timeout(timeout_seconds))
+}
+
+/// `prompt` with the pictures named as Muse Image 2 reads them: the panel's "image 2" (as a
+/// reference mention is written out, `Luna (image 2)`) becomes `@Image2`.
+fn muse_pictures(prompt: &str) -> String {
+    crate::comfy::name_pictures(prompt, |n| format!("@Image{n}"))
 }
 
 /// The supported aspect ratio closest to a `width` × `height` selection (FLUX 3 Image).
@@ -958,7 +992,7 @@ mod tests {
 
     #[test]
     fn meta_requests_give_muse_image_a_shape_and_its_pictures_as_data_urls() {
-        let m = Model::cloud_presets().into_iter().find(|m| m.provider == Provider::Meta).unwrap();
+        let m = Model::cloud_presets().into_iter().find(|m| m.api_model == "muse-image-1.0").unwrap();
         let r = meta_request(&m, &job(1920, 1080, true), "meta-key", 60).unwrap();
         assert_eq!(r.url, META_URL);
         assert!(r.headers.contains(&("Authorization".into(), "Bearer meta-key".into())));
@@ -970,7 +1004,7 @@ mod tests {
         assert_eq!(b.as_object().unwrap().len(), 6, "{b}");
         // A shape beyond 16:1 is refused: a long strip is asked for at the limit.
         for (w, h) in [(100_000, 10), (10, 100_000), (0, 0), (u32::MAX, 1)] {
-            let (rw, rh) = meta_size(w, h);
+            let (rw, rh) = meta_size(&m, w, h);
             let aspect = f64::from(rw) / f64::from(rh);
             assert!(rw > 0 && rh > 0 && (1.0 / 16.6..=16.6).contains(&aspect), "{w}x{h} -> {rw}x{rh}");
         }
@@ -985,6 +1019,42 @@ mod tests {
         // `mask` is an unsupported parameter: the mask is a second picture.
         let b = body(&meta_request(&m, &edit_job(b"MASK", &[]), "k", 60).unwrap());
         assert!(b["images"][1]["image_url"].as_str().unwrap().ends_with(&b64(b"MASK")) && b["prompt"].as_str().unwrap().contains("second image"));
+    }
+
+    #[test]
+    fn muse_image_2_is_asked_for_pixels_within_its_limits_and_reads_pictures_by_tag() {
+        let m = Model::cloud_presets().into_iter().find(Model::is_muse_image_2).unwrap();
+        let pixels = |(w, h): (u32, u32)| f64::from(w) * f64::from(h);
+        let size_of = |b: &Value| b["size"].as_str().unwrap().split_once('x').map(|(w, h)| (w.parse::<u32>().unwrap(), h.parse::<u32>().unwrap())).unwrap();
+        // A create is asked for the selection's shape at the model's megapixels.
+        let b = body(&meta_request(&m, &job(1920, 1080, false), "k", 60).unwrap());
+        assert_eq!(b["model"], "muse-image-2.0");
+        let (w, h) = size_of(&b);
+        assert!((f64::from(w) / f64::from(h) - 16.0 / 9.0).abs() < 0.03 && (pixels((w, h)) / 1e6 - m.megapixels).abs() < 0.1, "{w}x{h}");
+        // A larger render size gives more pixels than Muse Image 1's single size.
+        let big = Model { megapixels: 4.0, ..m.clone() };
+        let one = Model::cloud(Provider::Meta, "Muse Image", "muse-image-1.0", false);
+        assert!(pixels(meta_size(&big, 1000, 1000)) > pixels(meta_size(&one, 1000, 1000)));
+        // Whatever the selection and setting, the size is within Meta's: 1:4 to 4:1, 262,144 to
+        // 4,608,000 pixels counted in sides rounded up to 16.
+        for mp in [0.0, 0.01, 2.0, 8.0, 16.0, f64::NAN] {
+            for (w, h) in [(100_000, 10), (10, 100_000), (0, 0), (1, 1), (u32::MAX, 1), (20_000, 20_000), (1920, 1080)] {
+                let (rw, rh) = meta_size(&Model { megapixels: mp, ..m.clone() }, w, h);
+                let up = |v: u32| f64::from(v.div_ceil(16) * 16);
+                let aspect = f64::from(rw) / f64::from(rh.max(1));
+                assert!((0.25..=4.0).contains(&aspect) && (262_144.0..=4_608_000.0).contains(&(up(rw) * up(rh))), "{mp} {w}x{h} -> {rw}x{rh}");
+            }
+        }
+        // An edit is told its picture's size, and the panel's "image 2" is Muse Image 2's @Image2.
+        let mut edit = edit_job(b"", &[b"SHIRT"]);
+        edit.prompt = "Luna (image 2) wears the shirt of IMAGE 3; images stay".into();
+        let b = body(&meta_request(&m, &edit, "k", 60).unwrap());
+        assert_eq!(size_of(&b), (1024, 768));
+        assert_eq!(b["prompt"], "Luna (@Image2) wears the shirt of @Image3; images stay");
+        assert_eq!(b["images"].as_array().unwrap().len(), 2);
+        // Muse Image 1 is sent the prompt as typed and no size for an edit.
+        let b = body(&meta_request(&one, &edit, "k", 60).unwrap());
+        assert!(b["prompt"].as_str().unwrap().contains("(image 2)") && b.get("size").is_none());
     }
 
     #[test]

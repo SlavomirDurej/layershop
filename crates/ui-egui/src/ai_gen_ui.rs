@@ -1654,10 +1654,11 @@ enum RenderSizes {
     Named(&'static [&'static str]),
 }
 
-/// The render sizes `model` can be set to; None for one with a single size (Muse Image).
+/// The render sizes `model` can be set to; None for one with a single size (Muse Image 1).
 fn render_sizes(model: &Model) -> Option<RenderSizes> {
     match model.provider {
         Provider::Comfy | Provider::Openai => Some(RenderSizes::Megapixels),
+        Provider::Meta if model.is_muse_image_2() => Some(RenderSizes::Megapixels),
         Provider::Gemini | Provider::Bfl => Some(RenderSizes::Named(&["1K", "2K", "4K"])),
         Provider::Xai => Some(RenderSizes::Named(&["1K", "2K"])),
         Provider::Meta => None,
@@ -2607,7 +2608,7 @@ fn render_size(model: &Model, w: u32, h: u32) -> (u32, u32) {
         Provider::Openai => cloud::openai_size(model, w, h),
         Provider::Gemini => cloud::gemini_ratio(model, w, h),
         Provider::Xai => cloud::xai_ratio(w, h),
-        Provider::Meta => cloud::meta_size(w, h),
+        Provider::Meta => cloud::meta_size(model, w, h),
         Provider::Bfl => cloud::bfl_ratio(w, h),
     }
 }
@@ -4515,7 +4516,7 @@ fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&
             let example = match provider {
                 Provider::Openai => "gpt-image-2.6-sunburst",
                 Provider::Xai => "grok-imagine-image-2.0",
-                Provider::Meta => "muse-image-1.0",
+                Provider::Meta => "muse-image-2.0",
                 Provider::Bfl => "flux-3-image",
                 Provider::Gemini | Provider::Comfy => "gemini-3-pro-image-preview",
             };
@@ -4532,7 +4533,12 @@ fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&
                     choice_row(ui, m, "quality", "Quality", &["auto", "low", "medium"]);
                     choice_row(ui, m, "imageSize", "Image size", &["1K", "2K"]);
                 }
-                // Muse Image has one quality and one size: the request only gives it a shape.
+                // Muse Image 2 renders the size it is asked for; Muse Image 1 has one quality and
+                // one size, and the request only gives it a shape.
+                Provider::Meta if Model { provider, api_model: text_of(m, "apiModel"), ..Model::default() }.is_muse_image_2() => {
+                    group(ui, "Output");
+                    number_row(ui, m, "megapixels", "Render size (MP)", 0.0..=4.5, false, "About this many megapixels in the selection's shape, up to 4.5. 0 follows the selection");
+                }
                 Provider::Meta => {}
                 Provider::Gemini | Provider::Bfl | Provider::Comfy => {
                     group(ui, "Output");

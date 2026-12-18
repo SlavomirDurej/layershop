@@ -718,6 +718,8 @@ pub const MAX_REFERENCES: usize = 15;
 pub const DEFAULT_REFERENCES: usize = 3;
 /// Nano Banana 3's: fourteen pictures in all, less the one it edits and its mask.
 const NANO_BANANA_3_REFERENCES: usize = 12;
+/// Muse Image 2's: ten pictures in all, less the one it edits.
+const MUSE_IMAGE_2_REFERENCES: usize = 9;
 
 /// The most LoRAs one generation stacks (`ai.generate`'s `loras`, the panel's Advanced rows).
 pub const MAX_LORAS: usize = 5;
@@ -965,6 +967,13 @@ impl Model {
         self.provider == Provider::Gemini && self.api_model.trim().starts_with("gemini-nano-banana-3")
     }
 
+    /// Meta's Muse Image 2 (`muse-image-2.0`): renders the pixel size it is asked for (Muse
+    /// Image 1 takes only a shape from it), in shapes up to 4:1, and takes nine references,
+    /// which its prompt calls `@Image2`, `@Image3`, … ([`crate::cloud::meta_request`]).
+    pub fn is_muse_image_2(&self) -> bool {
+        self.provider == Provider::Meta && self.api_model.trim().starts_with("muse-image-2")
+    }
+
     /// Can return an animated GIF ([`crate::Job::animation`]): OpenAI's GPT Image 2.6 models.
     pub fn can_animate(&self) -> bool {
         self.provider == Provider::Openai && self.api_model.trim().starts_with("gpt-image-2.6")
@@ -994,12 +1003,15 @@ impl Model {
     }
 
     /// How many reference pictures an edit with this model takes ([`MAX_REFERENCES`] at most).
-    /// Nano Banana 3 takes 14 pictures in all: the one it edits, its mask and twelve more.
+    /// Nano Banana 3 takes 14 pictures in all: the one it edits, its mask and twelve more;
+    /// Muse Image 2 ten: the one it edits and nine more.
     pub fn max_references(&self) -> usize {
         if self.provider.is_local() {
             self.family.max_references()
         } else if self.is_nano_banana_3() {
             NANO_BANANA_3_REFERENCES
+        } else if self.is_muse_image_2() {
+            MUSE_IMAGE_2_REFERENCES
         } else {
             DEFAULT_REFERENCES
         }
@@ -1028,6 +1040,8 @@ impl Model {
             Model::cloud(Provider::Gemini, "Nano Banana Pro", "gemini-3-pro-image-preview", false),
             Model::cloud(Provider::Gemini, "Nano Banana 2", "gemini-3.1-flash-image-preview", false),
             Model::cloud(Provider::Xai, "Grok Imagine Image 2.0", "grok-imagine-image-2.0", false),
+            // About two megapixels: the size the default models were compared at (1920 × 1080).
+            Model { megapixels: 2.0, ..Model::cloud(Provider::Meta, "Muse Image 2", "muse-image-2.0", false) },
             Model::cloud(Provider::Meta, "Muse Image", "muse-image-1.0", false),
             Model::cloud(Provider::Bfl, "FLUX 3 Image", "flux-3-image", false),
         ]
@@ -1063,7 +1077,10 @@ impl Model {
             cloud("Grok Imagine Image 2.0"),
             cloud("Nano Banana 2"),
             cloud("FLUX 3 Image"),
-            cloud("Muse Image"),
+            // In place of Muse Image since 2026-12-18: newer, renders the size it is asked for, and
+            // takes nine references; tried against the live API that day. Muse Image stays under
+            // Add Model.
+            cloud("Muse Image 2"),
             cloud("Nano Banana Pro"),
             Some(local(Family::QwenImage21, "Qwen Image 2.1")),
             Some(Model { unet: "krea2_turbo_int8_convrot.safetensors".into(), ..local(Family::Krea2, "Krea 2 Turbo") }),
@@ -1116,7 +1133,7 @@ impl Model {
     /// after the ones it does, among its own kind.
     pub fn rank(&self) -> usize {
         /// Model ids by their beginning: `gemini-3.1-flash-image` is also its `-preview`.
-        const CLOUD: [&str; 15] = [
+        const CLOUD: [&str; 16] = [
             // Released 2026-11-04, after that board: ahead of 2.5, which it follows.
             "gpt-image-2.6-sunburst",
             "gpt-image-2.6-flare",
@@ -1129,6 +1146,8 @@ impl Model {
             "grok-imagine-image-2",
             "gemini-3.1-flash-image",
             "flux-3",
+            // Released 2026-12-16, after that board: ahead of Muse Image 1, which it follows.
+            "muse-image-2",
             "muse-image",
             "gpt-image-1.5",
             "gemini-3-pro-image",
@@ -1389,7 +1408,11 @@ mod tests {
         assert!(edit.can_edit() && !edit.can_generate() && !edit.can_inpaint() && edit.max_references() == 2);
         // Cloud models are sent the picture and the instruction; Nano Banana 3 takes more references.
         assert!(Model::cloud_presets().iter().all(|m| m.can_edit() && m.max_references() >= DEFAULT_REFERENCES && m.max_references() <= MAX_REFERENCES));
-        assert!(Model::cloud_presets().iter().filter(|m| !m.is_nano_banana_3()).all(|m| m.max_references() == DEFAULT_REFERENCES));
+        assert!(Model::cloud_presets().iter().filter(|m| !m.is_nano_banana_3() && !m.is_muse_image_2()).all(|m| m.max_references() == DEFAULT_REFERENCES));
+        // Muse Image 2 takes more than Muse Image 1, which isn't it.
+        let muse = |id: &str| Model::cloud(Provider::Meta, "Muse", id, false);
+        assert!(muse("muse-image-2.0").max_references() > muse("muse-image-1.0").max_references());
+        assert!(!muse("muse-image-1.0").is_muse_image_2() && !Model::cloud(Provider::Openai, "x", "muse-image-2.0", false).is_muse_image_2());
         // Ming Image generates and edits, at its reference size, and can render transparency.
         let ming = Family::MingImage.preset();
         assert!(ming.can_generate() && ming.can_edit() && !ming.can_inpaint() && ming.alpha);
@@ -1457,7 +1480,7 @@ mod tests {
                 "grok-imagine-image-2-0",
                 "nano-banana-2",
                 "flux-3-image",
-                "muse-image",
+                "muse-image-2",
                 "nano-banana-pro",
                 "qwen-image-2-1",
                 "krea-2-turbo",
@@ -1519,7 +1542,7 @@ mod tests {
         let offered: Vec<String> = Model::cloud_presets().into_iter().map(|m| m.api_model).collect();
         assert!(offered.contains(&"gemini-nano-banana-2.1".to_string()) && offered.contains(&"gpt-image-2".to_string()));
         assert!(!s.models.iter().any(|m| m.api_model == "gemini-nano-banana-2.1" || m.api_model == "gpt-image-2"));
-        for id in ["grok-imagine-image-2.0", "muse-image-1.0", "flux-3-image"] {
+        for id in ["grok-imagine-image-2.0", "muse-image-2.0", "muse-image-1.0", "flux-3-image"] {
             assert!(offered.contains(&id.to_string()), "{id}");
         }
         // Every provider has a key of its own, a label, and but for the local one an environment variable.
@@ -1564,6 +1587,7 @@ mod tests {
         assert!(
             cloud("x", "").rank() > cloud("x", "grok-imagine-image").rank()
                 && cloud("x", "gemini-3.1-flash-image").rank() == cloud("x", "gemini-3.1-flash-image-preview").rank()
+                && cloud("x", "muse-image-2.0").rank() < cloud("x", "muse-image-1.0").rank()
         );
         // Settings saved before these switches existed show both kinds.
         let old: Settings = serde_json::from_str(r#"{"models":[]}"#).unwrap();

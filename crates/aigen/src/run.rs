@@ -139,6 +139,8 @@ pub fn source_size(model: &Model, width: u32, height: u32) -> (u32, u32) {
     match model.provider {
         Provider::Comfy => render_size(width, height, model.family.source_megapixels(model.megapixels), model.family.size_multiple()),
         Provider::Openai => cloud::openai_size(model, width, height),
+        // Muse Image 2 renders the size it is asked for, an edit its picture's: send that.
+        Provider::Meta if model.is_muse_image_2() => cloud::muse_image_2_size(model, width, height),
         // These answer in the shape of the image they are given: send about what they render.
         Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl => {
             let size = render_size(width, height, if model.image_size.trim() == "1K" { 1.0 } else { 4.0 }, 8);
@@ -242,7 +244,7 @@ pub fn generate(transport: &dyn Transport, settings: &Settings, model: &Model, k
                 }
                 (None, Provider::Openai) => (cloud::openai_request(model, job, key, timeout)?, cloud::openai_job_size(model, job)),
                 (_, Provider::Xai) => (cloud::xai_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
-                (_, Provider::Meta) => (cloud::meta_request(model, job, key, timeout)?, given.unwrap_or_else(|| cloud::meta_size(job.width, job.height))),
+                (_, Provider::Meta) => (cloud::meta_request(model, job, key, timeout)?, given.unwrap_or_else(|| cloud::meta_size(model, job.width, job.height))),
                 (_, _) if model.is_nano_banana_3() => (cloud::nano_banana_3_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
                 (_, _) => (cloud::gemini_request(model, job, key, timeout)?, given.unwrap_or((job.width, job.height))),
             };

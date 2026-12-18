@@ -1924,7 +1924,9 @@ fn a_new_installation_lists_the_recommended_models_and_a_scan_points_them_at_the
 #[test]
 fn the_newer_cloud_providers_take_a_key_and_are_drawn_sized_and_priced() {
     let mut app = app();
-    for m in Model::cloud_presets().into_iter().filter(|m| matches!(m.provider, Provider::Xai | Provider::Meta | Provider::Bfl)) {
+    // The first of each provider's presets: Meta's is Muse Image 2.
+    for provider in [Provider::Xai, Provider::Meta, Provider::Bfl] {
+        let m = Model::cloud_presets().into_iter().find(|m| m.provider == provider).unwrap();
         add_model(&mut app, Model { id: m.provider.key().into(), ..m });
     }
     let by = |app: &PhotocraftApp, id: &str| app.session.prefs().integrations.ai.models.iter().find(|m| m.id == id).cloned().unwrap();
@@ -3478,7 +3480,9 @@ fn the_panels_size_is_the_models_render_size() {
     assert_eq!(serde_json::to_value(&app.session.prefs().integrations.ai.models).unwrap(), serde_json::to_value(&kept).unwrap());
 
     assert!(render_sizes(&model(&app, "z")).is_some() && render_sizes(&model(&app, "gemini")).is_some());
+    // Muse Image 1 has one size; Muse Image 2 is set in megapixels like OpenAI's models.
     assert!(render_sizes(&Model::cloud(Provider::Meta, "Muse", "muse-image-1.0", false)).is_none());
+    assert!(matches!(render_sizes(&Model::cloud(Provider::Meta, "Muse 2", "muse-image-2.0", false)), Some(RenderSizes::Megapixels)));
 }
 
 /// The Frames row drops its labels as the panel narrows, Time's first and Frames' last, and

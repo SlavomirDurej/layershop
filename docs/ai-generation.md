@@ -1028,7 +1028,7 @@ ones follow as that comparison left them (our own judgement: the board ranks one
 | Grok Imagine Image 2.0 | xAI | quality auto, 1K |
 | Nano Banana 2 (`gemini-3.1-flash-image-preview`) | Google Gemini | 1K |
 | FLUX 3 Image | Black Forest Labs | 1K |
-| Muse Image | Meta | (none to set) |
+| Muse Image 2 | Meta | 2 MP |
 | Nano Banana Pro (`gemini-3-pro-image-preview`) | Google Gemini | 1K |
 | Qwen Image 2.1 | local | 25 steps, CFG 1, 1 MP |
 | Krea 2 Turbo | local | 8 steps, CFG 1, 1 MP |
@@ -1434,7 +1434,7 @@ output is the mask. `%denoise%` is a restyle's Strength (1 for text to image and
 | OpenAI | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare` (2026-11-04; also animated GIFs, see *Animate (GIF)*), `gpt-image-2.5-sunburst` (most capable), `gpt-image-2.5-flare` (fast), `gpt-image-2`: any size. The deprecated `gpt-image-1.5` / `gpt-image-1` still work, with three fixed sizes | from the selection's shape and Render size (MP) |
 | Google Gemini | `gemini-nano-banana-3` (Nano Banana 3, 2026-12-08; also 1:4, 4:1, 1:8 and 8:1), `gemini-nano-banana-2.1` (Nano Banana 2.1), `gemini-3-pro-image-preview` (Nano Banana Pro), `gemini-3.1-flash-image-preview` (Nano Banana 2) | the closest supported aspect ratio at 1K / 2K / 4K |
 | xAI | `grok-imagine-image-2.0` (Grok Imagine Image 2.0); quality auto / low / medium | the closest supported aspect ratio at 1K / 2K |
-| Meta | `muse-image-1.0` (Muse Image) | the selection's shape (up to 16:1); the model decides the pixels |
+| Meta | `muse-image-2.0` (Muse Image 2, 2026-12-16), `muse-image-1.0` (Muse Image) | Muse Image 2: from the selection's shape (up to 4:1) and Render size (MP), 0.3 to 4.5 MP, edges in multiples of 16. Muse Image: the selection's shape (up to 16:1); the model decides the pixels |
 | Black Forest Labs | `flux-3-image` (FLUX 3 Image). The model id is the endpoint, so `flux-2-pro`, `flux-2-max`, `flux-kontext-pro` … work too | FLUX 3: the closest supported aspect ratio at 1K / 2K / 4K. Older endpoints: pixels, about 1 MP |
 
 Each provider has one key, on the **API Keys** page (`XAI_API_KEY`, `META_API_KEY` and
@@ -1451,7 +1451,7 @@ Each provider has one key, on the **API Keys** page (`XAI_API_KEY`, `META_API_KE
   that region, as Gemini is; the layer's mask hides whatever else they changed.
 - **Cost.** xAI's answer says what the request cost and Black Forest Labs' how many credits
   it used (one cent each); the cost icon in the status bar shows that as *Last image $…*. Muse
-  Image is a flat $0.01 an image, shown as *Cost $0.010*.
+  Image and Muse Image 2 are a flat $0.01 an image, shown as *Cost $0.010*.
 
 These were added from the providers' documentation on 2026-10-13 and then run against the live
 APIs from the app (text to image, one model each). They are among the recommended models.
@@ -1463,6 +1463,17 @@ prefer the look of their pictures. Nano Banana 2.1 (released 2026-10-06) is offe
 recommended models: it has not been through the comparison, and Google documents it for the
 Interactions API only. PhotoCraft calls the Gemini models through `generateContent`, which
 Google says stays supported; if 2.1 answers that it is not available there, the error says so.
+
+**Muse Image 2** (`muse-image-2.0`, released 2026-12-16) was added from Meta's documentation of
+that day and run against the live API on 2026-12-18 (a creation, and an edit with one reference).
+A new installation lists it among the recommended models in place of Muse Image, which stays
+under Add Model; **Restore Defaults** adds it to an existing list. It uses the same key and endpoints. Unlike Muse Image it
+renders the pixels it is asked for: a creation is sent the selection's shape at the model's Render
+size (2 MP unless changed; Meta allows 1:4 to 4:1 and 262,144 to 4,608,000 pixels), and an edit
+is sent at that size and told it, so the answer comes back in the picture's shape. It takes nine
+references, ten pictures in all; its prompt names them `@Image1`, `@Image2`, …, so a prompt's
+"image 2" (and a mention written out as `Luna (image 2)`) is sent as `@Image2`. Like Muse Image it
+takes no seed, mask or transparent background.
 
 **Nano Banana 3** (`gemini-nano-banana-3`, released 2026-12-08) is offered the same way, and is
 called through Google's **Interactions API** (`POST v1beta/interactions`, `Api-Revision:

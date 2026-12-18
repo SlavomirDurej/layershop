@@ -301,6 +301,12 @@ fn minimax_negative(g: &mut Graph, model: &Model, clip: &Link, vae: &Link, job: 
 /// panel's "image 2" (as a reference mention is written out, `Luna (image 2)`) becomes
 /// `<Picture 2>`. "images", "image2" and a number run into letters are left alone.
 fn minimax_pictures(prompt: &str) -> String {
+    name_pictures(prompt, |n| format!("<Picture {n}>"))
+}
+
+/// `prompt` with each "image N" of the panel's (any case, a word of its own, N of one to three
+/// digits) written as `name(N)` gives it.
+pub(crate) fn name_pictures(prompt: &str, name: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(prompt.len() + 16);
     let mut rest = prompt;
     let mut after_word = false;
@@ -311,9 +317,7 @@ fn minimax_pictures(prompt: &str) -> String {
             let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
             let ends = tail[digits..].chars().next().is_none_or(|c| !c.is_alphanumeric());
             if digits > 0 && digits <= 3 && ends {
-                out.push_str("<Picture ");
-                out.push_str(&tail[..digits]);
-                out.push('>');
+                out.push_str(&name(&tail[..digits]));
                 rest = &tail[digits..];
                 after_word = true;
                 continue;
