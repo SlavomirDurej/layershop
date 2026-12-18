@@ -1108,3 +1108,22 @@ fn the_wheel_over_the_wizard_scrolls_its_list_and_not_the_canvas() {
     assert!(after < first - 20.0, "the model list scrolls: {first} to {after}");
     assert_eq!(view(&h), shown, "the canvas under the wizard stays where it was");
 }
+
+#[test]
+fn ill_set_it_up_myself_ends_the_offers_and_opens_the_engine_page() {
+    let (mut app, _dir) = app(demo::Scale::Small);
+    open(&mut app);
+    assert!(app.ui.ai_setup.open && !set_up(&app));
+    set_up_myself(&mut app);
+    assert!(app.session.prefs().integrations.ai.setup_manual);
+    assert!(!app.ui.ai_setup.open && set_up(&app), "closed, and local AI is taken as set up");
+    let f = crate::prefs_ui::generative_ai_snapshot(&mut app).expect("Preferences is open");
+    assert_eq!(f[crate::ai_gen_ui::PAGE], "server", "where the user's ComfyUI is connected");
+    // Never offered at a start, not even to continue a setup.
+    let (mut fresh, _dir2) = self::app(demo::Scale::Small);
+    fresh.run("prefs.set", json!({"path": "integrations.ai.setupManual", "value": true})).unwrap();
+    offer_at_first_launch(&mut fresh);
+    assert!(!fresh.ui.ai_setup.open);
+    // The wizard still opens when asked for.
+    assert!(menu(&mut fresh, OPEN, &json!({})).is_some_and(|r| r.is_ok()) && fresh.ui.ai_setup.open);
+}

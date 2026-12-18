@@ -290,11 +290,30 @@ pub fn progress_line(app: &PhotocraftApp) -> Option<(f32, String)> {
 }
 
 /// Has local AI been set up: by the wizard, by hand in the Preferences, or simply by a ComfyUI
-/// the user starts themselves, which a local generation in this session has shown to work?
+/// the user starts themselves, which a local generation in this session has shown to work? Or
+/// does the user set it up themselves ("I'll Set It Up Myself"), so it isn't offered?
 pub fn set_up(app: &PhotocraftApp) -> bool {
     let ai = &app.session.prefs().integrations.ai;
     let launch = !ai.comfy_launch.python.trim().is_empty() && !ai.comfy_launch.folder.trim().is_empty();
-    launch || ai.comfy_autostart || app.ui.ai_setup.local_worked || app.ui.ai_setup.status.as_ref().is_some_and(|s| text(s, "/state") == "done")
+    ai.setup_manual
+        || launch
+        || ai.comfy_autostart
+        || app.ui.ai_setup.local_worked
+        || app.ui.ai_setup.status.as_ref().is_some_and(|s| text(s, "/state") == "done")
+}
+
+/// "I'll Set It Up Myself": the setup wizard isn't offered any more (`integrations.ai.setupManual`),
+/// it closes, and Preferences › Generative AI › Engine opens, where the user's ComfyUI is
+/// connected. File › Set Up Local AI… still opens the wizard.
+pub fn set_up_myself(app: &mut PhotocraftApp) {
+    if let Err(e) = app.session.execute("prefs.set", json!({"path": "integrations.ai.setupManual", "value": true})) {
+        crate::dialogs::alerts::alert(app, e.to_string());
+        return;
+    }
+    app.ui.ai_setup.open = false;
+    crate::ai_gen_ui::open_generative_ai(app, |f| {
+        f.insert(crate::ai_gen_ui::PAGE.into(), json!("server"));
+    });
 }
 
 fn refresh_status(app: &mut PhotocraftApp) {
@@ -452,9 +471,11 @@ pub fn offer_at_first_launch(app: &mut PhotocraftApp) {
     refresh_status(app);
     let status = app.ui.ai_setup.status.clone().unwrap_or(Value::Null);
     let offered = status.pointer("/record/offered").and_then(Value::as_bool).unwrap_or(true);
-    // Interrupted last time: offered again, so it can be continued.
+    // Interrupted last time: offered again, so it can be continued; unless the user sets up
+    // local AI themselves.
     let interrupted = matches!(text(&status, "/state"), "interrupted" | "paused" | "failed");
-    if interrupted || (!offered && !set_up(app)) {
+    let myself = app.session.prefs().integrations.ai.setup_manual;
+    if !myself && (interrupted || (!offered && !set_up(app))) {
         open(app);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -2666,6 +2687,10 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 if r.on_hover_text(tr("Skip local models: add an API key for OpenAI, Google, xAI, Meta or Black Forest Labs instead")).clicked() {
                     app.ui.ai_setup.open = false;
                     crate::ai_gen_ui::open_api_keys(app);
+                }
+                let r = widgets::secondary_button(ui, tr("I'll Set It Up Myself"), 0.0);
+                if r.on_hover_text(tr("Don't offer this setup again: connect your own ComfyUI in Preferences › Generative AI › Engine. File › Set Up Local AI… still opens it")).clicked() {
+                    set_up_myself(app);
                 }
             }
             Page::Location if existing => {

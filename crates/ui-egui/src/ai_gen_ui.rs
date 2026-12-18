@@ -784,6 +784,7 @@ enum Lead {
     Keys,
     Manage,
     Again,
+    Myself,
 }
 
 /// The panel when no model can run for the task in front: why, and the way to one. While the
@@ -824,8 +825,11 @@ fn nothing_ready(app: &mut PhotocraftApp, ui: &mut egui::Ui, changing: bool, roo
         Local::NotSetUp if !keys => setup.then_some((Lead::SetUp, true)).into_iter().chain([(Lead::Keys, !setup)]).collect(),
         _ => [(Lead::Manage, false)].into_iter().chain((setup && local == Local::NotSetUp).then_some((Lead::SetUp, false))).collect(),
     };
-    // Last: the wizard from its first screen, whatever the last setup chose.
-    if setup && local != Local::Installing {
+    // Last: the wizard from its first screen, whatever the last setup chose; or, before any
+    // setup, the way to stop it being offered.
+    if setup && local == Local::NotSetUp {
+        leads.push((Lead::Myself, false));
+    } else if setup && local != Local::Installing {
         leads.push((Lead::Again, false));
     }
     let label = |lead: Lead| match lead {
@@ -834,6 +838,7 @@ fn nothing_ready(app: &mut PhotocraftApp, ui: &mut egui::Ui, changing: bool, roo
         Lead::Keys => tr("Add an API Key…"),
         Lead::Manage => tr("Manage Models…"),
         Lead::Again => tr("Run Setup Wizard Again…"),
+        Lead::Myself => tr("I'll Set It Up Myself"),
     };
     // Centred: as tall as it was last frame, so the space above it is known before it is drawn.
     let height_id = ui.scope_id().with("ai-gen-nothing-ready-height");
@@ -883,6 +888,7 @@ fn nothing_ready(app: &mut PhotocraftApp, ui: &mut egui::Ui, changing: bool, roo
         Some(Lead::Progress) => crate::ai_setup_ui::show_progress(app),
         Some(Lead::SetUp) => crate::ai_setup_ui::open(app),
         Some(Lead::Again) => crate::ai_setup_ui::restart(app),
+        Some(Lead::Myself) => crate::ai_setup_ui::set_up_myself(app),
         Some(Lead::Keys) => {
             open_api_keys(app);
         }
@@ -2668,7 +2674,7 @@ const STATUS: &str = "__aiStatus";
 const ACTION: &str = "__aiAction";
 /// The page of the section in view, what the Manage Models list is narrowed to ([`Filter`]), and
 /// that the page already tried to read the server.
-const PAGE: &str = "__aiPage";
+pub(crate) const PAGE: &str = "__aiPage";
 const FILTER: &str = "__aiFilter";
 /// The model (its index) whose Reset to Defaults waits for the user to confirm it.
 const RESET: &str = "__aiReset";
@@ -3413,6 +3419,16 @@ fn server_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
     let managed = setup.get("managed").and_then(Value::as_bool) == Some(true);
     if setup.get("available").and_then(Value::as_bool) == Some(true) {
         engine_card(ui, &setup, f, width);
+        // "I'll Set It Up Myself" (the wizard's and the AI Gen panel's), and the way back: only
+        // where it means something, before a setup of the app's own or once it is ticked.
+        let mut myself = ai.get("setupManual").and_then(Value::as_bool).unwrap_or(false);
+        if myself || setup.get("installed").and_then(Value::as_bool) != Some(true) {
+            ui.add_space(6.0);
+            widgets::checkbox(ui, &mut myself, tr("I set up local AI myself")).on_hover_text(tr(
+                "Ticked, the AI Gen panel doesn't offer the setup wizard and takes your ComfyUI, connected below, as set up. File › Set Up Local AI… still opens the wizard",
+            ));
+            ai.insert("setupManual".into(), json!(myself));
+        }
         ui.add_space(14.0);
     }
     widgets::section_label(ui, tr("Connection"));

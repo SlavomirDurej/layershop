@@ -507,7 +507,7 @@ pub(super) fn page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<S
     widgets::hairline(ui);
     ui.add_space(12.0);
     match tab.as_str() {
-        "local" => local_tab(ui, &mut s, f, width),
+        "local" => local_tab(ui, &mut s, f, ai.get("setupManual").and_then(Value::as_bool) == Some(true), width),
         "settings" => settings_tab(ui, &mut s, f, width),
         _ => cloud_tab(ui, &mut s, f, width),
     }
@@ -541,7 +541,7 @@ pub(super) fn wrapped(ui: &mut egui::Ui, text: &str, color: egui::Color32, size:
 /// Local Models: the text models the local engine can enhance with, one row each. Its radio
 /// button chooses it (and local enhancement: one choice across this tab and Cloud Models); then
 /// what it is for, its size, and Installed, or Install (the Local AI setup's downloader).
-fn local_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Value>, width: f32) {
+fn local_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Value>, manual: bool, width: f32) {
     let t = Tokens::get(ui.ctx());
     wrapped(
         ui,
@@ -641,7 +641,10 @@ fn local_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
         ui.add_space(6.0);
     }
     own_model_row(ui, s, f, chosen.as_deref(), width);
-    if !set_up {
+    if !set_up && manual {
+        // The user's own ComfyUI: Install needs the setup's folders, so the files are theirs to add.
+        wrapped(ui, tr("You set up local AI yourself: put a model's file in your ComfyUI's text_encoders folder, or choose Another model."), t.text_faint, 11.5, width);
+    } else if !set_up {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Local AI isn't set up yet: its setup installs the engine that runs these models.")).color(t.warning).size(11.5));

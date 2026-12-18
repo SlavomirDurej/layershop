@@ -1211,6 +1211,9 @@ pub struct Settings {
     pub comfy_autostart: bool,
     /// How to start it (see [`crate::launch`]).
     pub comfy_launch: crate::launch::Launch,
+    /// The user sets up local AI themselves (their own ComfyUI, their own models): the app
+    /// doesn't offer its setup wizard, and takes local models as set up.
+    pub setup_manual: bool,
     /// Give up on a generation after this long.
     pub timeout_seconds: u32,
     /// Offer cloud models in the AI Gen panel's model lists.
@@ -1244,6 +1247,7 @@ impl Settings {
             comfy_url: "http://127.0.0.1:8188".into(),
             comfy_autostart: false,
             comfy_launch: Default::default(),
+            setup_manual: false,
             timeout_seconds: 600,
             show_cloud: true,
             show_local: true,

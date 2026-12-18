@@ -797,6 +797,14 @@ up; and by itself, once, on the first launch after installing (`--setup-ai` on t
 opens it at any launch; an app started with `--control` is not asked). It is a window, not a
 dialog: the editor stays usable beside it.
 
+**I'll Set It Up Myself**, on the wizard's first screen and in the AI Gen panel when no model is
+ready, is for someone who runs their own ComfyUI and models: the wizard closes, Preferences ›
+Generative AI › Engine opens (to connect that ComfyUI), and the app stops offering the setup.
+The panel then takes local models as set up and lists them; a ComfyUI that doesn't answer is
+said when a model is used. Nothing opens by itself at a start any more, not even to continue an
+interrupted setup. File › Set Up Local AI… still opens the wizard, and unticking **I set up
+local AI myself** on the Engine page brings the offers back (`integrations.ai.setupManual`).
+
 | Step | Shows | Changes anything? |
 |---|---|---|
 | 1. Your PC | Windows version, graphics card and its memory, driver, free space, an existing ComfyUI, whether the download servers answer | No |
