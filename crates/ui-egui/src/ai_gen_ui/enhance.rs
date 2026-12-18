@@ -9,7 +9,7 @@
 //! its id ([`super::AiGenUi::enhance_job`]) and puts the answer in the prompt box.
 
 use egui::{RichText, vec2};
-use photocraft_aigen::enhance::{DEFAULT_INSTRUCTIONS, MAX_TIMEOUT, MAX_WORDS, MIN_TIMEOUT, MIN_WORDS, local};
+use photocraft_aigen::enhance::{DEFAULT_INSTRUCTIONS, MAX_SAVED, MAX_SAVED_NAME, MAX_TIMEOUT, MAX_WORDS, MIN_TIMEOUT, MIN_WORDS, Sampling, SavedInstructions, local};
 use photocraft_aigen::{EnhanceSettings, TextProvider};
 use photocraft_doc::GenerationMode;
 use photocraft_engine::jobs::{JobEvent, JobInfo, JobOutcome};
@@ -409,6 +409,13 @@ const INSTALL: &str = "enhanceInstall:";
 const STOP_INSTALL: &str = "enhanceStopInstall";
 /// The page's action that keeps the edited instructions at once (Save).
 pub(super) const SAVE_INSTRUCTIONS: &str = "enhanceSaveInstructions";
+/// The page's action that keeps the saved sets of instructions at once (Save As, Delete).
+pub(super) const SAVE_SETS: &str = "enhanceSaveSets";
+/// Dialog fields: the saved set chosen in Saved, the name typed to Save As, and why the last
+/// Save As kept nothing.
+const SAVED_PICK: &str = "__aiEnhanceSavedPick";
+const SAVE_NAME: &str = "__aiEnhanceSaveName";
+const SAVE_NAME_NOTE: &str = "__aiEnhanceSaveNameNote";
 /// The page's tabs: (key, title).
 const TABS: [(&str, &str); 3] = [("local", "Local Models"), ("cloud", "Cloud Models"), ("settings", "Settings")];
 /// Height of a service's row in Cloud Models, and the width of its name and key columns.
@@ -633,6 +640,7 @@ fn local_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
         });
         ui.add_space(6.0);
     }
+    own_model_row(ui, s, f, chosen.as_deref(), width);
     if !set_up {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -647,6 +655,79 @@ fn local_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
     if let Some(a) = action {
         f.insert(ACTION.into(), json!(a));
     }
+}
+
+/// The text models of the user's own: the files in the engine's `text_encoders` folders that the
+/// loader lists, but for the ones offered above.
+fn own_files(f: &Map<String, Value>) -> Vec<String> {
+    let mut files: Vec<String> = super::folders::files_of(f)
+        .get(local::FOLDER)
+        .into_iter()
+        .flatten()
+        .filter(|n| local::is_choosable(n) && !local::MODELS.iter().any(|m| m.file == n.as_str()))
+        .cloned()
+        .collect();
+    files.sort_by_key(|n| n.to_lowercase());
+    files
+}
+
+/// Local Models' last row: another text model already on this computer, chosen from the files in
+/// the `text_encoders` folders. Its radio button chooses it (the first file, until one is
+/// picked), the dropdown which file.
+fn own_model_row(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &Map<String, Value>, chosen: Option<&str>, width: f32) {
+    let t = Tokens::get(ui.ctx());
+    let files = own_files(f);
+    let own = chosen.and_then(local::writer).filter(|w| !w.offered);
+    let on = own.is_some();
+    let listed = f.get(super::folders::LISTING).is_some();
+    let stroke = if on { egui::Stroke::new(1.5, t.accent) } else { egui::Stroke::new(1.0, t.card_border) };
+    egui::Frame::new().fill(t.card).stroke(stroke).corner_radius(t.radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        ui.set_width(width - 22.0);
+        ui.horizontal(|ui| {
+            ui.set_min_height(ROW_HEIGHT);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.allocate_ui_with_layout(vec2(NAME_WIDTH, ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(NAME_WIDTH);
+                let first = own.as_ref().map(|w| w.file.clone()).or_else(|| files.first().cloned());
+                let r = ui.add_enabled_ui(first.is_some(), |ui| radio(ui, on, tr("Another model"))).inner;
+                let r = r.on_hover_text(tr("A text model of your own, from your models' text_encoders folder"));
+                if r.clicked()
+                    && let Some(file) = first
+                {
+                    s.provider = TextProvider::Local;
+                    s.models.insert(TextProvider::Local.key().into(), local::own_id(&file));
+                }
+            });
+            if files.is_empty() {
+                let note = if listed { tr("No other text models in your text_encoders folders.") } else { tr("Reading your models folders…") };
+                ui.label(RichText::new(note).color(t.text_faint).size(11.5));
+            } else {
+                let mut file = own.as_ref().map(|w| w.file.clone()).unwrap_or_else(|| files[0].clone());
+                // One no longer there stays shown (and is said to be gone, below).
+                let mut values = files.clone();
+                if !values.contains(&file) {
+                    values.insert(0, file.clone());
+                }
+                let options: Vec<(String, &str)> = values.iter().map(|n| (n.clone(), n.as_str())).collect();
+                let wide = (ui.available_width() - 8.0).clamp(120.0, 420.0);
+                if widgets::dropdown_search(ui, "ai-enhance-own-model", tr("Another model"), &mut file, &options, wide) {
+                    s.provider = TextProvider::Local;
+                    s.models.insert(TextProvider::Local.key().into(), local::own_id(&file));
+                }
+            }
+        });
+        if let Some(w) = own.as_ref().filter(|w| listed && !files.contains(&w.file)) {
+            wrapped(ui, &format!("{} {}", w.file, tr("isn't in your text_encoders folders any more: choose another.")), t.warning, 11.5, width - 40.0);
+        }
+        wrapped(
+            ui,
+            tr("A model the engine can write with: Gemma, Qwen3 or a Llama-type model. An image model's text encoder (T5, CLIP) can't write. GGUF files aren't listed: the engine can't load them."),
+            t.text_faint,
+            11.0,
+            width - 40.0,
+        );
+    });
+    ui.add_space(6.0);
 }
 
 /// Cloud Models: one row per service. Its radio button chooses the one that enhances; then its
@@ -921,6 +1002,8 @@ fn settings_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, 
         s.timeout_seconds = seconds;
         ui.label(RichText::new(tr("before giving up")).color(t.text_faint).size(11.0));
     });
+    ui.add_space(6.0);
+    sampling_section(ui, s, width);
     ui.add_space(10.0);
     widgets::hairline(ui);
     ui.add_space(8.0);
@@ -935,6 +1018,8 @@ fn settings_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, 
     ui.add_space(6.0);
     let saved = s.instructions_text().to_string();
     let mut text = f.get(EDITING).and_then(Value::as_str).map_or_else(|| saved.clone(), str::to_string);
+    let mut keep_sets = saved_sets_row(ui, s, f, &mut text);
+    ui.add_space(4.0);
     widgets::show_text(ui, "ai-enhance-instructions", width, widgets::plain("Instructions", &mut text).lines(12).placeholder(tr("Empty: the built-in instructions")));
     let edited = text.trim() != saved.trim();
     let built_in = text.trim() == DEFAULT_INSTRUCTIONS.trim() || text.trim().is_empty();
@@ -958,6 +1043,39 @@ fn settings_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, 
             }
         });
     });
+    // Keep the box's text under a name of its own.
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let mut name = f.get(SAVE_NAME).and_then(Value::as_str).unwrap_or("").to_string();
+        let field = widgets::plain("Name", &mut name).placeholder(tr("Name to save these instructions as")).limit(MAX_SAVED_NAME).submits();
+        let typed = widgets::show_text(ui, "ai-enhance-save-name", 220.0, field);
+        if typed.changed {
+            f.remove(SAVE_NAME_NOTE);
+        }
+        let can = !name.trim().is_empty() && !text.trim().is_empty();
+        let tip = tr("Keep the instructions in the box under this name, to switch back to them from Saved");
+        let pressed = ui.add_enabled_ui(can, |ui| widgets::secondary_button(ui, tr("Save As"), 90.0)).inner.on_hover_text(tip).clicked();
+        let asked = pressed || (typed.submitted && can);
+        if asked && s.save_named(&name, &text) {
+            f.insert(SAVED_PICK.into(), json!(name.trim()));
+            f.remove(SAVE_NAME_NOTE);
+            name.clear();
+            keep_sets = true;
+        } else if asked {
+            f.insert(SAVE_NAME_NOTE.into(), json!(tr("Not kept: delete a saved set first (at most 50).")));
+        }
+        if name.is_empty() {
+            f.remove(SAVE_NAME);
+        } else {
+            f.insert(SAVE_NAME.into(), json!(name));
+        }
+        if let Some(note) = f.get(SAVE_NAME_NOTE).and_then(Value::as_str) {
+            ui.label(RichText::new(note).color(t.warning).size(11.0));
+        }
+    });
+    if keep_sets && !save {
+        f.insert(ACTION.into(), json!(SAVE_SETS));
+    }
     if save {
         s.set_instructions(&text);
         f.insert(ACTION.into(), json!(SAVE_INSTRUCTIONS));
@@ -967,6 +1085,86 @@ fn settings_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, 
     } else {
         f.remove(EDITING);
     }
+}
+
+/// Settings' folded section: how a local model picks its words (Generate Text's sampling), each
+/// value in the engine's range, and Restore Defaults.
+fn sampling_section(ui: &mut egui::Ui, s: &mut EnhanceSettings, width: f32) {
+    let t = Tokens::get(ui.ctx());
+    let header = egui::CollapsingHeader::new(RichText::new(tr("Local model sampling")).color(t.text_dim)).id_salt("ai-enhance-sampling").default_open(false);
+    header.show(ui, |ui| {
+        wrapped(ui, tr("How a local model picks its words. The defaults suit most prompts; cloud services use their own."), t.text_faint, 11.5, width - 24.0);
+        ui.add_space(4.0);
+        let d = Sampling::default();
+        let mut v = s.sampling.clamped();
+        let name = |ui: &mut egui::Ui, text: &str| {
+            ui.allocate_ui_with_layout(vec2(150.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(150.0);
+                ui.label(RichText::new(text).color(t.text_dim))
+            })
+            .inner
+        };
+        let share = |ui: &mut egui::Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, tip: &str| {
+            ui.horizontal(|ui| {
+                let l = name(ui, label);
+                ui.add(egui::DragValue::new(value).range(range).speed(0.01).max_decimals(2).custom_parser(widgets::parse_num)).labelled_by(l.id).on_hover_text(tip);
+            });
+        };
+        share(ui, tr("Temperature"), &mut v.temperature, Sampling::TEMPERATURE, tr("Higher writes more varied prompts, lower more predictable ones"));
+        ui.horizontal(|ui| {
+            let l = name(ui, tr("Top K"));
+            ui.add(egui::DragValue::new(&mut v.top_k).range(Sampling::TOP_K).speed(1.0).custom_parser(widgets::parse_num))
+                .labelled_by(l.id)
+                .on_hover_text(tr("Only this many of the likeliest next words are considered (0: all of them)"));
+        });
+        share(ui, tr("Top P"), &mut v.top_p, Sampling::SHARE, tr("Only the likeliest next words that together make up this share are considered"));
+        share(ui, tr("Min P"), &mut v.min_p, Sampling::SHARE, tr("Words less likely than this share of the likeliest one are left out"));
+        share(ui, tr("Repetition penalty"), &mut v.repetition_penalty, Sampling::REPETITION, tr("Above 1, a word already written is less likely to be written again"));
+        ui.add_space(4.0);
+        let tip = tr("Put the values every local model starts with back");
+        if ui.add_enabled_ui(v != d, |ui| widgets::secondary_button(ui, tr("Restore Defaults"), 130.0)).inner.on_hover_text(tip).clicked() {
+            v = d;
+        }
+        s.sampling = v;
+    });
+}
+
+/// Saved: the instructions kept under names (Save As). Choosing one puts it in the box, for Save
+/// to use; Delete forgets the one chosen. Returns whether the saved sets changed (to be kept).
+fn saved_sets_row(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Value>, text: &mut String) -> bool {
+    let t = Tokens::get(ui.ctx());
+    if s.saved.is_empty() {
+        f.remove(SAVED_PICK);
+        return false;
+    }
+    let names: Vec<String> = s.saved.iter().map(|x| x.name.clone()).collect();
+    let mut pick = f.get(SAVED_PICK).and_then(Value::as_str).filter(|p| names.iter().any(|n| n == p)).unwrap_or("").to_string();
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr("Saved")).color(t.text_dim));
+        let none = tr("Choose instructions to load…");
+        let options: Vec<(String, &str)> = std::iter::once((String::new(), none)).chain(names.iter().map(|n| (n.clone(), n.as_str()))).collect();
+        if widgets::dropdown_literal(ui, "ai-enhance-saved", tr("Saved"), &mut pick, &options, 240.0)
+            && let Some(set) = s.named(&pick)
+        {
+            text.clone_from(&set.text);
+        }
+        let tip = tr("Forget the saved instructions chosen here");
+        if ui.add_enabled_ui(!pick.is_empty(), |ui| widgets::secondary_button(ui, tr("Delete"), 80.0)).inner.on_hover_text(tip).clicked() && s.delete_named(&pick) {
+            pick.clear();
+            changed = true;
+        }
+    });
+    if pick.is_empty() {
+        f.remove(SAVED_PICK);
+    } else {
+        f.insert(SAVED_PICK.into(), json!(pick));
+    }
+    if changed {
+        // A set deleted: there is room for the one Save As couldn't keep.
+        f.remove(SAVE_NAME_NOTE);
+    }
+    changed
 }
 
 /// The page's own actions, from [`super::after_body`]: list a service's models, keep the edited
@@ -983,10 +1181,20 @@ pub(super) fn page_action(app: &mut PhotocraftApp, f: &mut Map<String, Value>, a
         }
         return true;
     }
-    if action == SAVE_INSTRUCTIONS {
-        // Save keeps the instructions at once, as the dialog's OK would.
-        let text = f.get("values").and_then(|v| v.pointer("/integrations/ai/enhance/instructions")).and_then(Value::as_str).unwrap_or("").to_string();
-        app.session.prefs.edit(|p| p.integrations.ai.enhance.set_instructions(&text));
+    if action == SAVE_INSTRUCTIONS || action == SAVE_SETS {
+        // Save keeps the instructions at once, as the dialog's OK would, and the saved sets with
+        // them (Save As and Delete keep those at once too).
+        let draft = f.get("values").and_then(|v| v.pointer("/integrations/ai/enhance"));
+        let text = draft.and_then(|d| d.get("instructions")).and_then(Value::as_str).unwrap_or("").to_string();
+        let sets: Vec<SavedInstructions> = draft.and_then(|d| d.get("saved")).cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        let both = action == SAVE_INSTRUCTIONS;
+        app.session.prefs.edit(|p| {
+            let e = &mut p.integrations.ai.enhance;
+            if both {
+                e.set_instructions(&text);
+            }
+            e.saved = sets.into_iter().take(MAX_SAVED).collect();
+        });
         return true;
     }
     let Some(key) = action.strip_prefix(LIST) else { return false };

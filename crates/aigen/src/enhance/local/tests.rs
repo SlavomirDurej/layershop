@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::Response;
-use crate::enhance::Purpose;
+use crate::enhance::{Purpose, Sampling};
 
 /// A local engine: queues every workflow as `p1`, has no history for it `pending` times, then
 /// the history `done` gives. Keeps the requests.
@@ -93,7 +93,7 @@ fn the_answer_is_capped_by_the_length() {
 fn the_workflow_loads_the_model_writes_without_thinking_and_returns_text() {
     let s = EnhanceSettings { words: 60, ..local("gemma-4-e4b") };
     let style = crate::style::find("anime");
-    let w = workflow(&MODELS[2], &s, &Ask { purpose: Purpose::Change, style, ..ask("make the cat \"Luna\" red, like @Mia") }, 9);
+    let w = workflow(&writer("gemma-4-e4b").unwrap(), &s, &Ask { purpose: Purpose::Change, style, ..ask("make the cat \"Luna\" red, like @Mia") }, 9);
     let nodes = w.as_object().unwrap();
     let class = |c: &str| nodes.values().find(|n| n["class_type"] == c).unwrap_or_else(|| panic!("no {c} in {w}"));
     assert_eq!(nodes.len(), 4, "{w}");
@@ -105,7 +105,7 @@ fn the_workflow_loads_the_model_writes_without_thinking_and_returns_text() {
     // The style's rules follow the prompt too: a small model heeds them there.
     let prompt = generate["prompt"].as_str().unwrap();
     assert!(prompt.starts_with("make the cat \"Luna\" red, like @Mia\n\n(Write it for the Anime style") && prompt.contains("photorealistic"), "{prompt}");
-    let plain = workflow(&MODELS[0], &s, &ask("a cat"), 1);
+    let plain = workflow(&writer("gemma-4-e2b").unwrap(), &s, &ask("a cat"), 1);
     assert!(plain.as_object().unwrap().values().any(|n| n["inputs"]["prompt"] == "a cat"), "no style: the prompt alone");
     // The instructions are the cloud services': the task, the length and the style are in them.
     let system = class("PrimitiveStringMultiline")["inputs"]["value"].as_str().unwrap().to_string();
@@ -195,4 +195,48 @@ fn dropped_quotes_go_back_and_the_reminder_follows_the_style() {
     assert!(mono.contains("Black & White") && mono.contains("name no colours"), "{mono}");
     let cinematic = reminder(&Ask { style: crate::style::find("cinematic"), ..ask("x") }).unwrap();
     assert!(!cinematic.contains(" cinematic,") && !cinematic.contains(", cinematic."), "the preset's own words are allowed: {cinematic}");
+}
+
+#[test]
+fn a_file_of_the_users_own_writes_and_only_inside_the_folder() {
+    let own = writer(&own_id("llm/Qwen3-8B.safetensors")).unwrap();
+    assert!(!own.offered && own.file == "llm/Qwen3-8B.safetensors" && own.name == "Qwen3-8B", "{own:?}");
+    let w = workflow(&own, &local(&own.id), &ask("a cat"), 1);
+    assert!(w.as_object().unwrap().values().any(|n| n["class_type"] == "CLIPLoader" && n["inputs"]["clip_name"] == "llm/Qwen3-8B.safetensors"), "{w}");
+    // A path out of the folder, a file the loader doesn't list, or no file is not a choice.
+    for bad in ["file:../secrets.safetensors", "file:a/../../b.safetensors", "file:/abs.safetensors", "file:\\\\host\\x.pt", "file:C:x.pt", "file:q.gguf", "file:", "file:noext"] {
+        assert_eq!(writer(bad), None, "{bad}");
+    }
+    let engine = Engine::wrote("x");
+    assert!(matches!(run(&engine, &local("file:../x.safetensors"), &ask("cat")), Err(Error::Config(_))));
+    assert!(engine.urls().is_empty(), "nothing is queued");
+    // A model that can't write: the error says what kind of file can.
+    let failed = Engine::new(json!({"p1": {"status": {"status_str": "error", "messages": [["execution_error", {"node_type": "TextGenerate", "exception_message": "'T5' object has no attribute 'generate'"}]]}}}));
+    let e = run(&failed, &local(&own_id("t5xxl_fp16.safetensors")), &ask("cat")).unwrap_err().to_string();
+    assert!(e.contains("t5xxl_fp16 could not write") && e.contains("T5 or CLIP") && e.contains("has no attribute"), "{e}");
+    // And one the engine doesn't have is missing, with what to do.
+    let gone = Engine { queued: json!({"error": {"message": "Prompt outputs failed validation"}, "node_errors": {"1": {"class_type": "CLIPLoader", "errors": [{"message": "Value not in list", "details": "clip_name: 'mine.safetensors' not in [...]"}]}}}), ..Engine::wrote("x") };
+    let e = run(&gone, &local(&own_id("mine.safetensors")), &ask("cat")).unwrap_err().to_string();
+    assert!(e.contains("mine is not installed") && e.contains("Choose another file"), "{e}");
+}
+
+#[test]
+fn the_sampling_settings_reach_the_engine_within_its_ranges() {
+    let generate = |sampling: Sampling| {
+        let w = workflow(&writer(DEFAULT).unwrap(), &EnhanceSettings { sampling, ..local("") }, &ask("a cat"), 1);
+        w.as_object().unwrap().values().find(|n| n["class_type"] == "TextGenerate").unwrap()["inputs"].clone()
+    };
+    let cold = generate(Sampling { temperature: 0.2, top_k: 10, top_p: 0.5, min_p: 0.1, repetition_penalty: 1.3 });
+    let warm = generate(Sampling::default());
+    assert!(cold["sampling_mode.temperature"].as_f64() < warm["sampling_mode.temperature"].as_f64(), "{cold}");
+    assert!(cold["sampling_mode.top_k"].as_u64() < warm["sampling_mode.top_k"].as_u64());
+    assert!(cold["sampling_mode.repetition_penalty"].as_f64() > warm["sampling_mode.repetition_penalty"].as_f64());
+    // Out of range or not a number: inside the engine's ranges, never a division by zero there.
+    let wild = generate(Sampling { temperature: f32::NAN, top_k: 99_999, top_p: 7.0, min_p: -1.0, repetition_penalty: 0.0 });
+    assert_eq!(wild["sampling_mode.temperature"], warm["sampling_mode.temperature"]);
+    assert!(wild["sampling_mode.top_k"].as_u64() <= Some(u64::from(*Sampling::TOP_K.end())));
+    for (key, range) in [("top_p", &Sampling::SHARE), ("min_p", &Sampling::SHARE), ("repetition_penalty", &Sampling::REPETITION)] {
+        let v = wild[format!("sampling_mode.{key}")].as_f64().unwrap() as f32;
+        assert!(range.contains(&v) && v != 0.0 || key == "min_p", "{key}: {v}");
+    }
 }

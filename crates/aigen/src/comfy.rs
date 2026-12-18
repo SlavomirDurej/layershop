@@ -8,6 +8,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::enhance::Sampling as TextSampling;
 use crate::http::{Part, Request};
 use crate::model::{Family, Model};
 use crate::run::Job;
@@ -557,7 +558,7 @@ fn enhanced(g: &mut Graph, model: &Model, job: &Job, prompt: &str) -> Link {
     if file.is_empty() {
         return json!(prompt);
     }
-    write(g, file, ENHANCER_SYSTEM, &json!(prompt), 512, job.seed)
+    write(g, file, ENHANCER_SYSTEM, &json!(prompt), 512, job.seed, &TextSampling::default())
 }
 
 /// `prompt` as Ideogram 4.6's prompt writer rewrites it ([`Model::enhancer`], Ideogram's
@@ -588,17 +589,19 @@ fn ideogram_46_written(g: &mut Graph, model: &Model, job: &Job, (unet, clip): (&
 }
 
 /// A text model in `file` (a text encoder that can write: Gemma 4, Qwen3) loaded and told to
-/// answer `prompt` following `system`, without thinking first, in at most `max_length` tokens
-/// (ComfyUI's Load CLIP and Generate Text nodes). Returns the text it writes.
-fn write(g: &mut Graph, file: &str, system: &str, prompt: &Link, max_length: u32, seed: u64) -> Link {
+/// answer `prompt` following `system`, without thinking first, in at most `max_length` tokens,
+/// picking its words as `sampling` says (ComfyUI's Load CLIP and Generate Text nodes). Returns
+/// the text it writes.
+fn write(g: &mut Graph, file: &str, system: &str, prompt: &Link, max_length: u32, seed: u64, sampling: &TextSampling) -> Link {
     let writer = g.node("CLIPLoader", json!({"clip_name": file, "type": "stable_diffusion", "device": "default"}));
     let system = g.node("PrimitiveStringMultiline", json!({"value": system}));
+    let s = sampling.clamped();
     g.node(
         "TextGenerate",
         json!({
             "clip": writer, "prompt": prompt, "system_prompt": system, "max_length": max_length.clamp(1, 32_768), "sampling_mode": "on",
-            "sampling_mode.temperature": 0.7, "sampling_mode.top_k": 64, "sampling_mode.top_p": 0.95, "sampling_mode.min_p": 0.05,
-            "sampling_mode.repetition_penalty": 1.05, "sampling_mode.seed": seed, "thinking": false, "use_default_template": true,
+            "sampling_mode.temperature": s.temperature, "sampling_mode.top_k": s.top_k, "sampling_mode.top_p": s.top_p, "sampling_mode.min_p": s.min_p,
+            "sampling_mode.repetition_penalty": s.repetition_penalty, "sampling_mode.seed": seed, "thinking": false, "use_default_template": true,
         }),
     )
 }
@@ -606,9 +609,9 @@ fn write(g: &mut Graph, file: &str, system: &str, prompt: &Link, max_length: u32
 /// A workflow that only writes text: the text model in `file` answers `prompt` following
 /// `system` ([`write`]), and a Preview as Text node returns what it wrote
 /// ([`parse_text_history`]). No image model runs.
-pub fn text_workflow(file: &str, system: &str, prompt: &str, max_length: u32, seed: u64) -> Value {
+pub fn text_workflow(file: &str, system: &str, prompt: &str, max_length: u32, seed: u64, sampling: &TextSampling) -> Value {
     let mut g = Graph::default();
-    let text = write(&mut g, file, system, &json!(prompt), max_length, seed);
+    let text = write(&mut g, file, system, &json!(prompt), max_length, seed, sampling);
     g.add("PreviewAny", json!({"source": text}));
     Value::Object(g.nodes)
 }

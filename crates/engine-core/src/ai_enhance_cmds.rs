@@ -48,8 +48,8 @@ fn enhance_prompt(s: &mut Session, p: &Value) -> Result<Value> {
     chosen.provider = provider_param(cmd, p, chosen.provider)?;
     if let Some(v) = p.get("textModel") {
         let model = v.as_str().map(str::trim).filter(|m| !m.is_empty() && m.len() <= 200).ok_or_else(|| bad(cmd, "`textModel` must be a model id"))?;
-        if chosen.provider.is_local() && local::find(model).is_none() {
-            return Err(bad(cmd, format!("`textModel` must be a local model: {}", local_ids())));
+        if chosen.provider.is_local() && local::writer(model).is_none() {
+            return Err(bad(cmd, format!("`textModel` must be a local model: {}, or file:<a file in the engine's text_encoders folder>", local_ids())));
         }
         chosen.models.insert(chosen.provider.key().to_string(), model.to_string());
     }
@@ -312,7 +312,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Enhance Prompt",
             menu: &[],
             shortcut: None,
-            params: r##"{"prompt":str,"mode":"txt2img|imgEdit|inpaint|img2img"="txt2img" (what the prompt is for: a new image, an instruction to an edit model, what to paint in a selection, what a picture should become),"model":id? (the image model it is for; its name is passed on),"provider":"openrouter|openai|xai|gemini|anthropic|local"?=integrations.ai.enhance.provider (local: a text model on this computer, run by the local engine, which is started if need be; see ai.enhanceLocalModels),"textModel":str?=the preferences' model for that provider (for local: gemma-4-e2b|qwen3-4b|gemma-4-e4b),"timeout":5..600?=integrations.ai.enhance.timeoutSeconds,"words":10..400?=integrations.ai.enhance.words (the rewritten prompt is at most about that many words),"style":id?=none (the style preset the image will be rendered in, see ai.styles: the prompt is written for that look and asks for no other)} → {prompt (the rewritten prompt),original,provider,textModel,style}: a text model (a cloud service's, or a local one) rewrites the prompt with more detail (subject, setting, light, style), keeping what it says, its names, quoted text and @mentions. A background job (cancellable; changes no document); billed to the provider's account. Keys: ai.setKey (openai, xai and gemini share the image models' keys)"##,
+            params: r##"{"prompt":str,"mode":"txt2img|imgEdit|inpaint|img2img"="txt2img" (what the prompt is for: a new image, an instruction to an edit model, what to paint in a selection, what a picture should become),"model":id? (the image model it is for; its name is passed on),"provider":"openrouter|openai|xai|gemini|anthropic|local"?=integrations.ai.enhance.provider (local: a text model on this computer, run by the local engine, which is started if need be; see ai.enhanceLocalModels),"textModel":str?=the preferences' model for that provider (for local: gemma-4-e2b|qwen3-4b|gemma-4-e4b, or file:<name> for another file in the engine's text_encoders folder: a text model the engine can write with, such as Gemma, Qwen3 or a Llama-type model),"timeout":5..600?=integrations.ai.enhance.timeoutSeconds,"words":10..400?=integrations.ai.enhance.words (the rewritten prompt is at most about that many words),"style":id?=none (the style preset the image will be rendered in, see ai.styles: the prompt is written for that look and asks for no other)} → {prompt (the rewritten prompt),original,provider,textModel,style}: a text model (a cloud service's, or a local one) rewrites the prompt with more detail (subject, setting, light, style), keeping what it says, its names, quoted text and @mentions. A local model picks its words as integrations.ai.enhance.sampling says (temperature, topK, topP, minP, repetitionPenalty). A background job (cancellable; changes no document); billed to the provider's account. Keys: ai.setKey (openai, xai and gemini share the image models' keys)"##,
             enabled: can_enhance,
             run: enhance_prompt,
             journal: false,

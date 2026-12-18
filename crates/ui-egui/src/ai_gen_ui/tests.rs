@@ -3200,6 +3200,13 @@ fn the_prompt_enhancement_page_chooses_one_service_lists_models_and_saves_keys()
     f.insert(ACTION.into(), json!(enhance::SAVE_INSTRUCTIONS));
     after_body(&mut app, &mut f);
     assert_eq!(app.session.prefs().integrations.ai.enhance.instructions, "");
+    // Save As keeps a named set at once, and leaves the instructions in use as they were.
+    f["values"]["integrations"]["ai"]["enhance"]["saved"] = json!([{"name": "Haiku", "text": "Write haiku."}]);
+    f["values"]["integrations"]["ai"]["enhance"]["instructions"] = json!("Unsaved draft");
+    f.insert(ACTION.into(), json!(enhance::SAVE_SETS));
+    after_body(&mut app, &mut f);
+    let kept = &app.session.prefs().integrations.ai.enhance;
+    assert_eq!((kept.named("haiku").map(|x| x.text.as_str()), kept.instructions.as_str()), (Some("Write haiku."), ""));
     // Edits in the box wait for Save, and are drawn until then.
     f["values"]["integrations"]["ai"]["enhance"]["instructions"] = json!("");
     f.insert("__aiEnhanceTab".into(), json!("settings"));

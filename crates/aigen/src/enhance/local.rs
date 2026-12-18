@@ -11,6 +11,10 @@
 //! pinned engine (ComfyUI 0.43.0), whose loader recognises Gemma 4 E2B and E4B and Qwen3 4B and
 //! whose Generate Text runs them without thinking. Their files are pinned, with checksums, in
 //! the Local AI setup's manifest (`text_encoders/<file>`).
+//!
+//! Any other file in the engine's `text_encoders` folder can be chosen too ([`own_id`]): the
+//! engine tells what it is, and says so when it is a model that cannot write (an image model's
+//! T5 or CLIP encoder), which the error passes on ([`Writer`]).
 
 use std::time::Duration;
 
@@ -79,6 +83,59 @@ pub fn find(id: &str) -> Option<&'static LocalModel> {
     MODELS.iter().find(|m| m.id == id.trim())
 }
 
+/// How a file of the user's own is named in the settings: this, then its name in the
+/// `text_encoders` folder.
+pub const OWN: &str = "file:";
+
+/// The id that chooses `file`, a file in the engine's `text_encoders` folder.
+pub fn own_id(file: &str) -> String {
+    format!("{OWN}{}", file.trim())
+}
+
+/// The extensions the engine's Load CLIP lists.
+const EXTENSIONS: [&str; 7] = ["safetensors", "sft", "ckpt", "pt", "pt2", "pth", "bin"];
+
+/// Can `name`, a file in the `text_encoders` folder, be chosen? One the engine's loader lists
+/// (not GGUF, which needs a node pack), named inside the folder.
+pub fn is_choosable(name: &str) -> bool {
+    let name = name.trim();
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    !name.is_empty()
+        && name.len() <= 255
+        && EXTENSIONS.contains(&ext.as_str())
+        && !name.starts_with(['/', '\\'])
+        && !name.contains(':')
+        && !name.split(['/', '\\']).any(|part| part == ".." || part.is_empty())
+        && !name.chars().any(char::is_control)
+}
+
+/// The text model a local enhancement runs: one of [`MODELS`], or a file of the user's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Writer {
+    /// Its id in the settings.
+    pub id: String,
+    pub name: String,
+    /// Its file in the engine's `text_encoders` folder.
+    pub file: String,
+    /// One of [`MODELS`] (installed from the settings), not a file of the user's own.
+    pub offered: bool,
+}
+
+/// The text model `id` chooses: one of [`MODELS`], or `file:<name>` ([`own_id`]).
+pub fn writer(id: &str) -> Option<Writer> {
+    let id = id.trim();
+    if let Some(m) = find(id) {
+        return Some(Writer { id: m.id.to_string(), name: m.name.to_string(), file: m.file.to_string(), offered: true });
+    }
+    let file = id.strip_prefix(OWN)?.trim();
+    if !is_choosable(file) {
+        return None;
+    }
+    let base = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    let name = base.rsplit_once('.').map_or(base, |(stem, _)| stem).to_string();
+    Some(Writer { id: own_id(file), name, file: file.to_string(), offered: false })
+}
+
 impl LocalModel {
     /// Its file's key in the Local AI setup's manifest: `text_encoders/<file>`.
     pub fn manifest_key(&self) -> String {
@@ -95,12 +152,12 @@ pub fn max_tokens(words: u32) -> u32 {
 
 /// The workflow that rewrites `ask.prompt` with `model`, as `settings` say. A style preset's
 /// rules are also put after the prompt ([`reminder`]): a small model follows them better there.
-pub fn workflow(model: &LocalModel, settings: &EnhanceSettings, ask: &Ask, seed: u64) -> serde_json::Value {
+pub fn workflow(model: &Writer, settings: &EnhanceSettings, ask: &Ask, seed: u64) -> serde_json::Value {
     let prompt = match reminder(ask) {
         Some(rules) => format!("{}\n\n{rules}", ask.prompt.trim()),
         None => ask.prompt.trim().to_string(),
     };
-    comfy::text_workflow(model.file, &instructions(settings, ask), &prompt, max_tokens(settings.words()), seed)
+    comfy::text_workflow(&model.file, &instructions(settings, ask), &prompt, max_tokens(settings.words()), seed, &settings.sampling)
 }
 
 /// Rewrite `ask.prompt` with the local model `settings` name, on the engine at `base` (which
@@ -108,9 +165,10 @@ pub fn workflow(model: &LocalModel, settings: &EnhanceSettings, ask: &Ask, seed:
 /// `control` reports a cancel; a cancel stops the engine's work and takes it off the queue.
 pub fn enhance(transport: &dyn Transport, base: &str, settings: &EnhanceSettings, ask: &Ask, seed: u64, control: &Control<'_>) -> Result<Enhanced> {
     let id = settings.model(TextProvider::Local);
-    let model = find(&id).ok_or_else(|| {
+    let model = writer(&id).ok_or_else(|| {
         Error::Config(format!("`{}` is not a local model to enhance with: choose one in Preferences › Generative AI › Prompt Enhancement", id.chars().take(60).collect::<String>()))
     })?;
+    let model = &model;
     let prompt = ask.prompt.trim();
     if prompt.is_empty() {
         return Err(Error::Config("write a prompt first".into()));
@@ -139,7 +197,7 @@ pub fn enhance(transport: &dyn Transport, base: &str, settings: &EnhanceSettings
         (control.progress)(super::creep(seconds), &format!("Writing with {}… {} s of {timeout} s", model.name, seconds as u64));
         (control.sleep)(POLL);
         let text = match transport.send(&Request::get(format!("{base}/history/{job}")).timeout(20)) {
-            Ok(r) if r.ok() => comfy::parse_text_history(&r.body, &job).map_err(|e| missing(model, e))?,
+            Ok(r) if r.ok() => comfy::parse_text_history(&r.body, &job).map_err(|e| cannot_write(model, e))?,
             Ok(_) | Err(_) => {
                 failures += 1;
                 if failures > MAX_POLL_FAILURES {
@@ -158,7 +216,7 @@ pub fn enhance(transport: &dyn Transport, base: &str, settings: &EnhanceSettings
         if prompt.is_empty() {
             return Err(Error::BadResponse(format!("{} wrote nothing: try again, or choose another model", model.name)));
         }
-        return Ok(Enhanced { prompt, provider: TextProvider::Local, model: model.id.to_string() });
+        return Ok(Enhanced { prompt, provider: TextProvider::Local, model: model.id.clone() });
     }
     stop(transport, &base, &job);
     Err(Error::Server(format!("{} did not finish within {timeout} seconds: raise the timeout in Preferences › Generative AI › Prompt Enhancement › Settings", model.name)))
@@ -172,11 +230,27 @@ fn stop(transport: &dyn Transport, base: &str, job: &str) {
 
 /// `e`, the engine's refusal, saying what to do when it is because the model's file is missing
 /// (Load CLIP lists only the files it has).
-fn missing(model: &LocalModel, e: Error) -> Error {
+fn missing(model: &Writer, e: Error) -> Error {
     match e {
-        Error::Server(msg) if msg.contains("clip_name") || msg.contains(model.file) => Error::Server(format!(
-            "{} is not installed: the engine has no {}. Install it in Preferences › Generative AI › Prompt Enhancement › Local Models ({msg})",
-            model.name, model.file
+        Error::Server(msg) if msg.contains("clip_name") || msg.contains(&model.file) => {
+            let fix = if model.offered {
+                "Install it in Preferences › Generative AI › Prompt Enhancement › Local Models"
+            } else {
+                "Choose another file in Preferences › Generative AI › Prompt Enhancement › Local Models"
+            };
+            Error::Server(format!("{} is not installed: the engine has no {} in its text_encoders folder. {fix} ({msg})", model.name, model.file))
+        }
+        e => e,
+    }
+}
+
+/// `e`, the engine's failure while it wrote: for a file of the user's own, most likely a model
+/// that cannot write, which is said.
+fn cannot_write(model: &Writer, e: Error) -> Error {
+    match missing(model, e) {
+        Error::Server(msg) if !model.offered => Error::Server(format!(
+            "{} could not write the prompt. It may not be a text model the engine can write with (Gemma, Qwen3 and Llama-type models can; an image model's T5 or CLIP encoder can't): choose another in Preferences › Generative AI › Prompt Enhancement › Local Models ({msg})",
+            model.name
         )),
         e => e,
     }

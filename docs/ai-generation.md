@@ -1574,7 +1574,10 @@ clicked. Typing in the prompt makes it yours again, with nothing to go back to.
   per model: its radio button (one choice across this tab and Cloud Models), how fast it is
   (Fastest, Slowest, Slower with more detail), what it is for, its size, and **Installed** (a
   green check) or **Install**. The page opens on this tab when a local model is installed or
-  chosen, else on Cloud Models.
+  chosen, else on Cloud Models. The last row, **Another model**, chooses any other file in the
+  `text_encoders` folders the dialog lists (the loader's file types; GGUF isn't listed, as the
+  engine can't load it): a text model the engine can write with, such as Gemma, Qwen3 or a
+  Llama-type model. An image model's encoder (T5, CLIP) can't write: the error says so.
 - **Cloud Models**: one row per service. Its radio button chooses the one that enhances (a radio
   group); then its model in a dropdown, a refresh button that asks the service for its models
   again, and its key: a key icon with a green check when it has one, a greyed key with a plus
@@ -1588,6 +1591,11 @@ clicked. Typing in the prompt makes it yours again, with nothing to go back to.
   "Not saved"), **Restore Default** puts the built-in ones back in the box. Instructions equal to
   the built-in ones are stored as none, so they follow the app's when they improve. The length
   is a line of its own after the instructions, so it holds with the user's own too.
+  **Save As** keeps the box's text under a name (up to 50 sets), and **Saved** puts one back in
+  the box (Save then uses it); **Delete** forgets the one chosen there. Both are kept at once.
+  **Local model sampling** (folded) sets how a local model picks its words: Temperature (0.01
+  to 2, 0.7 by default), Top K (0 to 1000, 64), Top P (0 to 1, 0.95), Min P (0 to 1, 0.05) and
+  Repetition penalty (0.5 to 2, 1.05), with **Restore Defaults**. Cloud services use their own.
 
 | Service | Default model | Key |
 |---|---|---|
@@ -1615,7 +1623,8 @@ model's file, **Generate Text** and **Preview as Text**, whose output is read ba
 `/history/<id>` (`comfy::parse_text_history`). No image model runs. It is the same Load CLIP →
 Generate Text code HiDream O1's own prompt writer uses (`comfy::write`). Generate Text runs
 with thinking off, the built-in chat template, the instructions above as its system prompt,
-and the answer capped at `words × 1.6 + 64` tokens (64 to 1024); a random seed each time. With
+the sampling the Settings tab sets, and the answer capped at `words × 1.6 + 64` tokens (64 to
+1024); a random seed each time. With
 a style preset, its rules are also put after the prompt, as a short reminder: small models
 follow what is next to the prompt better than the system prompt. Progress says "Loading …",
 then "Writing with … N s of T s"; Cancel interrupts the engine and takes the job off its queue.
@@ -1685,7 +1694,7 @@ Everything is a command (`photocraft-cli commands | grep '^ai\.'`):
 | `ai.comfyModels {"url"?}` | the model files a ComfyUI server has |
 | `ai.server.status` / `ai.server.find` / `ai.server.stop` | the local server: state, how the running one was started, stop the one PhotoCraft started |
 | `ai.setKey {"provider", "key"}` / `ai.keys` | set a key for this session / which providers have one (`openrouter` and `anthropic` are prompt enhancement's own; `openai`, `xai` and `gemini` serve both) |
-| `ai.enhancePrompt {"prompt", "mode"?: "txt2img"/"imgEdit"/"inpaint"/"img2img", "model"?, "provider"?, "textModel"?, "timeout"?, "words"?, "style"?}` → `{prompt, original, provider, textModel, style}` (`provider: "local"`: a local model on the engine) | rewrite a prompt with the service in `integrations.ai.enhance` (or the one given); a background job, cancellable, that changes no document |
+| `ai.enhancePrompt {"prompt", "mode"?: "txt2img"/"imgEdit"/"inpaint"/"img2img", "model"?, "provider"?, "textModel"?, "timeout"?, "words"?, "style"?}` → `{prompt, original, provider, textModel, style}` (`provider: "local"`: a local model on the engine; `textModel: "file:<name>"` another file in its `text_encoders` folder) | rewrite a prompt with the service in `integrations.ai.enhance` (or the one given); a background job, cancellable, that changes no document |
 | `ai.lastWorkflow` → `{workflow, model, mode, fileName}` | the workflow (ComfyUI's API format) ComfyUI ran for this session's last local render, to save and open in ComfyUI; an error before one |
 | `ai.enhanceModels {"provider"?}` → `{provider, models, default}` | the models a service offers for enhancing |
 | `window.panel.aiGen.enhance` / `window.panel.aiGen.restorePrompt` → `{restored}` | shell commands (the running app): press the panel's Enhance (its prompt, task and model; the answer lands in the prompt box) / put back the prompt typed before it (Shift-click on the button) |

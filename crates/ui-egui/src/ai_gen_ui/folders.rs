@@ -18,7 +18,7 @@ use crate::ai_widgets as widgets;
 
 /// Dialog fields: what `ai.setup.modelFolders` listed (`[{path, kind, found, files}]`), and the
 /// folders opened to show their files (by path).
-const LISTING: &str = "__aiFolderListing";
+pub(super) const LISTING: &str = "__aiFolderListing";
 const OPENED: &str = "__aiFolderOpened";
 /// The folder whose Remove is waiting for the user to confirm it.
 const CONFIRM: &str = "__aiFolderConfirm";

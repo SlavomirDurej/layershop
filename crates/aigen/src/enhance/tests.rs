@@ -327,3 +327,23 @@ fn creep_moves_and_never_finishes() {
     assert!(creep(0.0) < creep(5.0) && creep(5.0) < creep(500.0) && creep(1e9) < 0.95);
     assert!((creep(f32::NAN) - creep(0.0)).abs() < 1e-6, "no time read as no time");
 }
+
+#[test]
+fn instructions_are_kept_under_names_of_their_own() {
+    let mut s = EnhanceSettings::default();
+    assert!(s.save_named(" Portraits ", "Describe faces."));
+    assert!(s.save_named("portraits", "Describe faces and hands."), "the same name, case aside, is replaced");
+    assert_eq!(s.saved.len(), 1);
+    assert_eq!(s.named("PORTRAITS").map(|x| x.text.as_str()), Some("Describe faces and hands."));
+    assert!(!s.save_named("  ", "text") && !s.save_named("Empty", "  "), "a name and a text are needed");
+    assert!(s.save_named(&"n".repeat(500), "long name") && s.saved.iter().all(|x| x.name.chars().count() <= MAX_SAVED_NAME));
+    for i in s.saved.len()..MAX_SAVED {
+        assert!(s.save_named(&format!("set {i}"), "x"));
+    }
+    assert!(!s.save_named("one more", "x"), "at most {MAX_SAVED}");
+    assert!(s.save_named("portraits", "replacing still works when full"));
+    assert!(s.delete_named("Portraits") && !s.delete_named("portraits"));
+    // Settings saved before these existed still load.
+    let old: EnhanceSettings = serde_json::from_value(json!({"provider": "local", "instructions": "mine"})).unwrap();
+    assert!(old.saved.is_empty() && old.sampling == Sampling::default());
+}

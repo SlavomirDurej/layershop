@@ -190,11 +190,79 @@ pub struct EnhanceSettings {
     pub words: u32,
     /// What the text model is told to do, in place of [`DEFAULT_INSTRUCTIONS`] (empty: those).
     pub instructions: String,
+    /// Instructions kept under names of the user's own, to switch between.
+    pub saved: Vec<SavedInstructions>,
+    /// How a local model picks its words. Cloud services keep their own.
+    pub sampling: Sampling,
 }
 
 impl Default for EnhanceSettings {
     fn default() -> Self {
-        Self { provider: TextProvider::default(), models: BTreeMap::new(), timeout_seconds: DEFAULT_TIMEOUT, words: DEFAULT_WORDS, instructions: String::new() }
+        Self {
+            provider: TextProvider::default(),
+            models: BTreeMap::new(),
+            timeout_seconds: DEFAULT_TIMEOUT,
+            words: DEFAULT_WORDS,
+            instructions: String::new(),
+            saved: Vec::new(),
+            sampling: Sampling::default(),
+        }
+    }
+}
+
+/// Most sets of instructions kept, and the longest name one is kept under (characters).
+pub const MAX_SAVED: usize = 50;
+pub const MAX_SAVED_NAME: usize = 60;
+
+/// Instructions kept under a name ([`EnhanceSettings::saved`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedInstructions {
+    pub name: String,
+    pub text: String,
+}
+
+/// How a local text model picks its words: the local engine's Generate Text sampling.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Sampling {
+    /// Higher writes more varied prompts, lower more predictable ones.
+    pub temperature: f32,
+    /// Only this many of the likeliest next words are considered (0: all of them).
+    pub top_k: u32,
+    /// Only the likeliest next words that together make up this share are considered.
+    pub top_p: f32,
+    /// Words less likely than this share of the likeliest one are left out.
+    pub min_p: f32,
+    /// Above 1, a word already written is less likely to be written again.
+    pub repetition_penalty: f32,
+}
+
+impl Default for Sampling {
+    fn default() -> Self {
+        Self { temperature: 0.7, top_k: 64, top_p: 0.95, min_p: 0.05, repetition_penalty: 1.05 }
+    }
+}
+
+impl Sampling {
+    /// The ranges the settings offer: the engine's own, but for the repetition penalty, whose
+    /// 0 would divide by zero there.
+    pub const TEMPERATURE: std::ops::RangeInclusive<f32> = 0.01..=2.0;
+    pub const TOP_K: std::ops::RangeInclusive<u32> = 0..=1000;
+    pub const SHARE: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+    pub const REPETITION: std::ops::RangeInclusive<f32> = 0.5..=2.0;
+
+    /// Within [the ranges](Self::TEMPERATURE); a value that is not a number is the default's.
+    pub fn clamped(self) -> Self {
+        let d = Self::default();
+        let fit = |v: f32, d: f32, r: &std::ops::RangeInclusive<f32>| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { d };
+        Self {
+            temperature: fit(self.temperature, d.temperature, &Self::TEMPERATURE),
+            top_k: self.top_k.clamp(*Self::TOP_K.start(), *Self::TOP_K.end()),
+            top_p: fit(self.top_p, d.top_p, &Self::SHARE),
+            min_p: fit(self.min_p, d.min_p, &Self::SHARE),
+            repetition_penalty: fit(self.repetition_penalty, d.repetition_penalty, &Self::REPETITION),
+        }
     }
 }
 
@@ -225,6 +293,37 @@ impl EnhanceSettings {
     pub fn set_instructions(&mut self, text: &str) {
         let text = text.trim();
         self.instructions = if text == DEFAULT_INSTRUCTIONS.trim() { String::new() } else { text.to_string() };
+    }
+
+    /// The saved instructions named `name` (case ignored).
+    pub fn named(&self, name: &str) -> Option<&SavedInstructions> {
+        let name = name.trim();
+        self.saved.iter().find(|s| s.name.trim().eq_ignore_ascii_case(name))
+    }
+
+    /// Keep `text` under `name`, in place of any kept under that name. False, and nothing kept,
+    /// when the name or the text is empty, or [`MAX_SAVED`] other sets are kept already.
+    pub fn save_named(&mut self, name: &str, text: &str) -> bool {
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(MAX_SAVED_NAME).collect();
+        let text = text.trim();
+        if name.trim().is_empty() || text.is_empty() {
+            return false;
+        }
+        let kept = SavedInstructions { name: name.trim().to_string(), text: text.to_string() };
+        let room = self.saved.len() < MAX_SAVED;
+        match self.saved.iter_mut().find(|s| s.name.trim().eq_ignore_ascii_case(kept.name.as_str())) {
+            Some(s) => *s = kept,
+            None if room => self.saved.push(kept),
+            None => return false,
+        }
+        true
+    }
+
+    /// Forget the instructions saved as `name`. False when there were none.
+    pub fn delete_named(&mut self, name: &str) -> bool {
+        let before = self.saved.len();
+        self.saved.retain(|s| !s.name.trim().eq_ignore_ascii_case(name.trim()));
+        self.saved.len() != before
     }
 }
 
