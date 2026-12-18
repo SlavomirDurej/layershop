@@ -1140,7 +1140,9 @@ const STATUS_ICON: f32 = 18.0;
 /// Alpha Channel for a new picture or an edit.
 fn advanced_rows(model: Option<&Model>, kind: GenerationMode) -> usize {
     let magic = usize::from(model.is_some_and(|m| magic_prompts(m, kind)));
+    let workflow = usize::from(model.is_some_and(|m| m.provider.is_local()));
     magic
+        + workflow
         + match kind {
             GenerationMode::Txt2img => 2,
             GenerationMode::Img2img => 1,
@@ -2193,11 +2195,53 @@ fn advanced_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, current: &Model,
         if magic_prompts(current, kind) {
             magic_row(app, ui, current, !busy);
         }
-        // A transparent background, for a new picture or an edit: the last row, above the notes.
+        // A transparent background, for a new picture or an edit.
         if matches!(kind, GenerationMode::Txt2img | GenerationMode::ImgEdit) {
             alpha_row(app, ui, current, !busy);
         }
+        // A local model's: the last render's ComfyUI workflow, to open in ComfyUI. The last row.
+        if current.provider.is_local() {
+            workflow_row(app, ui, !busy);
+        }
     }
+}
+
+/// Advanced's row for a local model: Save ComfyUI Workflow…, once a local render has run this
+/// session.
+fn workflow_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
+    let ready = app.session.ai.last_workflow.is_some();
+    let mut save = false;
+    ui.horizontal(|ui| {
+        let r = ui.add_enabled_ui(enabled && ready, |ui| widgets::secondary_button(ui, tr("Save ComfyUI Workflow…"), 190.0)).inner;
+        let r = if ready {
+            r.on_hover_text(tr("Save the workflow ComfyUI ran for the last local image, to open in ComfyUI (Workflow › Open, or drop it on the canvas) and change there. Changed, its Export (API) can become a model of your own: a Custom workflow in Manage Models"))
+        } else {
+            r.on_disabled_hover_text(tr("Generate with a local model first: this saves the workflow ComfyUI ran for it"))
+        };
+        save = r.clicked();
+    });
+    if save
+        && let Err(e) = save_workflow(app)
+        && e != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::alert(app, e);
+    }
+    ui.add_space(6.0);
+}
+
+/// Save the workflow ComfyUI ran for the last local render (`ai.lastWorkflow`) as a JSON file
+/// the user picks.
+pub(crate) fn save_workflow(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let sent = app.session.execute("ai.lastWorkflow", json!({})).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&sent["workflow"]).map_err(|e| e.to_string())?;
+    let name = sent["fileName"].as_str().unwrap_or("workflow.json").to_string();
+    app.pick_save(&name, move |app, path| {
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        app.ui.status = format!("{} {path}", tr("Saved the ComfyUI workflow to"));
+        Ok(json!({"path": path}))
+    })
 }
 
 /// How [`button_row`] is laid out and what it offers.
@@ -4429,6 +4473,21 @@ fn model_settings(ui: &mut egui::Ui, m: &mut Map<String, Value>, files: Option<&
                             .color(t.text_faint)
                             .size(11.0),
                     );
+                    // A workflow saved from the AI Gen panel and changed in ComfyUI has its values,
+                    // not placeholders: they can be put back where they can be told.
+                    let filled = serde_json::from_str::<Value>(text.trim())
+                        .ok()
+                        .map(|w| photocraft_aigen::comfy::with_placeholders(&w))
+                        .filter(|(_, put)| !put.is_empty());
+                    let r = ui.add_enabled_ui(filled.is_some(), |ui| widgets::secondary_button(ui, tr("Fill In Placeholders"), 150.0)).inner;
+                    let r = r
+                        .on_hover_text(tr("Put %prompt%, %seed% and the size where this workflow has the prompt, seed and size it was exported with (and %image% and %mask% where it loads the picture and mask PhotoCraft uploads), so each render uses the AI Gen panel's"))
+                        .on_disabled_hover_text(tr("Paste a workflow in API format first: this puts its placeholders in"));
+                    if r.clicked()
+                        && let Some((workflow, _)) = filled
+                    {
+                        text = serde_json::to_string_pretty(&workflow).unwrap_or(text.clone());
+                    }
                 });
                 m.insert("workflow".into(), json!(text));
                 ui.end_row();

@@ -178,6 +178,8 @@ pub struct Generated {
     /// What the request cost in US dollars, when the provider reported the tokens it billed and
     /// their rates are known (see [`crate::pricing`]).
     pub cost: Option<f64>,
+    /// The workflow ComfyUI ran (its API format), for a local model: to open in ComfyUI.
+    pub workflow: Option<serde_json::Value>,
 }
 
 /// The caller's side of a running generation.
@@ -288,7 +290,7 @@ pub fn generate(transport: &dyn Transport, settings: &Settings, model: &Model, k
                 }
                 _ => (cloud::parse_gemini(response.status, &response.body)?, None),
             };
-            Ok(Generated { bytes, seed: job.seed, width: size.0, height: size.1, cost })
+            Ok(Generated { bytes, seed: job.seed, width: size.0, height: size.1, cost, workflow: None })
         }
     }
 }
@@ -338,7 +340,7 @@ fn generate_bfl(transport: &dyn Transport, model: &Model, key: &str, job: &Job, 
                 if !r.ok() || r.body.is_empty() {
                     return Err(Error::Server(format!("{who} could not serve the generated image (HTTP {})", r.status)));
                 }
-                return Ok(Generated { bytes: r.body, seed: job.seed, width, height, cost });
+                return Ok(Generated { bytes: r.body, seed: job.seed, width, height, cost, workflow: None });
             }
         }
     }
@@ -545,7 +547,7 @@ fn poll_comfy(
             if !r.ok() || r.body.is_empty() {
                 return Err(Error::Server(format!("ComfyUI could not serve the generated image (HTTP {})", r.status)));
             }
-            return Ok(Generated { bytes: r.body, seed: job.seed, width, height, cost: None });
+            return Ok(Generated { bytes: r.body, seed: job.seed, width, height, cost: None, workflow: Some(q.workflow.clone()) });
         }
     }
     let _ = transport.send(&Request::post_json(format!("{base}/interrupt"), b"{}".to_vec()).timeout(5));

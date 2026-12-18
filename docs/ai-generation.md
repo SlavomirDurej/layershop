@@ -1427,6 +1427,20 @@ and `%mask%`: PhotoCraft uploads the picture and the mask to ComfyUI's input fol
 in their names. The mask file is transparent where to paint, so the second node's **MASK**
 output is the mask. `%denoise%` is a restyle's Strength (1 for text to image and for a fill).
 
+**Starting from one of the app's own workflows.** After a render with a local model, the AI Gen
+panel's **Advanced › Save ComfyUI Workflow…** saves the workflow ComfyUI ran for it, in API
+format, as a `.json` file (`ai.lastWorkflow`; for a batch, its last image). Open it in ComfyUI
+(**Workflow › Open**, or drop it on the canvas) and change samplers, steps or nodes there; its
+pictures are the ones last uploaded to ComfyUI's input folder. To use the changed workflow in
+the panel, export it again with **Workflow › Export (API)**, add a model whose architecture is
+**Custom workflow**, paste it, and press **Fill In Placeholders** under the box
+(`comfy::with_placeholders`): it puts `%prompt%` in the text the samplers' positive conditioning
+comes from (followed up its links), `%seed%` in every whole-number `seed` and `noise_seed`,
+`%width%` and `%height%` in an empty latent's size, and `%image%` and `%mask%` where it loads
+the files above. The negative prompt, steps and CFG stay as the workflow has them. Checked by
+a test that exports every built-in graph that renders without files, fills in its placeholders
+and renders a new prompt and seed through it; not yet tried by hand in ComfyUI.
+
 ## Cloud models
 
 | Provider | Models | Size |
@@ -1672,6 +1686,7 @@ Everything is a command (`photocraft-cli commands | grep '^ai\.'`):
 | `ai.server.status` / `ai.server.find` / `ai.server.stop` | the local server: state, how the running one was started, stop the one PhotoCraft started |
 | `ai.setKey {"provider", "key"}` / `ai.keys` | set a key for this session / which providers have one (`openrouter` and `anthropic` are prompt enhancement's own; `openai`, `xai` and `gemini` serve both) |
 | `ai.enhancePrompt {"prompt", "mode"?: "txt2img"/"imgEdit"/"inpaint"/"img2img", "model"?, "provider"?, "textModel"?, "timeout"?, "words"?, "style"?}` → `{prompt, original, provider, textModel, style}` (`provider: "local"`: a local model on the engine) | rewrite a prompt with the service in `integrations.ai.enhance` (or the one given); a background job, cancellable, that changes no document |
+| `ai.lastWorkflow` → `{workflow, model, mode, fileName}` | the workflow (ComfyUI's API format) ComfyUI ran for this session's last local render, to save and open in ComfyUI; an error before one |
 | `ai.enhanceModels {"provider"?}` → `{provider, models, default}` | the models a service offers for enhancing |
 | `window.panel.aiGen.enhance` / `window.panel.aiGen.restorePrompt` → `{restored}` | shell commands (the running app): press the panel's Enhance (its prompt, task and model; the answer lands in the prompt box) / put back the prompt typed before it (Shift-click on the button) |
 | `window.panel.aiGen.style {"style": id\|""}` → `{style}` / `window.panel.aiGen.batch {"count": 1..10}` → `{count}` | shell commands (the running app): choose the panel's style preset (`""`: No preset) / how many images Generate makes |

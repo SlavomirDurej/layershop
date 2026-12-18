@@ -1083,6 +1083,82 @@ fn substitute(v: &mut Value, numbers: &[(&str, Value)], texts: &[(&str, &str)], 
     }
 }
 
+/// A workflow in ComfyUI's API format (exported from ComfyUI, perhaps first saved from
+/// `ai.lastWorkflow`) made into a custom model's: the values a render fills in put back as their
+/// placeholders where they can be told apart. The prompt (unless `%prompt%` is there already):
+/// the first text up the links from a sampler's or guider's positive conditioning. The seed: every
+/// whole number named `seed` or `noise_seed`. The size: an empty latent's `width` and `height`.
+/// The picture and mask of an inpainting: Load Image of the files this app uploads them as. Returns
+/// the workflow and the placeholders put in, in that order; a value that isn't an API workflow
+/// comes back as it is, with none.
+pub fn with_placeholders(workflow: &Value) -> (Value, Vec<&'static str>) {
+    let mut w = workflow.clone();
+    let mut put: Vec<&'static str> = Vec::new();
+    let is_api = w.as_object().is_some_and(|o| !o.is_empty() && o.values().all(|n| n.get("class_type").is_some_and(Value::is_string)));
+    if !is_api {
+        return (w, put);
+    }
+    let prompt = if workflow.to_string().contains("%prompt%") { None } else { prompt_input(workflow) };
+    let Some(nodes) = w.as_object_mut() else { return (w, put) };
+    let mark = |put: &mut Vec<&'static str>, p: &'static str| {
+        if !put.contains(&p) {
+            put.push(p);
+        }
+    };
+    if let Some((id, key)) = prompt
+        && let Some(v) = nodes.get_mut(&id).and_then(|n| n.get_mut("inputs")).and_then(|i| i.get_mut(&key))
+    {
+        *v = json!("%prompt%");
+        mark(&mut put, "%prompt%");
+    }
+    for node in nodes.values_mut() {
+        let class = node.get("class_type").and_then(Value::as_str).unwrap_or("").to_string();
+        let latent = class.starts_with("Empty") && class.contains("Latent");
+        let Some(inputs) = node.get_mut("inputs").and_then(Value::as_object_mut) else { continue };
+        for (key, v) in inputs.iter_mut() {
+            let whole = v.is_u64() || v.is_i64();
+            let placeholder = match key.as_str() {
+                "seed" | "noise_seed" if whole => "%seed%",
+                "width" if whole && latent => "%width%",
+                "height" if whole && latent => "%height%",
+                "image" if v.as_str() == Some(UPLOAD_IMAGE) => "%image%",
+                "image" if v.as_str() == Some(UPLOAD_MASK) => "%mask%",
+                _ => continue,
+            };
+            *v = json!(placeholder);
+            mark(&mut put, placeholder);
+        }
+    }
+    (w, put)
+}
+
+/// The node and input that hold a workflow's prompt: the first text found going up the links
+/// from a sampler's or guider's positive conditioning (`positive`, or a guider's
+/// `conditioning`), nearest first.
+fn prompt_input(workflow: &Value) -> Option<(String, String)> {
+    const TEXT: [&str; 5] = ["text", "prompt", "text_g", "value", "string"];
+    let nodes = workflow.as_object()?;
+    let link = |v: &Value| v.as_array().filter(|a| a.len() == 2 && a[1].is_u64()).and_then(|a| a[0].as_str().map(str::to_string));
+    let mut queue: std::collections::VecDeque<String> = nodes
+        .values()
+        .filter(|n| n.get("class_type").and_then(Value::as_str).is_some_and(|c| c.contains("Sampler") || c.contains("Guider")))
+        .filter_map(|n| ["positive", "conditioning"].iter().find_map(|k| n.get("inputs").and_then(|i| i.get(*k)).and_then(link)))
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(id) = queue.pop_front() {
+        // A workflow has a few hundred nodes at most: a loop or a giant ends the search.
+        if !seen.insert(id.clone()) || seen.len() > 1000 {
+            continue;
+        }
+        let Some(inputs) = nodes.get(&id).and_then(|n| n.get("inputs")).and_then(Value::as_object) else { continue };
+        if let Some(key) = TEXT.iter().find(|k| inputs.get(**k).and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty())) {
+            return Some((id, (*key).to_string()));
+        }
+        queue.extend(inputs.values().filter_map(link));
+    }
+    None
+}
+
 /// The server address without a trailing slash; an error unless it is an http(s) URL.
 pub fn base_url(url: &str) -> Result<String> {
     let url = url.trim().trim_end_matches('/');
@@ -2064,6 +2140,42 @@ mod tests {
         assert_eq!(w["4"]["inputs"]["note"], "1024x768");
         assert_eq!(w["5"]["inputs"]["text"], "blurry");
         assert_eq!(w["1"]["inputs"]["clip"], json!(["2", 0]));
+    }
+
+    #[test]
+    fn a_workflow_this_app_ran_comes_back_as_a_custom_model() {
+        let again = Job { prompt: "a blue whale".into(), seed: 7, width: 640, height: 512, ..job() };
+        let mut tried = 0;
+        for family in Family::ALL.into_iter().filter(|f| *f != Family::Custom) {
+            let Ok(ran) = workflow(&family.preset(), &job()) else { continue };
+            tried += 1;
+            let (template, put) = with_placeholders(&ran);
+            assert_eq!(put.first(), Some(&"%prompt%"), "{family:?}: {ran}");
+            assert!(put.contains(&"%seed%"), "{family:?}: {put:?}");
+            // Pasted back as a custom model's workflow, it renders what the next job asks.
+            let custom = Model { family: Family::Custom, name: "Mine".into(), workflow: template.to_string(), ..Model::default() };
+            let rendered = workflow(&custom, &again).unwrap().to_string();
+            assert!(rendered.contains("a blue whale"), "{family:?}: {rendered}");
+            assert!(!rendered.contains('%'), "{family:?}: a placeholder left: {rendered}");
+            if put.contains(&"%width%") {
+                assert!(rendered.contains("640") && rendered.contains("512"), "{family:?}");
+            }
+        }
+        assert!(tried > 5, "only {tried} families render without files");
+        // An inpainting's picture and mask are the files this app uploads.
+        let ran = inpaint_workflow(&Family::Flux1Fill.preset(), &job(), &Inpaint { image: UPLOAD_IMAGE, mask: Some(UPLOAD_MASK), denoise: 1.0 }).unwrap();
+        let (template, put) = with_placeholders(&ran);
+        assert!(put.contains(&"%image%") && put.contains(&"%mask%"), "{put:?}");
+        assert!(Model { family: Family::Custom, workflow: template.to_string(), ..Model::default() }.can_inpaint());
+        // One that has its placeholders keeps them; anything else comes back as it was.
+        let (same, put) = with_placeholders(&json!({"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "x %prompt%"}}}));
+        assert_eq!((same["1"]["inputs"]["text"].as_str(), put.len()), (Some("x %prompt%"), 0));
+        for other in [json!({"nodes": [], "links": []}), json!([1, 2]), json!({}), json!("text")] {
+            assert_eq!(with_placeholders(&other), (other.clone(), vec![]));
+        }
+        // A loop in the links ends the search.
+        let looped = json!({"1": {"class_type": "KSampler", "inputs": {"positive": ["2", 0], "seed": 1}}, "2": {"class_type": "X", "inputs": {"a": ["3", 0]}}, "3": {"class_type": "Y", "inputs": {"b": ["2", 0]}}});
+        assert_eq!(with_placeholders(&looped).1, vec!["%seed%"]);
     }
 
     #[test]

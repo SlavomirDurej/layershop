@@ -2181,3 +2181,22 @@ fn nano_banana_3_is_given_the_selection_as_its_own_mask_and_paints_only_there() 
     let (_, sent) = fake.sent.lock().unwrap().last().cloned().unwrap();
     assert!(sent["input"].as_array().unwrap().iter().all(|p| p.get("annotations").is_none()), "{sent}");
 }
+
+#[test]
+fn the_last_local_renders_workflow_can_be_taken_to_comfyui() {
+    let fake = FakeComfy::new(32, 32, [0, 255, 0, 255]);
+    let mut s = session(&fake);
+    let none = s.execute("ai.lastWorkflow", json!({})).unwrap_err().to_string();
+    assert!(none.contains("No local render yet"), "{none}");
+    s.execute("ai.generate", json!({"prompt": "a green field", "seed": 5})).unwrap();
+    let sent = s.execute("ai.lastWorkflow", json!({})).unwrap();
+    // What ComfyUI was given, as it was given: it opens there as it ran here.
+    assert_eq!(sent["workflow"], fake.queued()["prompt"]);
+    assert_eq!((sent["model"].as_str(), sent["mode"].as_str()), (Some("z"), Some("txt2img")));
+    assert!(sent["fileName"].as_str().is_some_and(|n| n.ends_with("-workflow.json") && !n.contains(['/', '\\', ' '])), "{sent}");
+    // A file name of the model's own, without what a file name can't hold.
+    for model in ["my model/v2", "../..", "C:\\x", ""] {
+        let name = workflow_file_name(model);
+        assert!(name.ends_with("workflow.json") && !name.contains(['/', '\\', ' ', ':']) && !name.starts_with(['.', '-']), "{model}: {name}");
+    }
+}

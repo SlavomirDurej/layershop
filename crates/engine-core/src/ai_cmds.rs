@@ -119,6 +119,16 @@ pub struct AiRuntime {
     /// The Hugging Face sign-in changed here (signed in, renewed, signed out): the app saves the
     /// keys ([`Self::take_keys_dirty`]).
     keys_dirty: bool,
+    /// The workflow the last local render of this session ran (`ai.lastWorkflow`).
+    pub last_workflow: Option<SentWorkflow>,
+}
+
+/// A workflow ComfyUI ran for `ai.generate`: its API format, the model and the task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SentWorkflow {
+    pub workflow: Value,
+    pub model: String,
+    pub mode: &'static str,
 }
 
 impl std::fmt::Debug for AiRuntime {
@@ -2031,6 +2041,10 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             Ok((made, stopped, layer_mask))
         },
         move |s, (made, stopped, layer_mask): (Vec<Made>, Option<String>, Option<Surface>)| {
+            // The last image's workflow, for ComfyUI (`ai.lastWorkflow`).
+            if let Some(workflow) = made.iter().rev().find_map(|(_, _, image)| image.workflow.clone()) {
+                s.ai.last_workflow = Some(SentWorkflow { workflow, model: model_id.clone(), mode });
+            }
             let mut render = (0, 0);
             let mut frames_made = 0;
             let (mut timeline_fps, mut animation_fps) = (None, None);
@@ -2104,6 +2118,23 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             }))
         },
     )
+}
+
+/// `ai.lastWorkflow`: the workflow ComfyUI ran for this session's last local render, in its API
+/// format, to save and open in ComfyUI.
+fn last_workflow(s: &mut Session, _: &Value) -> Result<Value> {
+    let sent = s.ai.last_workflow.as_ref().ok_or_else(|| {
+        EngineError::Other("No local render yet in this session: generate with a local (ComfyUI) model first, then save its workflow".into())
+    })?;
+    Ok(json!({"workflow": sent.workflow, "model": sent.model, "mode": sent.mode, "fileName": workflow_file_name(&sent.model)}))
+}
+
+/// The file name a workflow of `model` is saved as: its id's letters and digits, then
+/// `-workflow.json`.
+fn workflow_file_name(model: &str) -> String {
+    let stem: String = model.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).take(60).collect();
+    let stem = stem.trim_matches('-');
+    if stem.is_empty() { "workflow.json".into() } else { format!("{stem}-workflow.json") }
 }
 
 /// One image of a generation, fitted: its frames (one for a still; for an animation, each frame
@@ -2501,6 +2532,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"provider":"openai|gemini|xai|meta|bfl|openrouter|anthropic","key":str (empty removes it)} (kept for this session; the app saves it apart from the preferences; openrouter and anthropic are used by prompt enhancement only, openai, xai and gemini by both)"##,
             enabled: always,
             run: set_key,
+            journal: false,
+        },
+        CommandSpec {
+            id: "ai.lastWorkflow",
+            label: "AI Last Workflow",
+            menu: &[],
+            shortcut: None,
+            params: r##"{} → {workflow (ComfyUI's API format: {node id:{class_type,inputs}}),model,mode,fileName (a name to save it as)}: the workflow ComfyUI ran for this session's last local render (ai.generate with a local model; for a batch, its last image). Save it as a .json file and open it in ComfyUI (Workflow › Open, or drop it on the canvas) to change it there; its pictures are the ones last uploaded to ComfyUI's input folder. An error before any local render. Changes nothing"##,
+            enabled: always,
+            run: last_workflow,
             journal: false,
         },
         CommandSpec {

@@ -804,16 +804,16 @@ fn the_panel_asks_for_room_for_its_generate_button() {
     app.ui.ai_gen.mode = Mode::Edit;
     assert_eq!(wanted_height(&app), base + ROW);
     app.ui.ai_gen.advanced = true;
-    // (The seed and the LoRAs heading of a local model: a fill asks nothing more.)
-    assert_eq!(wanted_height(&app), base + 3.0 * ROW);
+    // (The seed, the LoRAs heading and the workflow of a local model: a fill asks nothing more.)
+    assert_eq!(wanted_height(&app), base + 4.0 * ROW);
     // A model that changes a picture both ways has the method to choose as well.
     add_model(&mut app, Model { id: "flux".into(), ..Family::Flux2.preset() });
     app.ui.ai_gen.edit_model = "flux".into();
     app.ui.ai_gen.method = Method::Fill;
-    assert_eq!(wanted_height(&app), base + 4.0 * ROW);
-    // Create: the seed with the render size, Alpha Channel and the LoRAs heading.
+    assert_eq!(wanted_height(&app), base + 5.0 * ROW);
+    // Create: the seed with the render size, Alpha Channel, the LoRAs heading and the workflow.
     app.ui.ai_gen.mode = Mode::Create;
-    assert_eq!(wanted_height(&app), base + 3.0 * ROW);
+    assert_eq!(wanted_height(&app), base + 4.0 * ROW);
 }
 
 #[test]
@@ -1303,7 +1303,7 @@ fn the_advanced_section_opens_the_settings_of_the_task_in_front() {
     let closed = wanted_height(&app);
     app.ui.ai_gen.advanced = true;
     app.ui.ai_gen.seed = Some(7);
-    // (Create: the seed with the render size, and Alpha Channel.)
+    // (Create, with the cloud model chosen: the seed with the render size, and Alpha Channel.)
     assert_eq!((rows(&app), wanted_height(&app)), (2, closed + 2.0 * ROW));
     draw_panel(&mut app);
     (app.ui.ai_gen.mode, app.ui.ai_gen.task) = (Mode::Edit, EditTask::Restyle);
@@ -1312,11 +1312,12 @@ fn the_advanced_section_opens_the_settings_of_the_task_in_front() {
     app.ui.ai_gen.task = EditTask::Change;
     for (id, method, want) in [
         // (An instruction also has its quality and Alpha Channel; a fill asks nothing more. A
-        // model that only edits is asked by instruction, whatever the method.)
-        ("flux", Method::Instruct, 4),
-        ("flux", Method::Fill, 2),
-        ("fill", Method::Instruct, 1),
-        ("q21", Method::Fill, 3),
+        // model that only edits is asked by instruction, whatever the method. A local model's
+        // workflow is a row of its own; a cloud model has none.)
+        ("flux", Method::Instruct, 5),
+        ("flux", Method::Fill, 3),
+        ("fill", Method::Instruct, 2),
+        ("q21", Method::Fill, 4),
         ("gpt", Method::Instruct, 4),
         ("gpt", Method::Fill, 2),
     ] {
@@ -2815,15 +2816,15 @@ fn loras_are_added_per_model_with_a_strength_and_come_back_with_load_prompt() {
     // Open, Advanced has a LoRAs heading for a local model, and a row for each LoRA added.
     let closed = wanted_height(&app);
     app.ui.ai_gen.advanced = true;
-    // (The seed with the render size, Alpha Channel and the LoRAs heading.)
-    assert_eq!(wanted_height(&app), closed + 3.0 * ROW);
+    // (The seed with the render size, Alpha Channel, the LoRAs heading and the workflow.)
+    assert_eq!(wanted_height(&app), closed + 4.0 * ROW);
     let added = vec![
         PanelLora { file: "ink_v1.safetensors".into(), strength: 0.8, on: true },
         PanelLora { file: "styles/oil_paint.safetensors".into(), strength: 1.2, on: false },
         PanelLora { file: "gone.safetensors".into(), strength: 0.5, on: true },
     ];
     app.ui.ai_gen.loras.insert("z".into(), added.clone());
-    assert_eq!(wanted_height(&app), closed + 6.0 * ROW);
+    assert_eq!(wanted_height(&app), closed + 7.0 * ROW);
     draw_panel(&mut app);
     // Drawing leaves them as they are.
     assert_eq!(app.ui.ai_gen.loras["z"], added);
