@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use photocraft_aigen::Launch;
-use photocraft_aigen::launch::join_args;
+use photocraft_aigen::launch::{join_args, split_args};
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{FOLDERS, LEGACY_FOLDERS, Manifest, split_key};
-use crate::plan::{Layout, MARKER, PART};
+use crate::plan::{Layout, MARKER, MODEL_PATHS, PART, same_folder};
 pub use crate::plan::{has_model_folders, models_root};
 use crate::{Error, Result};
 
@@ -167,6 +167,11 @@ pub fn list_all_models(models_dir: &Path, extra: &[PathBuf]) -> BTreeMap<String,
 /// `run_nvidia_gpu.bat`), without the browser it would open, with the models folder added.
 /// `cpu`: on the processor, as its `run_cpu.bat` does, for a PC without a graphics card it can use.
 pub fn launch(manifest: &Manifest, layout: &Layout, cpu: bool) -> Launch {
+    launch_in(manifest, &layout.engine_root, cpu)
+}
+
+/// [`launch`] for the engine in `root`, whichever version it is.
+pub fn launch_in(manifest: &Manifest, root: &Path, cpu: bool) -> Launch {
     let script = manifest.comfy.script.replace('/', std::path::MAIN_SEPARATOR_STR);
     let mut args = vec![
         // Python's `-s`: the user's own site-packages stay out of the engine.
@@ -175,12 +180,29 @@ pub fn launch(manifest: &Manifest, layout: &Layout, cpu: bool) -> Launch {
         "--windows-standalone-build".into(),
         "--disable-auto-launch".into(),
         "--extra-model-paths-config".into(),
-        layout.model_paths.to_string_lossy().into_owned(),
+        root.join(MODEL_PATHS).to_string_lossy().into_owned(),
     ];
     if cpu {
         args.push("--cpu".into());
     }
-    Launch { python: layout.python.to_string_lossy().into_owned(), folder: layout.engine_root.to_string_lossy().into_owned(), args: join_args(&args) }
+    let python = manifest.comfy.python.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
+    Launch { python: python.to_string_lossy().into_owned(), folder: root.to_string_lossy().into_owned(), args: join_args(&args) }
+}
+
+/// `path` with the folder `from` it is in (or is) replaced by `to`; `None` when it isn't in `from`.
+pub fn rebased(path: &str, from: &Path, to: &Path) -> Option<String> {
+    let path = Path::new(path.trim());
+    let root = path.ancestors().find(|a| same_folder(a, from))?;
+    let rest = path.strip_prefix(root).ok()?;
+    let moved = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
+    Some(moved.to_string_lossy().into_owned())
+}
+
+/// `launch` with every path in the folder `from` moved to `to`; the rest of it stays as it is.
+pub fn rebased_launch(launch: &Launch, from: &Path, to: &Path) -> Launch {
+    let moved = |text: &str| rebased(text, from, to).unwrap_or_else(|| text.to_string());
+    let args: Vec<String> = split_args(&launch.args).iter().map(|a| moved(a)).collect();
+    Launch { python: moved(&launch.python), folder: moved(&launch.folder), args: join_args(&args) }
 }
 
 /// The first port from `from` up that nothing on this computer listens on.
@@ -379,8 +401,7 @@ pub fn remove_models(manifest: &Manifest, models_dir: &Path, ids: &[String], kee
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::{Choices, MODEL_PATHS, same_folder};
-    use photocraft_aigen::launch::split_args;
+    use crate::plan::Choices;
 
     fn manifest() -> &'static Manifest {
         Manifest::bundled().unwrap()

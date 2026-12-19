@@ -466,6 +466,104 @@ mod native {
         root
     }
 
+    /// A `LocalServer` that knows of no ComfyUI.
+    struct NoServer;
+
+    impl photocraft_aigen::LocalServer for NoServer {
+        fn ensure(&self, _: &dyn Transport, _: &photocraft_aigen::Settings, _: &photocraft_aigen::Control<'_>) -> photocraft_aigen::Result<()> {
+            Err(photocraft_aigen::Error::Config("no".into()))
+        }
+        fn stop(&self) -> bool {
+            false
+        }
+        fn state(&self) -> photocraft_aigen::ServerState {
+            photocraft_aigen::ServerState::NotStarted
+        }
+        fn find(&self, _: &dyn Transport, _: &str) -> photocraft_aigen::Result<photocraft_aigen::Launch> {
+            Err(photocraft_aigen::Error::Config("no ComfyUI Desktop installation was found".into()))
+        }
+    }
+
+    /// Nothing answers anywhere.
+    struct Offline;
+
+    impl Transport for Offline {
+        fn send(&self, _: &Request) -> photocraft_aigen::Result<Response> {
+            Err(photocraft_aigen::Error::Network("refused".into()))
+        }
+    }
+
+    /// Issue 33: a portable copy taken to another folder or computer kept the old full paths, so
+    /// its own engine and models were lost, and Find Installation did not know the engine.
+    #[test]
+    fn a_portable_copy_that_moved_finds_its_engine_and_models_again() {
+        use photocraft_aisetup::plan::MODEL_PATHS;
+        let mut rig = Rig::new();
+        let base = rig.dir.path().to_path_buf();
+        let local = |app: &str| base.join(app).join("LayerShopData").join("LocalAI");
+        let text = |p: PathBuf| p.to_string_lossy().into_owned();
+        let env_at = |rig: &mut Rig, app: &str| {
+            let env = rig.s.ai_setup.env.as_mut().unwrap();
+            env.state_file = base.join(app).join("LayerShopData").join("ai-setup.json");
+            (env.engine_dir, env.models_dir) = (text(local(app).join("engine")), text(local(app).join("models")));
+        };
+        env_at(&mut rig, "Old");
+        let root = local("Old").join("engine").join("0.39.0");
+        write(&root.join("python_embeded").join("python.exe"), b"python");
+        write(&root.join("ComfyUI").join("main.py"), b"main");
+        write(&root.join(MODEL_PATHS), b"old");
+        write(&local("Old").join("models").join("vae").join("mine.safetensors"), b"vae");
+        runtime::write_marker(&root, &runtime::Marker { version: "0.39.0".into(), variant: "nvidia".into(), sha256: "ab".into() }).unwrap();
+        let record = SetupState {
+            phase: Phase::Done,
+            choices: Choices { engine_dir: text(local("Old").join("engine")), models_dir: text(local("Old").join("models")), ..Choices::default() },
+            ..SetupState::default()
+        };
+        state::save(&rig.s.ai_setup.env.as_ref().unwrap().state_file, &record).unwrap();
+        let mut launch = runtime::launch_in(&rig.manifest, &root, false);
+        launch.args.push_str(" --lowvram");
+        rig.s.edit_prefs(|p| p.integrations.ai.comfy_launch = launch);
+        // Where it was set up there is nothing to follow.
+        assert!(!follow_moved_folder(&mut rig.s).unwrap());
+
+        std::fs::rename(base.join("Old"), base.join("New")).unwrap();
+        env_at(&mut rig, "New");
+        assert!(follow_moved_folder(&mut rig.s).unwrap());
+        let launch = rig.s.prefs().integrations.ai.comfy_launch.clone();
+        assert!(Path::new(&launch.python).is_file() && Path::new(&launch.folder).is_dir(), "{launch:?}");
+        assert!(!launch.args.contains("Old") && launch.args.contains("New") && launch.args.ends_with("--lowvram"), "{launch:?}");
+        let yaml = std::fs::read_to_string(Path::new(&launch.folder).join(MODEL_PATHS)).unwrap();
+        assert!(yaml.contains("New") && !yaml.contains("Old"), "{yaml}");
+        let status = rig.run("ai.setup.status", json!({})).unwrap();
+        assert_eq!((status["state"].as_str(), status["engines"][0]["version"].as_str()), (Some("done"), Some("0.39.0")));
+        assert_eq!(status["modelFiles"]["vae"], json!(["mine.safetensors"]));
+        assert!(!follow_moved_folder(&mut rig.s).unwrap(), "once is enough");
+
+        // Find Installation knows the app's own engine, with no ComfyUI running or recorded.
+        rig.s.ai.transport = Some(Arc::new(Offline));
+        rig.s.ai.server = Some(Arc::new(NoServer));
+        rig.s.edit_prefs(|p| p.integrations.ai.comfy_launch = photocraft_aigen::Launch::default());
+        let found = rig.run("ai.server.find", json!({})).unwrap();
+        assert_eq!((found["python"].as_str(), found["folder"].as_str()), (Some(launch.python.as_str()), Some(launch.folder.as_str())));
+    }
+
+    /// A folder the user chose that isn't there now (its drive is unplugged) is not given up for
+    /// an engine left in the default place, and another ComfyUI's launch settings stay.
+    #[test]
+    fn only_the_apps_own_moved_folder_is_followed() {
+        let mut rig = Rig::new();
+        fake_engine(&rig);
+        let mut record = rig.s.ai_setup.record();
+        let gone = rig.dir.path().join("unplugged").join("AI").join("engine").to_string_lossy().into_owned();
+        record.choices.engine_dir.clone_from(&gone);
+        state::save(&rig.s.ai_setup.env.as_ref().unwrap().state_file, &record).unwrap();
+        assert!(!follow_moved_folder(&mut rig.s).unwrap());
+        assert_eq!(rig.s.ai_setup.record().choices.engine_dir, gone);
+        let theirs =
+            photocraft_aigen::Launch { python: "/theirs/python".into(), folder: "/theirs".into(), args: "main.py --base-directory /theirs/data".into() };
+        assert_eq!(runtime::rebased_launch(&theirs, Path::new("/old/engine"), Path::new("/new/engine")), theirs);
+    }
+
     /// An engine older than the one this version installs is offered as an update, which is
     /// refused once the engine is current or when the ComfyUI is the user's own.
     #[test]

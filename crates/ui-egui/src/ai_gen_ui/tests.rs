@@ -483,16 +483,25 @@ fn the_page_divides_whatever_width_the_dialog_gives_it() {
 fn browse_fills_the_launch_settings_from_the_chosen_file() {
     let mut app = app();
     let (_, mut f) = dialog_fields(&mut app);
+    let dir = tempfile::tempdir().unwrap();
+    let (script, python) = (dir.path().join("ComfyUI").join("main.py"), dir.path().join("python").join("python.exe"));
+    for file in [&script, &python] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"").unwrap();
+    }
+    // Settings from before ComfyUI was moved: the Python they name isn't there any more.
+    *f.get_mut("values").unwrap().pointer_mut("/integrations/ai/comfyLaunch").unwrap() =
+        json!({"python": dir.path().join("gone").join("python.exe"), "folder": dir.path().join("gone"), "args": ""});
     // A chosen main.py sets the folder and the script, and asks for the other half.
-    picked(&mut f, "C:/nowhere/ComfyUI/main.py");
+    picked(&mut f, &script.to_string_lossy());
     let launch = f["values"]["integrations"]["ai"]["comfyLaunch"].clone();
     assert_eq!(launch["args"], "main.py");
-    assert!(launch["folder"].as_str().unwrap().replace('\\', "/").ends_with("nowhere/ComfyUI"));
-    assert!(f[LAUNCH_STATUS]["text"].as_str().unwrap().contains("Python"));
+    assert_eq!(launch["folder"].as_str().map(std::path::Path::new), script.parent());
+    assert!(f[LAUNCH_STATUS]["text"].as_str().unwrap().contains("Now choose its Python"));
     // Then the Python: both set, nothing else changed.
-    picked(&mut f, "C:/nowhere/ComfyUI/.venv/Scripts/python.exe");
+    picked(&mut f, &python.to_string_lossy());
     let launch = f["values"]["integrations"]["ai"]["comfyLaunch"].clone();
-    assert!(launch["python"].as_str().unwrap().ends_with("python.exe"));
+    assert_eq!(launch["python"].as_str().map(std::path::Path::new), Some(python.as_path()));
     assert_eq!(launch["args"], "main.py");
     assert_eq!(f[LAUNCH_STATUS]["error"], false);
     assert!(f[LAUNCH_STATUS]["text"].as_str().unwrap().contains("Python and folder are set"));

@@ -217,24 +217,60 @@ fn python_candidates(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     ]
 }
 
+/// `args` running `script`: in place of the script they name (which Python's own options, such as
+/// `-s`, may come before), or in front when they name none.
+fn with_script(args: &str, script: &str) -> String {
+    let mut args = split_args(args);
+    match args.iter_mut().find(|a| a.to_ascii_lowercase().ends_with(".py")) {
+        Some(named) => *named = script.to_string(),
+        None => args.insert(0, script.to_string()),
+    }
+    join_args(&args)
+}
+
+/// `args` with every extra model paths file that isn't there any more (ComfyUI quits on one) found
+/// again by its name in `folder` or the folder above it, or left out.
+fn with_model_paths(args: &str, folder: &std::path::Path, exists: &dyn Fn(&std::path::Path) -> bool) -> String {
+    const FLAG: &str = "--extra-model-paths-config";
+    let mut out: Vec<String> = Vec::new();
+    let mut reading = false;
+    for arg in split_args(args) {
+        if arg.starts_with("--") {
+            // The flag before this one lost all its files.
+            if out.last().is_some_and(|a| a == FLAG) {
+                out.pop();
+            }
+            reading = arg == FLAG;
+        } else if reading && !exists(&folder.join(&arg)) {
+            let name = arg.rsplit(['/', '\\']).next().unwrap_or_default();
+            let found = [Some(folder), folder.parent()].into_iter().flatten().map(|d| d.join(name)).find(|p| exists(p));
+            out.extend(found.map(|p| p.to_string_lossy().into_owned()));
+            continue;
+        }
+        out.push(arg);
+    }
+    if out.last().is_some_and(|a| a == FLAG) {
+        out.pop();
+    }
+    join_args(&out)
+}
+
 /// The launch settings after the user picked `path` with Browse, starting from `current`:
-/// a Python executable sets the Python; a script (`main.py`) sets the folder and, when there are
-/// no arguments yet, the script to run. Whichever half is still empty is filled in when it sits
-/// in one of the usual places next to the other. `exists` answers "is this a file?".
+/// a Python executable sets the Python; a script (`main.py`) sets the folder and the script to
+/// run. The other half is filled in when it is empty or names something that isn't there (a
+/// ComfyUI that was moved, settings from another computer) and sits in one of the usual places
+/// next to the picked one; what is there is kept. `exists` answers "is this a file?".
 pub fn from_picked(path: &str, current: &Launch, exists: &dyn Fn(&std::path::Path) -> bool) -> Launch {
     use std::path::Path;
     let mut launch = current.clone();
     let picked = Path::new(path.trim());
-    let name = picked.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+    let name = picked.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let text = |p: &Path| p.to_string_lossy().into_owned();
-    if name.ends_with(".py") {
+    if name.to_ascii_lowercase().ends_with(".py") {
         let folder = picked.parent().unwrap_or(Path::new(""));
         launch.folder = text(folder);
-        if split_args(&launch.args).first().is_none_or(|a| !a.to_ascii_lowercase().ends_with(".py")) {
-            let script = picked.file_name().and_then(|n| n.to_str()).unwrap_or("main.py").to_string();
-            launch.args = join_args(&std::iter::once(script).chain(split_args(&launch.args)).collect::<Vec<_>>());
-        }
-        if launch.python.trim().is_empty()
+        launch.args = with_model_paths(&with_script(&launch.args, name), folder, exists);
+        if !exists(Path::new(launch.python.trim()))
             && let Some(python) = python_candidates(folder).into_iter().find(|p| exists(p))
         {
             // The portable build wants its own flag, as its `run_*.bat` files pass it.
@@ -245,14 +281,13 @@ pub fn from_picked(path: &str, current: &Launch, exists: &dyn Fn(&std::path::Pat
         }
     } else if !name.is_empty() {
         launch.python = text(picked);
-        if launch.folder.trim().is_empty() {
+        let script = split_args(&launch.args).into_iter().find(|a| a.to_ascii_lowercase().ends_with(".py")).unwrap_or_else(|| "main.py".into());
+        if launch.folder.trim().is_empty() || !exists(&Path::new(launch.folder.trim()).join(script)) {
             // `<project>/.venv/Scripts/python.exe`, `<portable>/python_embeded/python.exe`.
             let roots = picked.ancestors().skip(1).take(3);
             if let Some(folder) = roots.flat_map(|r| [r.to_path_buf(), r.join("ComfyUI")]).find(|d| exists(&d.join("main.py"))) {
+                launch.args = with_model_paths(&with_script(&launch.args, "main.py"), &folder, exists);
                 launch.folder = text(&folder);
-                if launch.args.trim().is_empty() {
-                    launch.args = "main.py".into();
-                }
             }
         }
     }
@@ -769,7 +804,9 @@ mod native {
             let launch = &settings.comfy_launch;
             let python = launch.python.trim();
             let folder = launch.folder.trim();
-            let hint = format!("Start ComfyUI yourself, then open {WHERE} and press Find Installation to fill it in.");
+            let hint = format!(
+                "If it was moved, choose it again with Browse in {WHERE}. Or start ComfyUI yourself, then press Find Installation there to fill it in."
+            );
             if python.is_empty() && folder.is_empty() {
                 return Err(Error::Config(format!("Starting it is switched on, but its Python and folder are not set. {hint}")));
             }
@@ -1219,6 +1256,8 @@ mod tests {
         // Picking the Python finds the folder beside it; existing choices are kept.
         let l = from_picked("/p/python_embeded/python.exe", &Launch::default(), &files);
         assert_eq!((l.folder.as_str(), l.args.as_str()), ("/p/ComfyUI", "main.py"));
+        // (a Python that is there is the user's choice).
+        let files = on_disk(&["/p/ComfyUI/main.py", "/p/python_embeded/python.exe", "/my/python", "/other/python3", "/old/main.py"]);
         let mine = Launch { python: "/my/python".into(), folder: "/old".into(), args: "main.py --lowvram".into() };
         let l = from_picked("/p/ComfyUI/main.py", &mine, &files);
         assert_eq!(l, Launch { python: "/my/python".into(), folder: "/p/ComfyUI".into(), args: "main.py --lowvram".into() });
@@ -1230,6 +1269,26 @@ mod tests {
         // Nothing picked, or nothing recognisable: unchanged.
         assert_eq!(from_picked("", &mine, &files), mine);
         assert_eq!(from_picked("   ", &mine, &files), mine);
+        // Settings of the app's own engine from before its folder moved: picking either half where
+        // it is now leaves nothing that points at the old place, and one script, not two.
+        let files = on_disk(&["/new/0.48.0/ComfyUI/main.py", "/new/0.48.0/python_embeded/python.exe", "/new/0.48.0/models.yaml"]);
+        let moved = Launch {
+            python: "/gone/0.48.0/python_embeded/python.exe".into(),
+            folder: "/gone/0.48.0".into(),
+            args: "-s ComfyUI/main.py --windows-standalone-build --extra-model-paths-config /gone/0.48.0/models.yaml --lowvram".into(),
+        };
+        for picked in ["/new/0.48.0/ComfyUI/main.py", "/new/0.48.0/python_embeded/python.exe"] {
+            let l = from_picked(picked, &moved, &files);
+            assert_eq!((l.python.as_str(), l.folder.as_str()), ("/new/0.48.0/python_embeded/python.exe", "/new/0.48.0/ComfyUI"), "{picked}");
+            assert_eq!(
+                l.args.replace('\\', "/"),
+                "-s main.py --windows-standalone-build --extra-model-paths-config /new/0.48.0/models.yaml --lowvram",
+                "{picked}"
+            );
+        }
+        // A model paths file that is nowhere is left out: ComfyUI quits on a missing one.
+        let l = from_picked("/p/ComfyUI/main.py", &moved, &on_disk(&["/p/ComfyUI/main.py"]));
+        assert_eq!(l.args, "-s main.py --windows-standalone-build --lowvram");
     }
 
     #[test]

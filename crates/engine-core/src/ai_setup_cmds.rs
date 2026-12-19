@@ -99,7 +99,9 @@ fn vram_param(p: &Value, cmd: &str) -> Result<Option<u64>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{AiSetup, Finished, SetupEnv, poll};
+pub(crate) use native::own_launch;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{AiSetup, Finished, SetupEnv, follow_moved_folder, poll};
 
 #[cfg(target_arch = "wasm32")]
 pub use web::AiSetup;
@@ -287,6 +289,70 @@ mod native {
         s.ai_setup.last = Some(finished);
         s.ai_setup.seq = s.ai_setup.seq.saturating_add(1);
         true
+    }
+
+    /// The default folder `now`, when `recorded` is the same folder of the app from before it was
+    /// moved: gone, while `now` is there, under the same names (`LayerShopData/LocalAI/engine`).
+    /// A folder the user chose elsewhere, on a drive that isn't plugged in, is not one.
+    fn moved_to(recorded: &str, now: &str) -> Option<PathBuf> {
+        let (recorded, now) = (Path::new(recorded.trim()), Path::new(now.trim()));
+        // From the end, whatever separators and drive letter the other computer used.
+        let tail = |p: &Path| p.components().rev().take(3).map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+        let moved = !plan::same_folder(recorded, now) && tail(recorded).len() == 3 && tail(recorded) == tail(now) && !recorded.exists() && now.is_dir();
+        moved.then(|| now.to_path_buf())
+    }
+
+    /// A portable copy that was moved, or copied to another computer, brings its engine and
+    /// models along, but the setup's record, the engine's list of models folders and the launch
+    /// settings hold full paths: point them at where the app is now. The app calls this once, when
+    /// it has set [`AiSetup::env`]. Returns whether anything changed.
+    pub fn follow_moved_folder(s: &mut Session) -> Result<bool> {
+        let Some(env) = s.ai_setup.env.clone() else { return Ok(false) };
+        let mut record = s.ai_setup.record();
+        if record.choices.route != Route::Managed || s.ai_setup.running() {
+            return Ok(false);
+        }
+        let old_engine = record.choices.engine_dir.clone();
+        let engine = moved_to(&old_engine, &env.engine_dir);
+        let models = moved_to(&record.choices.models_dir, &env.models_dir);
+        if engine.is_none() && models.is_none() {
+            return Ok(false);
+        }
+        if let Some(dir) = &engine {
+            record.choices.engine_dir = dir.to_string_lossy().into_owned();
+        }
+        if let Some(dir) = &models {
+            record.choices.models_dir = dir.to_string_lossy().into_owned();
+        }
+        // The record last: a write that fails leaves the move to be noticed again next time.
+        let yaml = runtime::model_paths_yaml(Path::new(record.choices.models_dir.trim()), &record.choices.extra_models());
+        for (root, _) in runtime::installed_engines(Path::new(record.choices.engine_dir.trim())) {
+            let path = root.join(plan::MODEL_PATHS);
+            std::fs::write(&path, &yaml).map_err(|e| EngineError::Other(format!("Could not write `{}`: {e}", path.display())))?;
+        }
+        if let Some(dir) = &engine {
+            // Only what is in the old folder: launch settings of another ComfyUI are the user's.
+            s.edit_prefs(|prefs| {
+                let launch = &mut prefs.integrations.ai.comfy_launch;
+                *launch = runtime::rebased_launch(launch, Path::new(old_engine.trim()), dir);
+            });
+        }
+        state::save(&env.state_file, &record).map_err(|e| EngineError::Other(format!("Could not save the setup's record: {e}")))?;
+        Ok(true)
+    }
+
+    /// How the engine this app installed is started, when it is there: the newest one.
+    pub(crate) fn own_launch(s: &Session) -> Option<Launch> {
+        let record = s.ai_setup.record();
+        let dir = record.choices.engine_dir.trim();
+        if record.choices.route != Route::Managed || record.phase != Phase::Done || dir.is_empty() {
+            return None;
+        }
+        let m = manifest(s).ok()?;
+        runtime::installed_engines(Path::new(dir)).into_iter().map(|(root, _)| runtime::launch_in(&m, &root, record.choices.cpu)).find(|launch| {
+            let script = m.comfy.script.split('/').fold(PathBuf::from(&launch.folder), |p, part| p.join(part));
+            Path::new(&launch.python).is_file() && script.is_file()
+        })
     }
 
     /// A sign-in that has ended: what it brought is stored with the keys, or why it failed kept.

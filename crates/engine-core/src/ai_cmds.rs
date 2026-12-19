@@ -2341,12 +2341,21 @@ fn comfy_models(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
-/// `ai.server.find`: the launch settings of the ComfyUI that is running now.
+/// `ai.server.find`: the launch settings of the ComfyUI that is running now, else of the engine
+/// the Local AI setup installed, else of the one ComfyUI Desktop did.
 fn server_find(s: &mut Session, p: &Value) -> Result<Value> {
     let settings = server_settings(s, p, "ai.server.find")?;
     let transport = transport(s)?;
     let server = s.ai.server.clone().ok_or_else(|| EngineError::Other("starting ComfyUI is not available here: it needs the desktop app".into()))?;
-    let launch = server.find(transport.as_ref(), &settings.comfy_url).map_err(ai_error)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let own = crate::ai_setup_cmds::own_launch(s)
+        .filter(|_| !photocraft_aigen::launch::is_running(transport.as_ref(), settings.comfy_url.trim().trim_end_matches('/')));
+    #[cfg(target_arch = "wasm32")]
+    let own = None;
+    let launch = match own {
+        Some(launch) => launch,
+        None => server.find(transport.as_ref(), &settings.comfy_url).map_err(ai_error)?,
+    };
     let found = serde_json::to_value(&launch).map_err(|e| EngineError::Other(e.to_string()))?;
     // Where a ComfyUI started so keeps its models, as its settings give them.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2499,7 +2508,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Find ComfyUI Installation",
             menu: &[],
             shortcut: None,
-            params: r##"{"url":str?,"settings":{…}?=the saved integrations.ai} → {python,folder,args,modelsFolders:[folder,…] (where it reads model files, as its settings give them)}: how the ComfyUI running at the address was started (it must be running)"##,
+            params: r##"{"url":str?,"settings":{…}?=the saved integrations.ai} → {python,folder,args,modelsFolders:[folder,…] (where it reads model files, as its settings give them)}: how the ComfyUI running at the address was started; when none is, how the engine ai.setup installed is, or else the one ComfyUI Desktop installed"##,
             enabled: always,
             run: server_find,
             journal: false,

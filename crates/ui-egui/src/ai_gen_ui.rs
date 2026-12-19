@@ -3570,7 +3570,7 @@ fn launch_settings(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<S
     ui.add_space(6.0);
     let find = ui.add_enabled_ui(!busy, |ui| widgets::secondary_button(ui, tr("Find Installation"), 130.0)).inner;
     if find
-        .on_hover_text(tr("Fill these in: from the ComfyUI that is running now, or else from the one ComfyUI Desktop installed. For any other installation use Browse"))
+        .on_hover_text(tr("Fill these in: from the ComfyUI that is running now, or else from the one PhotoCraft or ComfyUI Desktop installed. For any other installation use Browse"))
         .clicked()
     {
         f.insert(ACTION.into(), json!("find"));
@@ -4754,7 +4754,8 @@ fn browse(app: &mut PhotocraftApp, f: &mut Map<String, Value>, python: bool) {
 fn picked(f: &mut Map<String, Value>, path: &str) {
     let current: photocraft_aigen::Launch = serde_json::from_value(draft(f).get("comfyLaunch").cloned().unwrap_or(Value::Null)).unwrap_or_default();
     let launch = photocraft_aigen::launch::from_picked(path, &current, &|p| p.is_file());
-    let missing = match (launch.python.trim().is_empty(), launch.folder.trim().is_empty()) {
+    // Not there counts as missing too: settings from before ComfyUI was moved.
+    let missing = match (!std::path::Path::new(launch.python.trim()).is_file(), !std::path::Path::new(launch.folder.trim()).is_dir()) {
         (true, _) => Some(tr("Now choose its Python with Browse (python.exe in ComfyUI's .venv or python_embeded folder).")),
         (_, true) => Some(tr("Now choose ComfyUI's main.py with Browse.")),
         _ => None,

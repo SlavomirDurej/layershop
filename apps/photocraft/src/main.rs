@@ -759,6 +759,12 @@ fn main() -> eframe::Result {
                     manifest: None,
                     hf_client_id: photocraft_aisetup::hf::client_id(),
                 });
+                // A portable copy moved to another folder or computer finds its engine again.
+                match photocraft_engine::ai_setup_cmds::follow_moved_folder(&mut app.session) {
+                    Ok(true) => log::info!("the Local AI engine and models moved with the app: their paths were updated"),
+                    Ok(false) => {}
+                    Err(e) => log::warn!("the Local AI engine and models moved with the app, but their paths could not be updated: {e}"),
+                }
             }
             // Long commands and file opens run as background jobs with progress and Cancel (#210).
             // Set before the wizard is offered: its look at this PC (seconds of system queries)

@@ -956,6 +956,11 @@ test image that runs out of memory (not a failed install: a smaller model is sug
 The setup's own record (what was chosen, how far it got) is `ai-setup.json` in the settings
 folder: a file of its own, not a preference.
 
+**A portable copy can be moved**, to another folder, drive or computer: the engine and the models
+in its `LayerShopData` go with it, and the next launch points the record, the engine's list of
+models folders and the launch settings at the new place (`ai_setup_cmds::follow_moved_folder`).
+An engine or models folder chosen elsewhere is not looked for: choose it again.
+
 ### Models you already have
 
 Someone who has used ComfyUI before has a models folder full of models and LoRAs. Downloading
@@ -1000,11 +1005,13 @@ stopped when PhotoCraft quits.
   ComfyUI answers (ComfyUI Desktop, a terminal), nothing is started, and nothing is stopped later:
   it is yours. Only a server PhotoCraft started is ever stopped (on quit, or with **Stop Server**).
 - **Find Installation** fills in the Python, folder and arguments: from the ComfyUI that is
-  running now (exactly how it was started), or, when none is running, from the installation
-  ComfyUI Desktop recorded on this computer. The port comes from the address.
+  running now (exactly how it was started), or, when none is running, from the engine the setup
+  installed, or else the installation ComfyUI Desktop recorded on this computer. The port comes
+  from the address.
 - **Browse…** is for any other installation (a git clone, the portable build): choose its
   `main.py` and its `python.exe`. Whichever half sits in a usual place next to the other
-  (`.venv`, `venv`, `python_embeded`) is filled in for you. Outside Windows the Python path is
+  (`.venv`, `venv`, `python_embeded`) is filled in for you, also in place of one that isn't there
+  any more. Outside Windows the Python path is
   typed, as it has no file type to browse by.
 - What these buttons did is reported right under them.
 - Its output goes to `comfyui.log` in the settings folder; a start that fails quotes its last lines.
