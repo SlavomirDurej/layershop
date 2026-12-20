@@ -1542,7 +1542,7 @@ The **Model ID** is editable, so a newer model of the same API works without an 
 the preferences (`config.toml`): preferences can be read by agents (`prefs.get`), keys cannot (`ai.keys`
 reports only whether one is set). Without a stored key the provider's environment variable is used
 (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `META_API_KEY`, `BFL_API_KEY`, and for
-prompt enhancement `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`). A key is sent only to its provider. The file is plain text;
+prompt enhancement `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`; the key of your own server has none). A key is sent only to its provider. The file is plain text;
 protect it like any other credential on the machine.
 
 ## Prompt enhancement
@@ -1602,7 +1602,8 @@ key or the mouse was pressed meanwhile.
   again, and its key: a key icon with a green check when it has one, a greyed key with a plus
   when not. A service without a key is greyed out: its radio button, model and refresh do
   nothing, and only the key button works. Either key button opens the API Keys
-  page at that key (OpenAI, xAI and Gemini share their image models' cards there).
+  page at that key (OpenAI, xAI and Gemini share their image models' cards there). The last row
+  is **Your own server**, with its address under it (below).
 - **Settings** (Save at the right, Restore Default before it): the prompt length (at most about
   10 to 400 words, 120 by default), the timeout
   (5 to 600 s, 60 by default) and the instructions the text model is given. The box starts with
@@ -1632,6 +1633,26 @@ Opening a service's model dropdown the first time asks it which of its models an
 (with its saved key; OpenRouter's list is public), and the refresh button asks again. The
 dropdown has the default first, then what was listed, filtered by what is typed in its field;
 an id it doesn't list can be typed there and chosen with **Use "…"**.
+
+### Your own server
+
+**Your own server** (#35) is any that answers OpenAI's Chat Completions requests: Ollama, LM Studio,
+llama.cpp, vLLM, or a company's gateway. Its row works once there is an address; the model is
+chosen from what the server lists, or typed, and is chosen by itself when the server has only one. A key
+is optional. Requests go to `<address>/chat/completions` and `<address>/models`, nowhere else.
+
+The address is read leniently (`enhance::own_server::base`), and the line under it says where
+prompts are sent: `localhost:11434` is `http://localhost:11434/v1`; without a path `/v1` is added;
+the address of one of its endpoints is read as the API's; without a scheme it is http for a
+computer nearby (localhost, a private address, a name without a dot) and https for any other. Plain http
+to a server that isn't nearby works, with a warning. A user name or password in the address is
+refused: that is what the key is for.
+
+Refreshing the list asks the address as typed, before OK. The saved key goes with it only when
+that is the saved address. Reasoning a model writes before its answer (up to `</think>`) is
+taken off; a model that reasons takes longer, so the timeout may need raising, as it may for the
+first request, while the server loads the model. Checked on 2026-12-20 with Ollama (Llama 3.2,
+Gemma 3, Qwen3, DeepSeek-R1); other servers were not at hand.
 
 ### On this computer
 
@@ -1683,7 +1704,7 @@ Words the user quoted (text to be drawn) keep their quotes: a model that kept th
 dropped the quotes has them put back (`enhance::keep_quotes`, for every service).
 
 Requests go to each provider's chat API: OpenAI, xAI and OpenRouter the Chat Completions shape
-(`/v1/chat/completions`, a system and a user message), Anthropic `/v1/messages` (`x-api-key`,
+(`/v1/chat/completions`, a system and a user message; so does your own server), Anthropic `/v1/messages` (`x-api-key`,
 `anthropic-version: 2023-06-01`), Gemini `models/{id}:generateContent` with
 `systemInstruction` (the key in `x-goog-api-key`, never in the address). The answer is cleaned
 of code fences, a "Prompt:" label and quotes around it. The request is sent on a helper thread
@@ -1712,10 +1733,10 @@ Everything is a command (`photocraft-cli commands | grep '^ai\.'`):
 | `ai.generate {"prompt", "loras": [{"lora", "strength"?}, …], …}` | stack up to five LoRAs on a local model: `lora` is one of the model's (by file or name, see `ai.models`) or a file of the server's `models/loras`; `strength` −10 to 10, unasked the one its settings start it at, else 1. Their trigger words are added to `modelPrompt`. Refused for a model that takes none |
 | `ai.comfyModels {"url"?}` | the model files a ComfyUI server has |
 | `ai.server.status` / `ai.server.find` / `ai.server.stop` | the local server: state, how the running one was started, stop the one PhotoCraft started |
-| `ai.setKey {"provider", "key"}` / `ai.keys` | set a key for this session / which providers have one (`openrouter` and `anthropic` are prompt enhancement's own; `openai`, `xai` and `gemini` serve both) |
+| `ai.setKey {"provider", "key"}` / `ai.keys` | set a key for this session / which providers have one (`openrouter`, `anthropic` and `ownServer` are prompt enhancement's own; `openai`, `xai` and `gemini` serve both) |
 | `ai.enhancePrompt {"prompt", "mode"?: "txt2img"/"imgEdit"/"inpaint"/"img2img", "model"?, "provider"?, "textModel"?, "timeout"?, "words"?, "style"?}` → `{prompt, original, provider, textModel, style}` (`provider: "local"`: a local model on the engine; `textModel: "file:<name>"` another file in its `text_encoders` folder) | rewrite a prompt with the service in `integrations.ai.enhance` (or the one given); a background job, cancellable, that changes no document |
 | `ai.lastWorkflow` → `{workflow, model, mode, fileName}` | the workflow (ComfyUI's API format) ComfyUI ran for this session's last local render, to save and open in ComfyUI; an error before one |
-| `ai.enhanceModels {"provider"?}` → `{provider, models, default}` | the models a service offers for enhancing |
+| `ai.enhanceModels {"provider"?, "server"?}` → `{provider, models, default}` | the models a service offers for enhancing (`server`: the address of `ownServer`, else the one in the preferences; an agent can't give one) |
 | `window.panel.aiGen.enhance` / `window.panel.aiGen.restorePrompt` → `{restored}` | shell commands (the running app): press the panel's Enhance (its prompt, task and model; the answer lands in the prompt box) / put back the prompt typed before it (Shift-click on the button) |
 | `window.panel.aiGen.style {"style": id\|""}` → `{style}` / `window.panel.aiGen.batch {"count": 1..10}` → `{count}` | shell commands (the running app): choose the panel's style preset (`""`: No preset) / how many images Generate makes |
 | `ai.styles` → `{styles: [{id, name, group, groupName, description, prompt}], groups}` | the style presets `ai.generate`'s `style` takes, in the picker's order, with the sentence each adds |

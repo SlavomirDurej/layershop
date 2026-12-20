@@ -6,6 +6,7 @@
 //! cargo run -p photocraft-aigen --example enhance -- anthropic "a cat" txt2img claude-opus-5-5
 //! cargo run -p photocraft-aigen --example enhance -- gemini list      # the models it offers
 //! cargo run -p photocraft-aigen --example enhance -- local "a cat" txt2img qwen3-4b
+//! PHOTOCRAFT_SERVER=localhost:11434 cargo run -p photocraft-aigen --example enhance -- ownServer "a cat" txt2img llama3.2:3b
 //! ```
 //!
 //! `local` runs on a ComfyUI that is already running at `PHOTOCRAFT_COMFY`
@@ -35,22 +36,28 @@ fn run() -> Result<(), String> {
         None => Purpose::Create,
     };
     let transport: Arc<dyn Transport> = Arc::new(UreqTransport::new());
+    // The address of `ownServer`.
+    let server = std::env::var("PHOTOCRAFT_SERVER").unwrap_or_default();
     for key in providers.split(',') {
         let provider = TextProvider::from_key(key.trim()).ok_or(format!("no provider `{key}`: {}", TextProvider::keys()))?;
         let api_key = std::env::var(provider.key_env()).unwrap_or_default();
         let started = Instant::now();
         if prompt == "list" {
-            match list_models(transport.as_ref(), provider, &api_key) {
+            let listed = match provider {
+                TextProvider::OwnServer => photocraft_aigen::enhance::own_server::list_models(transport.as_ref(), &server, &api_key),
+                _ => list_models(transport.as_ref(), provider, &api_key),
+            };
+            match listed {
                 Ok(models) => println!("{} ({:.1} s): {}", provider.label(), started.elapsed().as_secs_f32(), models.join(", ")),
                 Err(e) => println!("{}: error: {e}", provider.label()),
             }
             continue;
         }
-        let mut settings = EnhanceSettings { provider, ..EnhanceSettings::default() };
+        let mut settings = EnhanceSettings { provider, server_url: server.clone(), ..EnhanceSettings::default() };
         if let Some(words) = std::env::var("PHOTOCRAFT_WORDS").ok().and_then(|w| w.parse().ok()) {
             settings.words = words;
         }
-        if provider.is_local() {
+        if !provider.needs_key() {
             settings.timeout_seconds = 300;
         }
         if let Some(model) = args.get(3) {

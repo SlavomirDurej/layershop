@@ -159,6 +159,45 @@ fn lists_a_services_models() {
 }
 
 #[test]
+fn your_own_server_needs_an_address_and_a_model_but_no_key() {
+    let fake = Arc::new(FakeText::default());
+    let mut s = session(&fake);
+    let set = |s: &mut Session, enhance: Value| s.execute("prefs.set", json!({"path": "integrations.ai.enhance", "value": enhance})).unwrap();
+    set(&mut s, json!({"provider": "ownServer"}));
+    assert!(s.execute("ai.enhancePrompt", json!({"prompt": "cat"})).unwrap_err().to_string().contains("address"));
+    assert!(s.execute("ai.enhanceModels", json!({})).is_err());
+    set(&mut s, json!({"provider": "ownServer", "serverUrl": "localhost:11434"}));
+    assert!(s.execute("ai.enhancePrompt", json!({"prompt": "cat"})).unwrap_err().to_string().contains("model"));
+    assert!(fake.seen.lock().unwrap().is_empty());
+    let r = s.execute("ai.enhancePrompt", json!({"prompt": "cat", "textModel": "llama3.2:3b"})).unwrap();
+    assert_eq!((r["prompt"].as_str(), r["provider"].as_str()), (Some("A ginger cat, golden hour"), Some("ownServer")));
+    let seen = fake.seen.lock().unwrap();
+    assert_eq!(seen.last().unwrap().url, "http://localhost:11434/v1/chat/completions");
+    assert!(!seen.last().unwrap().headers.iter().any(|(k, _)| k == "Authorization"));
+}
+
+#[test]
+fn your_own_servers_key_goes_to_the_saved_address_only() {
+    let fake = Arc::new(FakeText::default());
+    let mut s = session(&fake);
+    s.execute("prefs.set", json!({"path": "integrations.ai.enhance", "value": {"provider": "ownServer", "serverUrl": "https://ai.example.com"}})).unwrap();
+    s.execute("ai.setKey", json!({"provider": "ownServer", "key": "own-1"})).unwrap();
+    let mut sent_key = |params: Value| {
+        s.execute("ai.enhanceModels", params).unwrap();
+        fake.seen.lock().unwrap().last().unwrap().headers.iter().any(|(_, v)| v.contains("own-1"))
+    };
+    assert!(sent_key(json!({})));
+    assert!(sent_key(json!({"server": "ai.example.com/v1/"})), "the same address, written another way");
+    assert!(!sent_key(json!({"server": "https://elsewhere.example.com"})));
+    assert!(!sent_key(json!({"server": "http://ai.example.com"})), "nor unencrypted when the saved address is encrypted");
+    // Kept with the other keys, and restored.
+    let saved = s.ai.keys_json();
+    let mut again = crate::install::session();
+    again.ai.load_keys_json(&saved);
+    assert_eq!(again.ai.text_key(photocraft_aigen::TextProvider::OwnServer), "own-1");
+}
+
+#[test]
 fn runs_as_a_background_job() {
     let fake = Arc::new(FakeText::default());
     let mut s = session(&fake);

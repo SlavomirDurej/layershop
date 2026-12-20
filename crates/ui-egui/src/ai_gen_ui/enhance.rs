@@ -2,14 +2,15 @@
 //! (Shift-click puts back the prompt as it was), the veil over the prompt while the answer is
 //! awaited (what it is waiting for, for how long, and Cancel), and Preferences › Generative AI ›
 //! Prompt Enhancement: Local Models (none yet), Cloud Models (the one service that rewrites
-//! prompts, a radio group, each with its model and a button to its key) and Settings (the
-//! length, the timeout and the instructions, edited in place).
+//! prompts, a radio group, each with its model and a button to its key; the last is a server of
+//! the user's own, with its address) and Settings (the length, the timeout and the instructions,
+//! edited in place).
 //!
 //! The work is the engine's `ai.enhancePrompt`, run as a background job; the panel follows it by
 //! its id ([`super::AiGenUi::enhance_job`]) and puts the answer in the prompt box.
 
 use egui::{RichText, vec2};
-use photocraft_aigen::enhance::{DEFAULT_INSTRUCTIONS, MAX_SAVED, MAX_SAVED_NAME, MAX_TIMEOUT, MAX_WORDS, MIN_TIMEOUT, MIN_WORDS, Sampling, SavedInstructions, local};
+use photocraft_aigen::enhance::{DEFAULT_INSTRUCTIONS, MAX_SAVED, MAX_SAVED_NAME, MAX_TIMEOUT, MAX_WORDS, MIN_TIMEOUT, MIN_WORDS, Sampling, SavedInstructions, local, own_server};
 use photocraft_aigen::{EnhanceSettings, TextProvider};
 use photocraft_doc::GenerationMode;
 use photocraft_engine::jobs::{JobEvent, JobInfo, JobOutcome};
@@ -59,7 +60,10 @@ pub(super) fn blocked(app: &PhotocraftApp) -> Option<String> {
         return Some(tr("Prompt enhancement needs the desktop app").to_string());
     }
     let (provider, _) = chosen(app);
-    if !provider.is_local() && app.session.ai.text_key(provider).is_empty() {
+    if let Some(missing) = app.session.prefs().integrations.ai.enhance.missing() {
+        return Some(tr(missing).to_string());
+    }
+    if provider.needs_key() && app.session.ai.text_key(provider).is_empty() {
         return Some(format!("{} {}", provider.label(), tr("needs an API key: Preferences › Generative AI › API Keys")));
     }
     if app.ui.ai_gen.prompt.trim().is_empty() {
@@ -742,10 +746,11 @@ fn own_model_row(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &Map<String, Val
 
 /// Cloud Models: one row per service. Its radio button chooses the one that enhances; then its
 /// model (from what it lists, or the default), a button that lists its models again, and its
-/// key (a button to the API Keys page, which says whether there is one).
+/// key (a button to the API Keys page, which says whether there is one). The last row is the
+/// user's own server, with its address under it.
 fn cloud_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Value>, width: f32) {
     let t = Tokens::get(ui.ctx());
-    wrapped(ui, tr("Choose the service that enhances prompts, and its model. Each request is billed to your account there."), t.text_faint, 11.5, width);
+    wrapped(ui, tr("Choose the service that enhances prompts, and its model. A service bills each request to your account there."), t.text_faint, 11.5, width);
     ui.add_space(8.0);
     let keys = f.get(KEYS).and_then(Value::as_object).cloned().unwrap_or_default();
     let listing = f.get(LIST_JOB).and_then(|j| j.get("provider")).and_then(Value::as_str).map(str::to_string);
@@ -754,6 +759,9 @@ fn cloud_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
     for p in TextProvider::ALL {
         let on = s.provider == p;
         let has_key = has_key(&keys, p);
+        let own = p == TextProvider::OwnServer;
+        // What a row needs before it can be chosen: a key, or for the user's own server its address.
+        let ready = if own { own_server::base(&s.server_url).is_ok() } else { has_key };
         let stroke = if on { egui::Stroke::new(1.5, t.accent) } else { egui::Stroke::new(1.0, t.card_border) };
         egui::Frame::new().fill(t.card).stroke(stroke).corner_radius(t.radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_width(width - 22.0);
@@ -768,16 +776,16 @@ fn cloud_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
                     });
                 };
                 // Without a key the row is off: only its key button works.
-                let no_key = format!("{} {}", p.label(), tr("has no key: add one with the key button"));
+                let no_key = if own { tr("Type your server's address first").to_string() } else { format!("{} {}", p.label(), tr("has no key: add one with the key button")) };
                 column(ui, NAME_WIDTH, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
-                    let picked = ui.add_enabled_ui(has_key, |ui| radio(ui, on, p.label())).inner.on_disabled_hover_text(&no_key).clicked();
-                    if picked && has_key {
+                    let picked = ui.add_enabled_ui(ready, |ui| radio(ui, on, tr(p.label()))).inner.on_disabled_hover_text(&no_key).clicked();
+                    if picked && ready {
                         s.provider = p;
                     }
                 });
                 let busy = listing.as_deref() == Some(p.key());
                 let field = (ui.available_width() - REFRESH_WIDTH - KEY_WIDTH - 12.0).max(120.0);
-                if ui.add_enabled_ui(has_key, |ui| model_picker(ui, s, f, p, field, has_key, busy)).inner && has_key {
+                if ui.add_enabled_ui(ready, |ui| model_picker(ui, s, f, p, field, ready, busy)).inner && ready {
                     list_now = Some(p);
                 }
                 // Ask it for its models again.
@@ -785,8 +793,14 @@ fn cloud_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
                     if busy {
                         ui.add_sized(vec2(REFRESH_WIDTH, 24.0), egui::Spinner::new().size(14.0));
                     } else {
-                        let tip = if has_key { tr("List the service's models again") } else { tr("Add a key first: the service lists its models to those with one") };
-                        let free = listing.is_none() && has_key;
+                        let tip = if ready {
+                            tr("List the service's models again")
+                        } else if own {
+                            tr("Type your server's address first")
+                        } else {
+                            tr("Add a key first: the service lists its models to those with one")
+                        };
+                        let free = listing.is_none() && ready;
                         if ui.add_enabled_ui(free, |ui| crate::ai_widgets::icon_button(ui, "rotate-cw", REFRESH_WIDTH, false, tip)).inner.clicked() {
                             list_now = Some(p);
                         }
@@ -799,6 +813,9 @@ fn cloud_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
                     }
                 });
             });
+            if own {
+                address_row(ui, s, f, width - 22.0);
+            }
             // What its last listing said.
             if let Some(status) = f.get(LIST_STATUS).filter(|st| st.get("provider").and_then(Value::as_str) == Some(p.key())) {
                 let error = status.get("error").and_then(Value::as_bool).unwrap_or(false);
@@ -830,6 +847,49 @@ fn cloud_tab(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Val
         f.insert(KEY_FOCUS.into(), json!(p.image_provider().map_or(p.key(), |i| i.key())));
         f.insert(KEY_FOCUS_ONCE.into(), json!(true));
     }
+}
+
+/// The address of the user's own server, under its row: the field, then where requests go with what is typed (or what
+/// is wrong with it). A new address forgets what the old one listed.
+fn address_row(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Value>, width: f32) {
+    let t = Tokens::get(ui.ctx());
+    let field = (width - NAME_WIDTH - 6.0).max(120.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.allocate_ui_with_layout(vec2(NAME_WIDTH, ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(NAME_WIDTH);
+            // In line with the name, past the radio button.
+            ui.add_space(24.0);
+            ui.label(RichText::new(tr("Address")).color(t.text_dim));
+        });
+        if widgets::text_field(ui, "ai-enhance-server", "Server address", &mut s.server_url, "e.g. localhost:11434", field, false).changed {
+            let own = TextProvider::OwnServer.key();
+            for per_service in [LISTED, ASKED] {
+                if let Some(all) = f.get_mut(per_service).and_then(Value::as_object_mut) {
+                    all.remove(own);
+                }
+            }
+            for one in [LIST_JOB, LIST_STATUS] {
+                if f.get(one).and_then(|j| j.get("provider")).and_then(Value::as_str) == Some(own) {
+                    f.remove(one);
+                }
+            }
+        }
+    });
+    let (note, color) = match own_server::base(&s.server_url) {
+        _ if s.server_url.trim().is_empty() => {
+            (tr("For any server with an OpenAI-compatible API, such as Ollama, LM Studio or llama.cpp. Add a key only if it asks for one.").to_string(), t.text_faint)
+        }
+        Err(e) => (tr(&e.to_string()).to_string(), t.warning),
+        Ok(_) if own_server::exposed(&s.server_url) => {
+            (tr("This address is not encrypted (http): others on the way could read your prompts and key. Use https if the server has it.").to_string(), t.warning)
+        }
+        Ok(base) => (format!("{} {base}/chat/completions", tr("Prompts are sent to")), t.text_faint),
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(NAME_WIDTH + 6.0);
+        wrapped(ui, &note, color, 11.0, field);
+    });
 }
 
 /// The name a service's key has in the dialog's `KEYS`: its image provider's for OpenAI, xAI and
@@ -882,7 +942,9 @@ fn key_button(ui: &mut egui::Ui, p: TextProvider, has_key: bool, typed: bool) ->
         ui.painter().line_segment([at - vec2(4.0, 0.0), at + vec2(4.0, 0.0)], stroke(color));
         ui.painter().line_segment([at - vec2(0.0, 4.0), at + vec2(0.0, 4.0)], stroke(color));
     }
-    let (name, tip) = if !has_key {
+    let (name, tip) = if !has_key && !p.needs_key() {
+        (tr("Add key"), tr("Your own server has no key: add one on the API Keys page if it asks for one").to_string())
+    } else if !has_key {
         (tr("Add key"), format!("{} {}", p.label(), tr("has no key: add one on the API Keys page")))
     } else if typed {
         (tr("Key saved"), format!("{} {}", p.label(), tr("key: saved when you press OK. Click to see it on the API Keys page")))
@@ -896,12 +958,15 @@ fn key_button(ui: &mut egui::Ui, p: TextProvider, has_key: bool, typed: bool) ->
 /// A service's model: a dropdown of what it listed (filtered as you type, which can also name a
 /// model it didn't list), with its default first. Opening it the first time asks the service for
 /// its models. Returns whether to ask now.
-fn model_picker(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Value>, p: TextProvider, width: f32, has_key: bool, busy: bool) -> bool {
+///
+/// `ready`: the service can be asked (it has its key, or the user's own server its address).
+fn model_picker(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, Value>, p: TextProvider, width: f32, ready: bool, busy: bool) -> bool {
     let t = Tokens::get(ui.ctx());
     let listed: Vec<String> = f.get(LISTED).and_then(|l| l.get(p.key())).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
     let current = s.models.get(p.key()).map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
     let shown = match &current {
         Some(m) => m.clone(),
+        None if p.default_model().is_empty() => tr("Choose a model").to_string(),
         None => format!("{} {}", p.default_model(), tr("(default)")),
     };
     let asked = f.get(ASKED).and_then(|a| a.get(p.key())).and_then(Value::as_bool).unwrap_or(false);
@@ -920,14 +985,14 @@ fn model_picker(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, 
         .show_ui(ui, |ui| {
             ui.set_min_width(width.max(260.0));
             // Opened for the first time: ask the service what it has.
-            if listed.is_empty() && !asked && has_key && !busy {
+            if listed.is_empty() && !asked && ready && !busy {
                 ask = true;
             }
             let field = widgets::plain("Filter", &mut filter).placeholder(tr("Filter, or type a model id"));
             widgets::show_text(ui, ("ai-enhance-filter", p.key()), 0.0, field.request_focus(craft::ui::runtime::focus::FocusRequest::Take));
             ui.add_space(2.0);
             let wanted = filter.trim().to_ascii_lowercase();
-            if ui.selectable_label(current.is_none(), format!("{} {}", p.default_model(), tr("(default)"))).clicked() {
+            if !p.default_model().is_empty() && ui.selectable_label(current.is_none(), format!("{} {}", p.default_model(), tr("(default)"))).clicked() {
                 chosen = Some(None);
             }
             widgets::menu_scroll(ui, |ui| {
@@ -951,7 +1016,7 @@ fn model_picker(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, 
             if listed.is_empty() {
                 let note = if busy {
                     tr("Asking the service for its models…")
-                } else if has_key {
+                } else if ready {
                     tr("The service's models aren't listed yet")
                 } else {
                     tr("Add a key to list the service's models")
@@ -962,7 +1027,8 @@ fn model_picker(ui: &mut egui::Ui, s: &mut EnhanceSettings, f: &mut Map<String, 
                 ui.close();
             }
         });
-    combo.response.accessible_name(format!("{} {}", p.label(), tr("model"))).on_hover_text(tr("The model that rewrites prompts. The default is a fast one that writes well"));
+    let tip = if p.default_model().is_empty() { tr("The model on your server that rewrites prompts") } else { tr("The model that rewrites prompts. The default is a fast one that writes well") };
+    combo.response.accessible_name(format!("{} {}", p.label(), tr("model"))).on_hover_text(tip);
     if let Some(model) = chosen {
         match model {
             Some(m) if m != p.default_model() => {
@@ -1209,7 +1275,12 @@ pub(super) fn page_action(app: &mut PhotocraftApp, f: &mut Map<String, Value>, a
     }
     let Some(key) = action.strip_prefix(LIST) else { return false };
     let Some(provider) = TextProvider::from_key(key) else { return true };
-    let params = json!({"provider": provider.key()});
+    let mut params = json!({"provider": provider.key()});
+    if provider == TextProvider::OwnServer {
+        // The address in the dialog, which may not be saved yet.
+        let typed = f.get("values").and_then(|v| v.pointer("/integrations/ai/enhance/serverUrl")).cloned();
+        params["server"] = typed.unwrap_or_else(|| json!(""));
+    }
     let started = if app.background_jobs {
         app.session.start("ai.enhanceModels", params).map_err(|e| e.to_string())
     } else {
@@ -1308,6 +1379,17 @@ fn installed(app: &mut PhotocraftApp, f: &mut Map<String, Value>, model: &local:
 fn listed(f: &mut Map<String, Value>, provider: TextProvider, result: &Value) {
     let models = result.get("models").cloned().unwrap_or_else(|| json!([]));
     let n = models.as_array().map_or(0, Vec::len);
+    // A server of the user's own often has one model: it is the one, when none is chosen yet.
+    if provider == TextProvider::OwnServer
+        && n == 1
+        && let Some(only) = models.get(0).cloned()
+        && let Some(enhance) = f.get_mut("values").and_then(|v| v.pointer_mut("/integrations/ai/enhance"))
+        && let Ok(mut s) = serde_json::from_value::<EnhanceSettings>(enhance.clone())
+        && s.model(provider).is_empty()
+    {
+        s.models.insert(provider.key().to_string(), only.as_str().unwrap_or_default().to_string());
+        *enhance = serde_json::to_value(&s).unwrap_or_else(|_| json!({}));
+    }
     let mut all = f.get(LISTED).and_then(Value::as_object).cloned().unwrap_or_default();
     all.insert(provider.key().into(), models);
     f.insert(LISTED.into(), Value::Object(all));

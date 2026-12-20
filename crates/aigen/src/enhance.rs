@@ -3,7 +3,8 @@
 //!
 //! One of five services does it, chosen in Preferences › Generative AI › Prompt Enhancement
 //! ([`EnhanceSettings`]): OpenRouter, OpenAI, xAI (Grok), Google Gemini or Anthropic (Claude).
-//! OpenAI, xAI and Gemini use the same API key as their image models.
+//! OpenAI, xAI and Gemini use the same API key as their image models. A server of the user's own
+//! can take their place ([`own_server`]), or a model on this computer ([`local`]).
 //!
 //! Requests are built and answers read by pure functions, tested without a network. [`enhance`]
 //! sends on a helper thread and watches it, so a cancel or the timeout ends the wait at once and
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use crate::{Control, Error, Provider, Request, Response, Result, Transport};
 
 pub mod local;
+pub mod own_server;
 
 /// Longest prompt sent, and longest answer kept (characters).
 pub const MAX_PROMPT: usize = 20_000;
@@ -31,6 +33,8 @@ pub const MAX_WORDS: u32 = 400;
 pub const DEFAULT_WORDS: u32 = 120;
 /// What a cloud-only function says of [`TextProvider::Local`], which [`local::enhance`] runs.
 const LOCAL_IS_NO_SERVICE: &str = "a local model runs on the engine, not a cloud service";
+/// What a function that isn't given an address says of [`TextProvider::OwnServer`]: [`own_server`] has its requests.
+const OWN_SERVER_NEEDS_ADDRESS: &str = "your own server is asked at its address";
 /// Longest model id accepted.
 const MAX_MODEL_ID: usize = 200;
 /// Most models a listing returns.
@@ -54,14 +58,17 @@ pub enum TextProvider {
     Gemini,
     /// Anthropic's Claude.
     Anthropic,
+    /// A server of the user's own, at [`EnhanceSettings::server_url`]: [`own_server`].
+    OwnServer,
     /// A model on this computer, run by the local engine (ComfyUI): [`local`].
     Local,
 }
 
 impl TextProvider {
-    /// The cloud services, in the order the settings list them ([`TextProvider::Local`] is apart:
-    /// it needs no key).
-    pub const ALL: [TextProvider; 5] = [TextProvider::Openrouter, TextProvider::Openai, TextProvider::Xai, TextProvider::Gemini, TextProvider::Anthropic];
+    /// The cloud services and the user's own server, in the order the settings list them
+    /// ([`TextProvider::Local`] is apart: it has no key).
+    pub const ALL: [TextProvider; 6] =
+        [TextProvider::Openrouter, TextProvider::Openai, TextProvider::Xai, TextProvider::Gemini, TextProvider::Anthropic, TextProvider::OwnServer];
 
     /// Its key in the settings and in the stored API keys. OpenAI, xAI and Gemini share their
     /// image models' keys ([`Provider::key`]).
@@ -72,6 +79,7 @@ impl TextProvider {
             TextProvider::Xai => "xai",
             TextProvider::Gemini => "gemini",
             TextProvider::Anthropic => "anthropic",
+            TextProvider::OwnServer => "ownServer",
             TextProvider::Local => "local",
         }
     }
@@ -92,6 +100,11 @@ impl TextProvider {
         self == TextProvider::Local
     }
 
+    /// Can't be asked without an API key. The user's own server may want one or not.
+    pub fn needs_key(self) -> bool {
+        !matches!(self, TextProvider::Local | TextProvider::OwnServer)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             TextProvider::Openrouter => "OpenRouter",
@@ -99,6 +112,7 @@ impl TextProvider {
             TextProvider::Xai => "xAI (Grok)",
             TextProvider::Gemini => "Google Gemini",
             TextProvider::Anthropic => "Anthropic (Claude)",
+            TextProvider::OwnServer => "Your own server",
             TextProvider::Local => "Local model",
         }
     }
@@ -111,8 +125,14 @@ impl TextProvider {
             TextProvider::Xai => "Grok",
             TextProvider::Gemini => "Gemini",
             TextProvider::Anthropic => "Claude",
+            TextProvider::OwnServer => "your server",
             TextProvider::Local => "local model",
         }
+    }
+
+    /// [`Self::short_label`] where it starts a sentence.
+    fn starting_label(self) -> &'static str {
+        if self == TextProvider::OwnServer { "Your server" } else { self.short_label() }
     }
 
     /// The image provider whose API key this one uses, if any.
@@ -121,11 +141,11 @@ impl TextProvider {
             TextProvider::Openai => Some(Provider::Openai),
             TextProvider::Xai => Some(Provider::Xai),
             TextProvider::Gemini => Some(Provider::Gemini),
-            TextProvider::Openrouter | TextProvider::Anthropic | TextProvider::Local => None,
+            TextProvider::Openrouter | TextProvider::Anthropic | TextProvider::OwnServer | TextProvider::Local => None,
         }
     }
 
-    /// The environment variable read when no key is stored.
+    /// The environment variable read when no key is stored (empty: none is).
     pub fn key_env(self) -> &'static str {
         match self {
             TextProvider::Openrouter => "OPENROUTER_API_KEY",
@@ -133,11 +153,12 @@ impl TextProvider {
             TextProvider::Xai => "XAI_API_KEY",
             TextProvider::Gemini => "GEMINI_API_KEY",
             TextProvider::Anthropic => "ANTHROPIC_API_KEY",
-            TextProvider::Local => "",
+            TextProvider::OwnServer | TextProvider::Local => "",
         }
     }
 
-    /// The model used when the settings name none: a fast, inexpensive one that writes well.
+    /// The model used when the settings name none: a fast, inexpensive one that writes well. Empty
+    /// for the user's own server: only it knows what it has.
     pub fn default_model(self) -> &'static str {
         match self {
             TextProvider::Openrouter => "google/gemini-3.5-flash-lite",
@@ -145,11 +166,13 @@ impl TextProvider {
             TextProvider::Xai => "grok-4.20-0309-non-reasoning",
             TextProvider::Gemini => "gemini-flash-lite-latest",
             TextProvider::Anthropic => "claude-haiku-5-5",
+            TextProvider::OwnServer => "",
             TextProvider::Local => local::DEFAULT,
         }
     }
 
-    /// Where its API keys are made (the page, the address to show of it), and what to know.
+    /// Where its API keys are made (the page, the address to show of it; empty for the user's own
+    /// server), and what to know.
     pub fn key_source(self) -> (&'static str, &'static str, &'static str) {
         match self {
             TextProvider::Openrouter => (
@@ -169,6 +192,7 @@ impl TextProvider {
             ),
             TextProvider::Xai => ("https://console.x.ai", "console.x.ai", "Requests are paid for from your team's credits in the xAI console."),
             TextProvider::Gemini => ("https://aistudio.google.com/apikey", "aistudio.google.com", "Requests are billed to the key's Google Cloud project."),
+            TextProvider::OwnServer => ("", "", "Only needed if your server asks for one. It is sent to that server only."),
             TextProvider::Local => ("", "", ""),
         }
     }
@@ -184,6 +208,8 @@ pub struct EnhanceSettings {
     /// The model chosen for each service, by [`TextProvider::key`]; one not named uses
     /// [`TextProvider::default_model`].
     pub models: BTreeMap<String, String>,
+    /// The address of [`TextProvider::OwnServer`], as typed ([`own_server::base`] reads it).
+    pub server_url: String,
     /// Give up after this long ([`MIN_TIMEOUT`]..=[`MAX_TIMEOUT`]).
     pub timeout_seconds: u32,
     /// The enhanced prompt is at most about this many words ([`MIN_WORDS`]..=[`MAX_WORDS`]).
@@ -201,6 +227,7 @@ impl Default for EnhanceSettings {
         Self {
             provider: TextProvider::default(),
             models: BTreeMap::new(),
+            server_url: String::new(),
             timeout_seconds: DEFAULT_TIMEOUT,
             words: DEFAULT_WORDS,
             instructions: String::new(),
@@ -270,6 +297,20 @@ impl EnhanceSettings {
     /// The model `provider` is asked with.
     pub fn model(&self, provider: TextProvider) -> String {
         self.models.get(provider.key()).map(|m| m.trim()).filter(|m| !m.is_empty()).unwrap_or(provider.default_model()).to_string()
+    }
+
+    /// What [`TextProvider::OwnServer`], when it is the one chosen, still needs before it can be
+    /// asked.
+    pub fn missing(&self) -> Option<&'static str> {
+        if self.provider != TextProvider::OwnServer {
+            None
+        } else if own_server::base(&self.server_url).is_err() {
+            Some("Your own server needs its address: Preferences › Generative AI › Prompt Enhancement › Cloud Models")
+        } else if self.model(self.provider).is_empty() {
+            Some("Choose your own server's model: Preferences › Generative AI › Prompt Enhancement › Cloud Models")
+        } else {
+            None
+        }
     }
 
     /// The timeout in seconds, within its range.
@@ -571,6 +612,9 @@ pub fn without_style(text: &str, style: &crate::style::Style) -> String {
 /// A model id the request can carry: letters, digits and `.-_/:@`. Gemini's ids are put in the
 /// address, so they may not have a `/` (after `models/`) or `:`.
 fn model_id(provider: TextProvider, model: &str) -> Result<String> {
+    if provider == TextProvider::OwnServer {
+        return own_server::model_id(model);
+    }
     let mut id = model.trim();
     if provider == TextProvider::Gemini {
         id = id.strip_prefix("models/").unwrap_or(id);
@@ -596,13 +640,8 @@ fn checked_key(provider: TextProvider, key: &str) -> Result<String> {
     Ok(key.to_string())
 }
 
-/// The request that asks `provider`'s `model` to rewrite `prompt` following `system`.
-pub fn request(provider: TextProvider, model: &str, key: &str, system: &str, prompt: &str, timeout_seconds: u64) -> Result<Request> {
-    if provider.is_local() {
-        return Err(Error::Config(LOCAL_IS_NO_SERVICE.into()));
-    }
-    let model = model_id(provider, model)?;
-    let key = checked_key(provider, key)?;
+/// `prompt` as it is sent: trimmed, not empty and not too long.
+fn checked_prompt(prompt: &str) -> Result<&str> {
     let prompt = prompt.trim();
     if prompt.is_empty() {
         return Err(Error::Config("write a prompt first".into()));
@@ -610,10 +649,25 @@ pub fn request(provider: TextProvider, model: &str, key: &str, system: &str, pro
     if prompt.chars().count() > MAX_PROMPT {
         return Err(Error::Config(format!("the prompt is longer than {MAX_PROMPT} characters")));
     }
-    let chat = |url: &str| {
-        let body = json!({"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]});
-        Request::post_json(url, body.to_string().into_bytes()).header("Authorization", &format!("Bearer {key}"))
-    };
+    Ok(prompt)
+}
+
+/// A Chat Completions request to `url`, with `key` (none when empty).
+fn chat_request(url: &str, model: &str, key: &str, system: &str, prompt: &str) -> Request {
+    let body = json!({"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]});
+    let request = Request::post_json(url, body.to_string().into_bytes());
+    if key.is_empty() { request } else { request.header("Authorization", &format!("Bearer {key}")) }
+}
+
+/// The request that asks `provider`'s `model` to rewrite `prompt` following `system`.
+pub fn request(provider: TextProvider, model: &str, key: &str, system: &str, prompt: &str, timeout_seconds: u64) -> Result<Request> {
+    if provider.is_local() {
+        return Err(Error::Config(LOCAL_IS_NO_SERVICE.into()));
+    }
+    let model = model_id(provider, model)?;
+    let key = checked_key(provider, key)?;
+    let prompt = checked_prompt(prompt)?;
+    let chat = |url: &str| chat_request(url, &model, &key, system, prompt);
     let request = match provider {
         TextProvider::Openai => chat("https://api.openai.com/v1/chat/completions"),
         TextProvider::Xai => chat("https://api.x.ai/v1/chat/completions"),
@@ -632,6 +686,7 @@ pub fn request(provider: TextProvider, model: &str, key: &str, system: &str, pro
             let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
             Request::post_json(url, body.to_string().into_bytes()).header("x-goog-api-key", &key)
         }
+        TextProvider::OwnServer => return Err(Error::Config(OWN_SERVER_NEEDS_ADDRESS.into())),
         TextProvider::Local => return Err(Error::Config(LOCAL_IS_NO_SERVICE.into())),
     };
     // The watch in `enhance` ends the wait at the timeout; the connection's own is a little
@@ -641,7 +696,7 @@ pub fn request(provider: TextProvider, model: &str, key: &str, system: &str, pro
 
 /// What an error answer says, and what to do about it.
 fn api_error(provider: TextProvider, model: &str, status: u16, v: &Value) -> Error {
-    let who = provider.short_label();
+    let who = provider.starting_label();
     let said = v
         .pointer("/error/message")
         .or_else(|| v.pointer("/message"))
@@ -651,6 +706,10 @@ fn api_error(provider: TextProvider, model: &str, status: u16, v: &Value) -> Err
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| format!("HTTP {status}"));
     let hint = match status {
+        // A key or an address just typed isn't in use until the preferences are confirmed.
+        401 | 403 if provider == TextProvider::OwnServer => " Check its API key in Preferences › Generative AI › API Keys: one typed there is used once you press OK.".to_string(),
+        404 if provider == TextProvider::OwnServer => " Check its address and model in Preferences › Generative AI › Prompt Enhancement.".to_string(),
+        402 | 429 if provider == TextProvider::OwnServer => String::new(),
         401 | 403 => " Check the API key in Preferences › Generative AI › Prompt Enhancement.".to_string(),
         404 => format!(" `{model}` may not be one of its models: choose another in Preferences › Generative AI › Prompt Enhancement."),
         402 | 429 => " The account may be out of credit, or asked too often: wait a moment, or check its billing.".to_string(),
@@ -660,12 +719,13 @@ fn api_error(provider: TextProvider, model: &str, status: u16, v: &Value) -> Err
 }
 
 fn json_of(provider: TextProvider, body: &[u8]) -> Result<Value> {
-    serde_json::from_slice(body).map_err(|_| Error::BadResponse(format!("{} answered with something that isn't JSON", provider.short_label())))
+    let hint = if provider == TextProvider::OwnServer { ": is its address right?" } else { "" };
+    serde_json::from_slice(body).map_err(|_| Error::BadResponse(format!("{} answered with something that isn't JSON{hint}", provider.starting_label())))
 }
 
 /// The text of the answer to [`request`], cleaned up ([`clean`]).
 pub fn parse(provider: TextProvider, model: &str, status: u16, body: &[u8]) -> Result<String> {
-    let who = provider.short_label();
+    let who = provider.starting_label();
     let v = match json_of(provider, body) {
         Ok(v) => v,
         Err(e) if (200..300).contains(&status) => return Err(e),
@@ -675,7 +735,7 @@ pub fn parse(provider: TextProvider, model: &str, status: u16, body: &[u8]) -> R
         return Err(api_error(provider, model, status, &v));
     }
     let text = match provider {
-        TextProvider::Openai | TextProvider::Xai | TextProvider::Openrouter => {
+        TextProvider::Openai | TextProvider::Xai | TextProvider::Openrouter | TextProvider::OwnServer => {
             let choice = v.pointer("/choices/0").ok_or_else(|| Error::BadResponse(format!("{who} answered without a choice")))?;
             let message = choice.get("message");
             let text = match message.and_then(|m| m.get("content")) {
@@ -684,6 +744,7 @@ pub fn parse(provider: TextProvider, model: &str, status: u16, body: &[u8]) -> R
                 Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(""),
                 _ => String::new(),
             };
+            let text = if provider == TextProvider::OwnServer { own_server::without_reasoning(&text).to_string() } else { text };
             if text.trim().is_empty() {
                 if let Some(refusal) = message.and_then(|m| m.get("refusal")).and_then(Value::as_str).filter(|r| !r.trim().is_empty()) {
                     return Err(Error::Server(format!("{who} declined: {}", refusal.trim())));
@@ -765,6 +826,7 @@ pub fn models_request(provider: TextProvider, key: &str) -> Result<Request> {
         TextProvider::Anthropic => Request::get("https://api.anthropic.com/v1/models?limit=1000")
             .header("x-api-key", &checked_key(provider, key)?)
             .header("anthropic-version", ANTHROPIC_VERSION),
+        TextProvider::OwnServer => return Err(Error::Config(OWN_SERVER_NEEDS_ADDRESS.into())),
         TextProvider::Local => return Err(Error::Config(LOCAL_IS_NO_SERVICE.into())),
     };
     Ok(request.timeout(30))
@@ -796,6 +858,10 @@ const NOT_TEXT: [&str; 22] = [
     "instruct",
 ];
 
+/// The same for the user's own server: its models are named by whoever made them ("instruct" is in
+/// most names of ones that write), so only what can't write at all is left out.
+const OWN_NOT_TEXT: [&str; 3] = ["embed", "rerank", "whisper"];
+
 /// The models in an answer to [`models_request`] that can enhance a prompt: newest first where
 /// the answer dates them.
 pub fn parse_models(provider: TextProvider, status: u16, body: &[u8]) -> Result<Vec<String>> {
@@ -809,10 +875,17 @@ pub fn parse_models(provider: TextProvider, status: u16, body: &[u8]) -> Result<
     }
     let entries = match provider {
         TextProvider::Gemini => v.get("models"),
+        // A server with no model yet says null.
+        TextProvider::OwnServer if v.get("data").is_some_and(Value::is_null) => return Ok(Vec::new()),
         _ => v.get("data"),
     }
     .and_then(Value::as_array)
-    .ok_or_else(|| Error::BadResponse(format!("{} answered without a list of models", provider.short_label())))?;
+    .ok_or_else(|| Error::BadResponse(format!("{} answered without a list of models", provider.starting_label())))?;
+    let not_text: &[&str] = match provider {
+        TextProvider::Openrouter => &[],
+        TextProvider::OwnServer => &OWN_NOT_TEXT,
+        _ => &NOT_TEXT,
+    };
     let mut found: Vec<(String, Option<i64>)> = Vec::new();
     for e in entries {
         let id = match provider {
@@ -831,7 +904,7 @@ pub fn parse_models(provider: TextProvider, status: u16, body: &[u8]) -> Result<
         let text_out = e.pointer("/architecture/output_modalities").and_then(Value::as_array).is_none_or(|m| m.iter().any(|x| x.as_str() == Some("text")));
         let skip = !text_out
             || lower.ends_with(":batch")
-            || (provider != TextProvider::Openrouter && NOT_TEXT.iter().any(|w| lower.contains(w)))
+            || not_text.iter().any(|w| lower.contains(w))
             || (provider == TextProvider::Openai && !(lower.starts_with("gpt-") || lower.starts_with("chatgpt-") || lower.starts_with('o')))
             || model_id(provider, id).is_err();
         if skip || found.iter().any(|(f, _)| f == id) {
@@ -865,20 +938,25 @@ pub fn enhance(transport: &Arc<dyn Transport>, settings: &EnhanceSettings, key: 
     let model = settings.model(provider);
     let timeout = settings.timeout();
     let system = instructions(settings, ask);
-    let request = request(provider, &model, key, &system, &ask.prompt, timeout)?;
+    let (request, whom) = match provider {
+        TextProvider::OwnServer => {
+            (own_server::request(&settings.server_url, &model, key, &system, &ask.prompt, timeout)?, own_server::whereabouts(&settings.server_url))
+        }
+        _ => (request(provider, &model, key, &system, &ask.prompt, timeout)?, "the service".to_string()),
+    };
     if (control.cancelled)() {
         return Err(Error::Cancelled);
     }
     let who = provider.short_label();
     (control.progress)(0.02, &format!("Connecting to {who}…"));
-    let response = send_watched(transport, request, control, &format!("Waiting for {who} ({model})…"), timeout)?;
+    let response = send_watched(transport, request, control, &format!("Waiting for {who} ({model})…"), &whom, timeout)?;
     (control.progress)(0.97, "Reading the answer…");
     let mut prompt = keep_quotes(&ask.prompt, &parse(provider, &model, response.status, &response.body)?);
     // A model that copied the style sentence: the app adds it once already.
     if let Some(style) = ask.style {
         prompt = without_style(&prompt, style);
         if prompt.is_empty() {
-            return Err(Error::BadResponse(format!("{who} answered with the style alone")));
+            return Err(Error::BadResponse(format!("{} answered with the style alone", provider.starting_label())));
         }
     }
     Ok(Enhanced { prompt, provider, model })
@@ -890,11 +968,11 @@ fn creep(seconds: f32) -> f32 {
     0.05 + 0.85 * (1.0 - 1.0 / (1.0 + seconds.max(0.0) / 6.0))
 }
 
-/// Send `request` on a helper thread and wait for it here, checking for a cancel and the
+/// Send `request` to `whom` on a helper thread and wait for it here, checking for a cancel and the
 /// timeout ten times a second and saying how long it has been. A cancelled request's thread is
 /// left to end on its own (its answer is dropped).
 #[cfg(not(target_arch = "wasm32"))]
-fn send_watched(transport: &Arc<dyn Transport>, request: Request, control: &Control<'_>, waiting: &str, timeout: u64) -> Result<Response> {
+fn send_watched(transport: &Arc<dyn Transport>, request: Request, control: &Control<'_>, waiting: &str, whom: &str, timeout: u64) -> Result<Response> {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::{Duration, Instant};
     let (tx, rx) = std::sync::mpsc::channel();
@@ -905,7 +983,7 @@ fn send_watched(transport: &Arc<dyn Transport>, request: Request, control: &Cont
         let _ = tx.send(sender.send(&sent));
     });
     let unreachable = |e: Error| match e {
-        Error::Network(m) => Error::Network(format!("Could not reach the service: {m}")),
+        Error::Network(m) => Error::Network(format!("Could not reach {whom}: {m}")),
         e => e,
     };
     if spawned.is_err() {
@@ -934,7 +1012,7 @@ fn send_watched(transport: &Arc<dyn Transport>, request: Request, control: &Cont
 
 /// The browser has no threads to wait on (nor a transport): the request is sent as it is.
 #[cfg(target_arch = "wasm32")]
-fn send_watched(transport: &Arc<dyn Transport>, request: Request, _: &Control<'_>, _: &str, _: u64) -> Result<Response> {
+fn send_watched(transport: &Arc<dyn Transport>, request: Request, _: &Control<'_>, _: &str, _: &str, _: u64) -> Result<Response> {
     transport.send(&request)
 }
 

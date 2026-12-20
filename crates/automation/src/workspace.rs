@@ -840,6 +840,8 @@ fn reconfigures_ai_endpoints(id: &str, params: &Value) -> bool {
         // Without `url` it asks the configured server; with one, any host. `settings` carries a
         // launch command: a program to run.
         "ai.comfyModels" | "ai.server.find" => params.get("url").is_some() || params.get("settings").is_some(),
+        // The same: with `server` it asks any host.
+        "ai.enhanceModels" => params.get("server").is_some(),
         "prefs.set" => {
             params.get("path").and_then(Value::as_str).is_some_and(integrations)
                 || params.get("values").and_then(Value::as_object).is_some_and(|values| values.keys().any(|path| integrations(path)))

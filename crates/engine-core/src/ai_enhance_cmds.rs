@@ -1,8 +1,9 @@
 //! Prompt enhancement: a cloud text model rewrites a prompt for the image models.
 //!
 //! - `ai.enhancePrompt` sends the prompt to the service chosen in Preferences › Generative AI ›
-//!   Prompt Enhancement (`integrations.ai.enhance`: OpenRouter, OpenAI, xAI, Gemini or
-//!   Anthropic, with a model of its own and a timeout) and returns the rewritten prompt. It is a
+//!   Prompt Enhancement (`integrations.ai.enhance`: OpenRouter, OpenAI, xAI, Gemini,
+//!   Anthropic or a server of the user's own, with a model of its own and a timeout) and
+//!   returns the rewritten prompt. It is a
 //!   background job: cancellable, and its progress says how long the answer has been awaited.
 //!   It changes no document; the AI Gen panel puts the answer in its prompt box.
 //! - `ai.enhanceModels` lists the models a service offers for it (the settings' picker).
@@ -13,9 +14,10 @@
 //!   file the model's Magic Prompt rewrites prompts with (the image workflow runs it).
 //!
 //! The keys are [`crate::ai_cmds::AiRuntime`]'s: OpenAI, xAI and Gemini share their image
-//! models' keys; OpenRouter's and Anthropic's are kept beside them (`ai.setKey`).
+//! models' keys; OpenRouter's, Anthropic's and the user's own server's (which may have none) are
+//! kept beside them (`ai.setKey`).
 
-use photocraft_aigen::enhance::{self, Ask, MAX_PROMPT, MAX_TIMEOUT, MAX_WORDS, MIN_TIMEOUT, MIN_WORDS, Purpose, local};
+use photocraft_aigen::enhance::{self, Ask, MAX_PROMPT, MAX_TIMEOUT, MAX_WORDS, MIN_TIMEOUT, MIN_WORDS, Purpose, local, own_server};
 use photocraft_aigen::{Control, EnhanceSettings, TextProvider};
 use serde_json::{Value, json};
 
@@ -85,8 +87,11 @@ fn enhance_prompt(s: &mut Session, p: &Value) -> Result<Value> {
     if chosen.provider.is_local() {
         return enhance_locally(s, transport, chosen, ask, original);
     }
+    if let Some(missing) = chosen.missing() {
+        return Err(EngineError::Other(missing.into()));
+    }
     let key = s.ai.text_key(chosen.provider);
-    if key.is_empty() {
+    if key.is_empty() && chosen.provider.needs_key() {
         return Err(EngineError::Other(format!("{} needs an API key: add one in Preferences › Generative AI › API Keys", chosen.provider.label())));
     }
     crate::jobs::run(
@@ -283,16 +288,32 @@ fn enhance_install(_: &mut Session, _: &Value) -> Result<Value> {
 
 fn enhance_models(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "ai.enhanceModels";
-    let provider = provider_param(cmd, p, settings(s).enhance.provider)?;
+    let saved = settings(s).enhance;
+    let provider = provider_param(cmd, p, saved.provider)?;
+    let server = match p.get("server") {
+        None => saved.server_url.clone(),
+        Some(v) => v.as_str().ok_or_else(|| bad(cmd, "`server` must be an address"))?.to_string(),
+    };
+    let mut key = s.ai.text_key(provider);
+    if provider == TextProvider::OwnServer {
+        let asked = own_server::base(&server).map_err(ai_error)?;
+        // The saved key is the saved server's: another address is asked without it.
+        if own_server::base(&saved.server_url).ok().as_ref() != Some(&asked) {
+            key.clear();
+        }
+    }
     let transport = transport(s)?;
-    let key = s.ai.text_key(provider);
     crate::jobs::run(
         s,
         "List Text Models",
         false,
         move |ctx| {
             ctx.progress(0.1, &format!("Asking {} for its models…", provider.short_label()));
-            enhance::list_models(transport.as_ref(), provider, &key).map_err(ai_error)
+            match provider {
+                TextProvider::OwnServer => own_server::list_models(transport.as_ref(), &server, &key),
+                _ => enhance::list_models(transport.as_ref(), provider, &key),
+            }
+            .map_err(ai_error)
         },
         move |_, models| Ok(json!({"provider": provider.key(), "models": models, "default": provider.default_model()})),
     )
@@ -312,7 +333,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Enhance Prompt",
             menu: &[],
             shortcut: None,
-            params: r##"{"prompt":str,"mode":"txt2img|imgEdit|inpaint|img2img"="txt2img" (what the prompt is for: a new image, an instruction to an edit model, what to paint in a selection, what a picture should become),"model":id? (the image model it is for; its name is passed on),"provider":"openrouter|openai|xai|gemini|anthropic|local"?=integrations.ai.enhance.provider (local: a text model on this computer, run by the local engine, which is started if need be; see ai.enhanceLocalModels),"textModel":str?=the preferences' model for that provider (for local: gemma-4-e2b|qwen3-4b|gemma-4-e4b, or file:<name> for another file in the engine's text_encoders folder: a text model the engine can write with, such as Gemma, Qwen3 or a Llama-type model),"timeout":5..600?=integrations.ai.enhance.timeoutSeconds,"words":10..400?=integrations.ai.enhance.words (the rewritten prompt is at most about that many words),"style":id?=none (the style preset the image will be rendered in, see ai.styles: the prompt is written for that look and asks for no other)} → {prompt (the rewritten prompt),original,provider,textModel,style}: a text model (a cloud service's, or a local one) rewrites the prompt with more detail (subject, setting, light, style), keeping what it says, its names, quoted text and @mentions. A local model picks its words as integrations.ai.enhance.sampling says (temperature, topK, topP, minP, repetitionPenalty). A background job (cancellable; changes no document); billed to the provider's account. Keys: ai.setKey (openai, xai and gemini share the image models' keys)"##,
+            params: r##"{"prompt":str,"mode":"txt2img|imgEdit|inpaint|img2img"="txt2img" (what the prompt is for: a new image, an instruction to an edit model, what to paint in a selection, what a picture should become),"model":id? (the image model it is for; its name is passed on),"provider":"openrouter|openai|xai|gemini|anthropic|ownServer|local"?=integrations.ai.enhance.provider (ownServer: the server at integrations.ai.enhance.serverUrl, any with OpenAI's Chat Completions API; local: a text model on this computer, run by the local engine, which is started if need be; see ai.enhanceLocalModels),"textModel":str?=the preferences' model for that provider (for local: gemma-4-e2b|qwen3-4b|gemma-4-e4b, or file:<name> for another file in the engine's text_encoders folder: a text model the engine can write with, such as Gemma, Qwen3 or a Llama-type model),"timeout":5..600?=integrations.ai.enhance.timeoutSeconds,"words":10..400?=integrations.ai.enhance.words (the rewritten prompt is at most about that many words),"style":id?=none (the style preset the image will be rendered in, see ai.styles: the prompt is written for that look and asks for no other)} → {prompt (the rewritten prompt),original,provider,textModel,style}: a text model (a cloud service's, or a local one) rewrites the prompt with more detail (subject, setting, light, style), keeping what it says, its names, quoted text and @mentions. A local model picks its words as integrations.ai.enhance.sampling says (temperature, topK, topP, minP, repetitionPenalty). A background job (cancellable; changes no document); billed to the provider's account. Keys: ai.setKey (openai, xai and gemini share the image models' keys)"##,
             enabled: can_enhance,
             run: enhance_prompt,
             journal: false,
@@ -322,7 +343,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "List Text Models",
             menu: &[],
             shortcut: None,
-            params: r##"{"provider":"openrouter|openai|xai|gemini|anthropic"?=integrations.ai.enhance.provider} → {provider,models:[id,…] (the ones that answer in text, newest first where the provider dates them),default (the model used when the preferences name none)}: asks the provider with its saved key (OpenRouter's list needs none)"##,
+            params: r##"{"provider":"openrouter|openai|xai|gemini|anthropic|ownServer"?=integrations.ai.enhance.provider,"server":str?=integrations.ai.enhance.serverUrl (ownServer's address; one that isn't the saved one is asked without the saved key)} → {provider,models:[id,…] (the ones that answer in text, newest first where the provider dates them),default (the model used when the preferences name none; empty for ownServer)}: asks the provider with its saved key (OpenRouter's list needs none, nor may ownServer's)"##,
             enabled: can_enhance,
             run: enhance_models,
             journal: false,

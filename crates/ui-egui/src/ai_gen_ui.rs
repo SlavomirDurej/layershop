@@ -3626,7 +3626,7 @@ fn keys_page(ui: &mut egui::Ui, ai: &Map<String, Value>, f: &mut Map<String, Val
     // The keys only prompt enhancement uses.
     for p in TextProvider::ALL.into_iter().filter(|p| p.image_provider().is_none()) {
         let used = if p == enhancer { format!("{} {enhancing}", tr("For:")) } else { tr("Used for Prompt Enhancement when it is chosen there.").to_string() };
-        if let Some(url) = key_card(ui, &mut keys, p.key(), p.label(), p.key_source(), &used, focus == p.key(), &mut focus_once, width) {
+        if let Some(url) = key_card(ui, &mut keys, p.key(), tr(p.label()), p.key_source(), &used, focus == p.key(), &mut focus_once, width) {
             open = Some(url);
         }
         ui.add_space(8.0);
@@ -3640,7 +3640,7 @@ fn keys_page(ui: &mut egui::Ui, ai: &Map<String, Value>, f: &mut Map<String, Val
         RichText::new(tr("Keys are stored on this computer, apart from the preferences, and are sent only to their provider.")).color(t.text_faint).size(11.0),
     );
     let mut variables: Vec<&str> = Provider::ALL.into_iter().filter_map(Provider::key_env).collect();
-    variables.extend(TextProvider::ALL.into_iter().filter(|p| p.image_provider().is_none()).map(TextProvider::key_env));
+    variables.extend(TextProvider::ALL.into_iter().filter(|p| p.image_provider().is_none()).map(TextProvider::key_env).filter(|name| !name.is_empty()));
     ui.scope(|ui| {
         ui.set_max_width(width);
         let text = format!("{} {}", tr("Without a saved key, a provider's environment variable is used:"), variables.join(", "));
@@ -3651,7 +3651,8 @@ fn keys_page(ui: &mut egui::Ui, ai: &Map<String, Value>, f: &mut Map<String, Val
 /// One provider's API key: whether it has one, where to get one, and a field to paste it in.
 /// `name` is the key's name in the dialog's `KEYS` (`{name}`, `{name}Saved`, `{name}Remove`);
 /// `front` outlines it (the page was opened for it), and with `focus_once` the field takes the
-/// focus. Returns the address to open when its link was clicked.
+/// focus. Returns the address to open when its link was clicked. Without an address for new keys (the user's own
+/// server) there is no link, and no key is as good as one.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn key_card(
     ui: &mut egui::Ui,
@@ -3675,8 +3676,14 @@ pub(super) fn key_card(
         // The provider, whether it has a key, and where to get one.
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).font(crate::theme::medium(13.0)).color(t.text));
-            let (state, color) = key_state(&key, saved, remove, &t);
+            let (state, color) = match key_state(&key, saved, remove, &t) {
+                _ if url.is_empty() && !saved && key.trim().is_empty() => (tr("No key (optional)"), t.text_faint),
+                state => state,
+            };
             ui.label(RichText::new(state).color(color).size(11.0));
+            if url.is_empty() {
+                return;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let icon = crate::ai_widgets::icon_button(ui, "external-link", 18.0, false, url);

@@ -3327,6 +3327,51 @@ fn the_prompt_enhancement_page_chooses_one_service_lists_models_and_saves_keys()
     assert_eq!(ai.enhance.model(TextProvider::Anthropic), "claude-opus-5-5");
 }
 
+/// A server of the user's own with one model, keeping the addresses it was asked at.
+struct OwnServer {
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl Transport for OwnServer {
+    fn send(&self, r: &Request) -> photocraft_aigen::Result<Response> {
+        self.asked.lock().unwrap().push(r.url.clone());
+        let body = if r.url.ends_with("/models") {
+            json!({"data": [{"id": "qwen3:4b-instruct"}]})
+        } else {
+            json!({"choices": [{"message": {"content": "<think>A cat.</think>A tabby cat on a windowsill"}}]})
+        };
+        Ok(Response { status: 200, body: body.to_string().into_bytes() })
+    }
+}
+
+#[test]
+fn your_own_server_is_listed_at_the_address_typed_and_enhances_without_a_key() {
+    let server = Arc::new(OwnServer { asked: Default::default() });
+    let mut app = app();
+    app.session.ai.transport = Some(server.clone());
+    add_model(&mut app, z_image("z"));
+    app.ui.ai_gen.prompt = "cat window".into();
+    app.run("prefs.set", json!({"path": "integrations.ai.enhance.provider", "value": "ownServer"})).unwrap();
+    assert!(enhance::blocked(&app).unwrap().contains("address"));
+    // The address typed in the dialog is asked before it is saved, and the only model it has is chosen.
+    let (_, mut f) = dialog_fields(&mut app);
+    f.insert("__aiEnhanceTab".into(), json!("cloud"));
+    draw_page(&mut f, "enhance");
+    f["values"]["integrations"]["ai"]["enhance"]["serverUrl"] = json!("localhost:11434");
+    f.insert(ACTION.into(), json!("enhanceModels:ownServer"));
+    after_body(&mut app, &mut f);
+    draw_page(&mut f, "enhance");
+    assert_eq!(server.asked.lock().unwrap().as_slice(), ["http://localhost:11434/v1/models"]);
+    assert_eq!(f["values"]["integrations"]["ai"]["enhance"]["models"]["ownServer"], "qwen3:4b-instruct");
+    // Saved, it enhances: no key is asked for.
+    app.run("prefs.set", json!({"path": "integrations.ai.enhance", "value": f["values"]["integrations"]["ai"]["enhance"]})).unwrap();
+    assert_eq!(enhance::blocked(&app), None);
+    menu(&mut app, enhance::ENHANCE_MENU, &json!({})).unwrap().unwrap();
+    assert_eq!(app.ui.ai_gen.prompt, "A tabby cat on a windowsill");
+    assert!(enhance::enhanced_by(&app).unwrap().contains("your server (qwen3:4b-instruct)"));
+    draw_page(&mut f, "keys");
+}
+
 #[test]
 fn a_batch_and_a_style_go_with_generate_and_a_fixed_seed_warns() {
     let mut app = app();

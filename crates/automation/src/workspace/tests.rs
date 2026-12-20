@@ -21,6 +21,7 @@ fn automation_may_generate_but_not_choose_ai_endpoints_or_keys() {
         ("ai.setKey", json!({})),
         ("ai.comfyModels", json!({"url": "http://attacker.example"})),
         ("ai.comfyModels", json!({"url": null})),
+        ("ai.enhanceModels", json!({"provider": "ownServer", "server": "http://attacker.example"})),
         ("ai.comfyModels", json!({"settings": {"comfyAutostart": true, "comfyLaunch": {"python": "/bin/sh", "folder": "/", "args": "-c evil"}}})),
         ("ai.server.find", json!({"url": "http://attacker.example"})),
         ("prefs.set", json!({"path": "integrations.ai.comfyLaunch.python", "value": "/bin/sh"})),

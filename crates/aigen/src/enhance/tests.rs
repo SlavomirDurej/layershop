@@ -67,7 +67,7 @@ fn settings_default_and_load_from_json() {
         assert_eq!(TextProvider::from_key(p.key()), Some(p));
         assert_eq!(serde_json::to_value(p).unwrap(), json!(p.key()));
     }
-    assert_eq!(TextProvider::keys(), "openrouter|openai|xai|gemini|anthropic|local");
+    assert_eq!(TextProvider::keys(), "openrouter|openai|xai|gemini|anthropic|ownServer|local");
     // The shared keys are the image providers' own.
     assert_eq!(TextProvider::Xai.image_provider().map(Provider::key), Some("xai"));
     assert_eq!(TextProvider::Anthropic.image_provider(), None);
@@ -241,6 +241,91 @@ fn model_lists_keep_the_ones_that_write() {
     assert!(parse_models(TextProvider::Xai, 200, br#"{"data":"no"}"#).is_err());
     assert!(models_request(TextProvider::Openai, "").is_err(), "a listing needs the key");
     assert!(models_request(TextProvider::Openrouter, "").is_ok(), "OpenRouter's is public");
+}
+
+#[test]
+fn an_own_servers_address_is_read_the_way_people_write_it() {
+    for (typed, base) in [
+        ("localhost:11434", "http://localhost:11434/v1"),
+        (" http://192.168.1.5:1234/ ", "http://192.168.1.5:1234/v1"),
+        ("http://localhost:11434/v1/chat/completions", "http://localhost:11434/v1"),
+        ("https://ai.example.com/v1/models/", "https://ai.example.com/v1"),
+        ("HTTPS://ai.example.com/api", "https://ai.example.com/api"),
+        ("https://ai.example.com/my-models", "https://ai.example.com/my-models"),
+        // Without a scheme: plain http only where nobody is on the way.
+        ("ai.example.com", "https://ai.example.com/v1"),
+        ("studio:1234", "http://studio:1234/v1"),
+        ("[::1]:8080", "http://[::1]:8080/v1"),
+    ] {
+        assert_eq!(own_server::base(typed).unwrap(), base, "{typed}");
+    }
+    let long = format!("http://h/{}", "x".repeat(5000));
+    for bad in ["", "   ", "ftp://x", "http://", "http:///v1", "http://h/v1?key=1", "http://h/#x", "http://a b", "http://h\r\nX: 1", "://", long.as_str()] {
+        assert!(matches!(own_server::base(bad), Err(Error::Config(_))), "{bad}");
+    }
+    let e = own_server::base("http://me:hunter2@ai.example.com").unwrap_err().to_string();
+    assert!(e.contains("API key") && !e.contains("hunter2"), "a password in it is not repeated: {e}");
+    assert!(own_server::exposed("http://ai.example.com/v1"));
+    for safe in ["https://ai.example.com", "http://localhost:1234", "http://10.0.0.9", "http://nas.local:8080", "ai.example.com", "not an address"] {
+        assert!(!own_server::exposed(safe), "{safe}");
+    }
+}
+
+#[test]
+fn an_own_server_is_asked_at_its_address_with_a_key_only_when_it_has_one() {
+    let r = own_server::request("localhost:8080", "C:\\models\\My model.gguf", "", "SYS", " a cat ", 60).unwrap();
+    assert_eq!(r.url, "http://localhost:8080/v1/chat/completions");
+    assert_eq!(header(&r, "authorization"), None);
+    assert_eq!(body(&r)["model"], "C:\\models\\My model.gguf", "any name a server lists");
+    assert_eq!(body(&r)["messages"][1]["content"], "a cat");
+    let r = own_server::request("localhost:8080", "m", " k1 ", "SYS", "a cat", 60).unwrap();
+    assert_eq!(header(&r, "authorization"), Some("Bearer k1"));
+    assert_eq!(header(&own_server::models_request("localhost:8080", "").unwrap(), "authorization"), None);
+    for (address, model, key, prompt) in [("", "m", "", "p"), ("localhost", " ", "", "p"), ("localhost", "m", "a\r\nX: 1", "p"), ("localhost", "m", "", " ")] {
+        assert!(matches!(own_server::request(address, model, key, "S", prompt, 5), Err(Error::Config(_))), "{address}|{model}|{key}|{prompt}");
+    }
+}
+
+#[test]
+fn an_own_servers_answer_comes_without_its_reasoning() {
+    let answer = |content: &str| {
+        let v = json!({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]});
+        parse(TextProvider::OwnServer, "m", 200, v.to_string().as_bytes())
+    };
+    assert_eq!(answer("<think>\nThe user wants a cat.\n</think>\n\nA tabby cat").unwrap(), "A tabby cat");
+    assert_eq!(answer("The user wants a cat.</think>A tabby cat").unwrap(), "A tabby cat", "the opening tag can be missing");
+    assert_eq!(answer("A tabby cat").unwrap(), "A tabby cat");
+    assert!(answer("<think>\nThe user wants").is_err(), "reasoning alone is no prompt");
+    let e = parse(TextProvider::OwnServer, "m", 200, b"<html>").unwrap_err().to_string();
+    assert!(e.starts_with("Your server") && e.contains("address"), "{e}");
+}
+
+#[test]
+fn an_own_servers_list_keeps_the_models_that_write() {
+    let list = json!({"data": [{"id": "qwen3:4b-instruct"}, {"id": "nomic-embed-text"}, {"id": "llama3.2:3b"}]});
+    assert_eq!(parse_models(TextProvider::OwnServer, 200, list.to_string().as_bytes()).unwrap(), ["qwen3:4b-instruct", "llama3.2:3b"]);
+    assert!(parse_models(TextProvider::OwnServer, 200, br#"{"object":"list","data":null}"#).unwrap().is_empty(), "a server without a model yet");
+    assert!(parse_models(TextProvider::OwnServer, 200, br#"{"detail":"hi"}"#).is_err());
+}
+
+#[test]
+fn an_own_server_that_is_not_running_is_named() {
+    struct Down;
+    impl Transport for Down {
+        fn send(&self, _: &Request) -> Result<Response> {
+            Err(Error::Network("connection refused".into()))
+        }
+    }
+    let transport: Arc<dyn Transport> = Arc::new(Down);
+    let s = EnhanceSettings { server_url: "localhost:11434".into(), models: [("ownServer".into(), "m".into())].into(), ..settings(TextProvider::OwnServer) };
+    assert_eq!(s.missing(), None);
+    let asked = enhance(&transport, &s, "", &ask("cat"), &control(&|| false, &|_, _| {})).unwrap_err().to_string();
+    let listed = own_server::list_models(transport.as_ref(), &s.server_url, "").unwrap_err().to_string();
+    for e in [asked, listed] {
+        assert!(e.contains("http://localhost:11434/v1") && e.contains("connection refused"), "{e}");
+    }
+    assert!(EnhanceSettings { server_url: String::new(), ..s.clone() }.missing().is_some_and(|m| m.contains("address")));
+    assert!(EnhanceSettings { models: Default::default(), ..s }.missing().is_some_and(|m| m.contains("model")));
 }
 
 #[test]

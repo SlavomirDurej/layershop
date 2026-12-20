@@ -189,7 +189,8 @@ impl AiRuntime {
             return k.clone();
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Ok(k) = std::env::var(provider.key_env())
+        if !provider.key_env().is_empty()
+            && let Ok(k) = std::env::var(provider.key_env())
             && !k.trim().is_empty()
         {
             return k.trim().to_string();
@@ -262,7 +263,7 @@ impl AiRuntime {
                 self.set_key(p, k);
             }
         }
-        // The keys only prompt enhancement uses (OpenRouter, Anthropic).
+        // The keys only prompt enhancement uses (OpenRouter, Anthropic, the user's own server).
         for p in TextProvider::ALL.into_iter().filter(|p| p.image_provider().is_none()) {
             if let Some(k) = m.get(p.key()).and_then(Value::as_str).filter(|k| k.len() <= 2048 && !k.chars().any(char::is_control)) {
                 self.set_text_key(p, k);
@@ -2410,7 +2411,7 @@ fn set_key(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"provider": name, "set": !key.trim().is_empty()}))
 }
 
-/// `openrouter|anthropic`: the providers whose key only prompt enhancement uses.
+/// `openrouter|anthropic|ownServer`: the providers whose key only prompt enhancement uses.
 fn text_only_keys() -> String {
     TextProvider::ALL.into_iter().filter(|t| t.image_provider().is_none()).map(TextProvider::key).collect::<Vec<_>>().join("|")
 }
