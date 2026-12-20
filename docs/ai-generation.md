@@ -71,6 +71,7 @@ back end you set up, and places the answer on a new layer.
    the prompt box, in place of what is there, and choose the model it was made with again
    (Change's model for a fill or a change, the other one for a creation or a restyle), when
    that model is still offered. The tab, the task and the other settings stay as they are.
+   The prompt box takes the focus, and Ctrl+Z in it puts back the prompt that was there (the prompt only).
    Selecting a layer by itself loads nothing (except on the Regions tab, below). The button is off for a layer
    that was not generated, and while a generation is running. The settings are saved in `.pcraft` files, in PSD and PSB files and in
    layered TIFFs, and copied with the layer (Duplicate Layer); flat formats (PNG, JPEG…) don't
@@ -1581,7 +1582,10 @@ and for how long (*Waiting for OpenAI (gpt-5.4-mini)… 3 s of 60 s*) and **Canc
 the wait at once and leaves the prompt as it was. The answer replaces the prompt. **Shift-click** the
 button to put back the one typed (it reads *Restore prompt* while Shift is held over it, and its
 tooltip says so); the sparkles in the status bar say who wrote the prompt and do the same when
-clicked. Typing in the prompt makes it yours again, with nothing to go back to.
+clicked. Typing in the prompt makes it yours again, with nothing to go back to. **Ctrl+Z** in the
+prompt box goes back too, past what was typed since, and Ctrl+Shift+Z forward again. Undo keys pressed in the
+box never reach the document (`ai_gen_ui/prompt_undo.rs`). The box takes the focus when the answer comes, unless a
+key or the mouse was pressed meanwhile.
 
 **Preferences › Generative AI › Prompt Enhancement** has three tabs:
 

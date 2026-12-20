@@ -47,6 +47,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::perspective_crop_ui::blocks_menu(app, id) {
         return false;
     }
+    // A prompt Load from layer or Enhance replaced can be taken back even when the document has no History entries.
+    if crate::ai_gen_ui::prompt_undo::has_step(app, id) {
+        return true;
+    }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
         return app.session.active().is_some() && !app.brush_resize.active();

@@ -1021,7 +1021,7 @@ pub fn load_prompt(app: &mut PhotocraftApp, layer: u64) -> bool {
         return false;
     }
     let Some(prompt) = layer_prompt(app, layer).map(str::to_owned) else { return false };
-    app.ui.ai_gen.prompt = prompt;
+    prompt_undo::replacing(app, |app| app.ui.ai_gen.prompt = prompt);
     // A layer laid out in regions brings them back, and the Regions tab with them.
     let laid_out = app
         .session
@@ -1856,6 +1856,7 @@ fn model_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, models: &[Model], chose
     }
     if let Some(layer) = source_layer.filter(|_| load) {
         load_prompt(app, layer);
+        prompt_undo::focus_after(app);
         if let Some(model) = models.iter().find(|m| m.id == app.ui.ai_gen.chosen()) {
             chosen.clone_from(&model.id);
         }
@@ -1941,6 +1942,7 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
     }
     let width = ui.available_width();
 
+    prompt_undo::follow(app, ui);
     let enhance_pressed = model_row(app, ui, &models, &mut chosen, width, busy);
     ui.add_space(6.0);
     let current = models.iter().find(|m| m.id == chosen).cloned().unwrap_or_default();
@@ -2076,6 +2078,7 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
     // prompt box its least height.
     // Only a restyle has an option beside Generate (its strength): Alpha Channel is in Advanced.
     let mut option_row = width < WIDE_BUTTON_ROW && kind == GenerationMode::Img2img;
+    let takes_focus = prompt_undo::take_focus(app, !busy && enhancing.is_none() && app.ui.ai_gen.enhance_job.is_none());
     ui.add_enabled_ui(!busy && enhancing.is_none(), |ui| {
         let below = BELOW_PROMPT + rows_below(&app.ui.ai_gen, Some(&current), kind) as f32 * (ROW + line_gap);
         let left = room.map(|room| room - (ui.cursor().top() - top) - below - notes_height);
@@ -2107,7 +2110,11 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
         if !names.is_empty() {
             field = field.complete(refs::Names(names));
         }
+        if takes_focus {
+            field = field.request_focus(craft::ui::runtime::focus::FocusRequest::Take);
+        }
         let shown = widgets::show_text(ui, "ai-gen-prompt", width, field);
+        app.ui.ai_prompt.drawn(shown.response.id);
         typed = shown.changed;
         submit = shown.submitted;
         prompt_rect = shown.response.rect;
@@ -2152,6 +2159,7 @@ fn panel_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: Option<f32>) {
     match info_line(ui, &status) {
         Some(StatusClick::Restore) => {
             enhance::restore(app);
+            prompt_undo::focus_after(app);
         }
         Some(StatusClick::Again) => enhance::act(app, enhance::Pressed::Again, kind, &current.id),
         None => {}
@@ -5048,6 +5056,7 @@ mod magic;
 pub mod fill;
 pub(crate) mod folders;
 pub(crate) mod loras;
+pub(crate) mod prompt_undo;
 mod refs;
 pub mod regions;
 pub mod remove_bg;

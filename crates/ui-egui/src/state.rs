@@ -430,6 +430,9 @@ pub struct UiState {
     /// Window › AI Gen: the chosen model, the prompt and its options (see `ai_gen_ui`).
     #[serde(default)]
     pub ai_gen: crate::ai_gen_ui::AiGenUi,
+    /// The prompts Load from layer and Enhance replaced, for Ctrl+Z in the prompt box.
+    #[serde(skip)]
+    pub(crate) ai_prompt: crate::ai_gen_ui::prompt_undo::PromptUndo,
     /// File › Set Up Local AI…: the wizard's screen, choices and what the engine last said (see
     /// `ai_setup_ui`).
     #[serde(default)]
@@ -647,6 +650,7 @@ impl Default for UiState {
             analysis: Default::default(),
             timeline: Default::default(),
             ai_gen: Default::default(),
+            ai_prompt: Default::default(),
             ai_setup: Default::default(),
             slices: Default::default(),
             web_table: Default::default(),

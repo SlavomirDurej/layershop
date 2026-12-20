@@ -1574,6 +1574,99 @@ mod clicks {
         assert!(h.state().session.active().unwrap().doc.selection.is_some(), "and the selection");
     }
 
+    fn prompt_box(h: &Harness<'_, Box<PhotocraftApp>>) -> Pos2 {
+        let field = h.query_all_by_label("Prompt").find(|n| n.accesskit_node().role() == egui::accesskit::Role::MultilineTextInput);
+        field.expect("the prompt box").rect().center()
+    }
+
+    fn undo(h: &mut Harness<'_, Box<PhotocraftApp>>) {
+        key(h, egui::Key::Z, None, Modifiers::COMMAND | Modifiers::CTRL);
+    }
+
+    fn redo(h: &mut Harness<'_, Box<PhotocraftApp>>) {
+        key(h, egui::Key::Z, None, Modifiers::COMMAND | Modifiers::CTRL | Modifiers::SHIFT);
+    }
+
+    fn width(h: &Harness<'_, Box<PhotocraftApp>>) -> u32 {
+        h.state().session.active().unwrap().doc.size.width
+    }
+
+    /// #34: Ctrl+Z after Load from layer puts back the prompt that was in the box, and from the box it never reaches
+    /// the document, whose last step it used to undo.
+    #[test]
+    fn ctrl_z_after_load_from_layer_puts_the_prompt_back_and_leaves_the_document() {
+        let mut app = app();
+        let [_, txt, _, _] = generated_layers(&mut app);
+        app.run("layer.select", json!({"layer": txt})).unwrap();
+        app.run("image.imageSize", json!({"width": 32, "height": 24})).unwrap();
+        app.ui.ai_gen = AiGenUi { model: "z".into(), ..Default::default() };
+        let mut h = showing(app);
+        let resized = width(&h);
+        let at = prompt_box(&h);
+        click(&mut h, at);
+        key(&mut h, egui::Key::A, Some("a"), Modifiers::NONE);
+        let load = h.get_by_label("Load from layer").rect().center();
+        click(&mut h, load);
+        assert_eq!(h.state().ui.ai_gen.prompt, "a green field");
+        undo(&mut h);
+        assert_eq!((h.state().ui.ai_gen.prompt.as_str(), width(&h)), ("a", resized));
+        redo(&mut h);
+        assert_eq!((h.state().ui.ai_gen.prompt.as_str(), width(&h)), ("a green field", resized));
+        // What is typed after it is undone first, then the loaded prompt.
+        key(&mut h, egui::Key::B, Some("b"), Modifiers::NONE);
+        assert_ne!(h.state().ui.ai_gen.prompt, "a green field", "the box has the focus");
+        undo(&mut h);
+        assert_eq!(h.state().ui.ai_gen.prompt, "a green field");
+        for _ in 0..4 {
+            undo(&mut h);
+        }
+        assert_eq!((h.state().ui.ai_gen.prompt.as_str(), width(&h)), ("a", resized), "with no prompt left to put back, the document stays");
+        // Away from the box, Ctrl+Z is the document's again.
+        h.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+        h.run_steps(2);
+        undo(&mut h);
+        assert_ne!(width(&h), resized);
+    }
+
+    /// #34: the same for Enhance, in a document with nothing of its own to undo.
+    #[test]
+    fn ctrl_z_after_enhance_puts_the_typed_prompt_back() {
+        let mut app = enhancing_app(&FakeText::new(0));
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        let mut h = showing(app);
+        let at = h.get_by_label("Enhance Prompt").rect().center();
+        click(&mut h, at);
+        let enhanced = h.state().ui.ai_gen.prompt.clone();
+        assert_ne!(enhanced, "cat window");
+        undo(&mut h);
+        assert_eq!((h.state().ui.ai_gen.prompt.as_str(), h.state().ui.ai_gen.before_enhance.as_deref()), ("cat window", None));
+        redo(&mut h);
+        assert_eq!((h.state().ui.ai_gen.prompt.as_str(), h.state().ui.ai_gen.before_enhance.as_deref()), (enhanced.as_str(), Some("cat window")));
+    }
+
+    /// An enhancement that ends while the user does something else doesn't pull the keyboard into the prompt box.
+    #[test]
+    fn an_enhancement_takes_the_focus_only_from_who_waited_for_it() {
+        for waits in [true, false] {
+            let fake = FakeText::new(20_000);
+            let mut app = enhancing_app(&fake);
+            app.background_jobs = true;
+            app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+            let mut h = showing(app);
+            let at = h.get_by_label("Enhance Prompt").rect().center();
+            click(&mut h, at);
+            assert!(h.state().ui.ai_gen.enhance_job.is_some());
+            if !waits {
+                click(&mut h, egui::pos2(500.0, 1200.0));
+            }
+            fake.release.store(true, std::sync::atomic::Ordering::Relaxed);
+            tick_until(h.state_mut(), |app| app.ui.ai_gen.enhance_job.is_none());
+            h.run_steps(3);
+            assert_ne!(h.state().ui.ai_gen.prompt, "cat window");
+            assert_eq!(h.ctx.text_edit_focused(), waits);
+        }
+    }
+
     /// The prompt box fills the room the panel leaves it from the start and keeps that height: a longer prompt
     /// scrolls inside instead of growing the box.
     #[test]

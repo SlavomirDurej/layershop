@@ -760,6 +760,10 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         if let Some((id, bridged)) = bridge_of(&f.command).filter(|(_, bridged)| !matches!(bridged, Bridged::Swatches(_) | Bridged::Workspace(_))) {
             // An edit command the focused Find and Replace Text field did not take stays with it (#18268).
             let field_owns = matches!(bridged, Bridged::Edit(_)) && crate::dialogs::find_replace_ui::field_focused(app);
+            // Undo and Redo pressed in the AI Gen panel's prompt box are the prompt's (#34).
+            if f.phase == FirePhase::Press && crate::ai_gen_ui::prompt_undo::takes(app, id, f.source == FireSource::Key) {
+                continue;
+            }
             if matches!(bridged, Bridged::Chrome(_) | Bridged::Edit(_) | Bridged::Stack(_)) && f.phase == FirePhase::Press && !field_owns {
                 dispatch(app, ctx, id);
             }

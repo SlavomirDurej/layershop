@@ -115,6 +115,8 @@ struct UiRuleFacts<'a> {
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),
     crop: (Option<bool>, Option<bool>, bool),
+    /// The AI Gen panel's prompt box has the focus, and a prompt to put back by Undo and by Redo.
+    ai_prompt: (bool, bool),
     /// Perspective Crop blocks File and Window rows once a complete quad exists.
     perspective_crop: bool,
     /// Mask targets the rules fill into a command's target, and a multi-channel colour target.
@@ -258,6 +260,7 @@ impl<'a> RuleFacts<'a> {
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
+                ai_prompt: (crate::ai_gen_ui::prompt_undo::has_step(app, "edit.undo"), crate::ai_gen_ui::prompt_undo::has_step(app, "edit.redo")),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),
                 symmetry: crate::symmetry_ui::can_transform(app),

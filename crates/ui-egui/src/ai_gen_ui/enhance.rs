@@ -15,7 +15,7 @@ use photocraft_doc::GenerationMode;
 use photocraft_engine::jobs::{JobEvent, JobInfo, JobOutcome};
 use serde_json::{Map, Value, json};
 
-use super::{ACTION, GOTO, KEY_FOCUS, KEY_FOCUS_ONCE, KEYS, tr};
+use super::{ACTION, GOTO, KEY_FOCUS, KEY_FOCUS_ONCE, KEYS, prompt_undo, tr};
 use crate::PhotocraftApp;
 use crate::theme::Tokens;
 use crate::ai_widgets as widgets;
@@ -102,6 +102,11 @@ pub fn start(app: &mut PhotocraftApp, mode: GenerationMode, model: Option<&str>,
 /// the one it was written from (the typed one, enhanced again) is kept to go back to, with the
 /// style it was written for.
 fn finished(app: &mut PhotocraftApp, result: &Value) {
+    prompt_undo::replacing(app, |app| answered(app, result));
+}
+
+/// [`finished`]'s work: the answer in the panel.
+fn answered(app: &mut PhotocraftApp, result: &Value) {
     let Some(prompt) = result.get("prompt").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) else { return };
     let before = std::mem::replace(&mut app.ui.ai_gen.prompt, prompt.to_string());
     let original = result.get("original").and_then(Value::as_str).filter(|o| !o.trim().is_empty()).map(str::to_string);
@@ -131,13 +136,13 @@ pub(super) fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
 
 /// Put back the prompt as it was before the last enhancement. Returns whether there was one.
 pub fn restore(app: &mut PhotocraftApp) -> bool {
-    match app.ui.ai_gen.before_enhance.take() {
+    prompt_undo::replacing(app, |app| match app.ui.ai_gen.before_enhance.take() {
         Some(before) => {
             app.ui.ai_gen.prompt = before;
             true
         }
         None => false,
-    }
+    })
 }
 
 /// After an enhancement, while the prompt is as it answered: who wrote it ("Enhanced by OpenAI
@@ -185,6 +190,7 @@ pub(super) fn after_prompt(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egu
         }
     }
     if typed {
+        prompt_undo::typed(app);
         app.ui.ai_gen.before_enhance = None;
     }
 }
@@ -276,6 +282,7 @@ pub(super) fn button(app: &PhotocraftApp, ui: &mut egui::Ui, words: bool, busy: 
 /// Act on the Enhance button: enhance the prompt for `mode` and the image model `model`, or put
 /// back the one typed.
 pub(super) fn act(app: &mut PhotocraftApp, pressed: Pressed, mode: GenerationMode, model: &str) {
+    prompt_undo::focus_after(app);
     match pressed {
         Pressed::Restore => {
             restore(app);
