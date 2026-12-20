@@ -323,6 +323,14 @@ impl Family {
         self == Family::QwenImage21
     }
 
+    /// Gives an edited picture back a few pixels off, by another amount for every seed, where it
+    /// was not asked to change it: the result is put back in place. Qwen Image 2.1, though its
+    /// pictures are the size it renders (measured on a street, two edits and three seeds: 0.6 to
+    /// 2.5 pixels in the middle at one megapixel, 3.6 to 4.7 at four; its VAE alone, none).
+    pub fn edits_drift(self) -> bool {
+        self == Family::QwenImage21
+    }
+
     /// Edits a picture following an instruction (the panel's Edit tab): the edit models, and
     /// the models that generate and edit with the same weights (Qwen Image 2.1, Ming Image,
     /// FLUX.2, FIBO 2, MiniMax H3 Image, SenseNova U1.6, Ideogram 4.6). They are shown the picture

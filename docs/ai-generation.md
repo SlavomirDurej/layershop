@@ -445,6 +445,27 @@ selection changed; with a reference ("the scarf from image 2") a Draft takes 9 s
 the picture too, and with a hard-edged selection that shows as a seam along the selection's
 edge where the picture has detail. Feather the selection with those two models.
 
+**Edits by Qwen Image 2.1 are put back in place.** It gives the whole picture back a few pixels
+off, moved, a little stretched and, at larger sizes, bent, by another amount for every seed. The
+size it is sent is not the cause: the picture is the size it renders, and its VAE alone moves
+nothing. So LayerShop compares the edges of the result with those of the picture that was sent,
+tile by tile, and moves the result back where most of them agree. An edge counts whatever its
+colour, and what was added, taken out or moved is left out of the count.
+
+| Rendered at (one street, 1920 x 1080; blue scooter or tram removed, three seeds) | Middle off by, before | After | Worst twentieth, before | After |
+| --- | --- | --- | --- | --- |
+| 1 MP | 0.6–2.5 px | under 0.05 px | 1.1–3.9 px | 0.1–0.2 px |
+| 2 MP | 2.2–2.8 px | under 0.05 px | 3.2–4.7 px | 0.3 px |
+| 4 MP | 3.6–4.7 px | under 0.05 px | 4.4–7.7 px | 0.6 px |
+
+- With a selection, only what the model painted is compared and moved, fading out with the mask.
+  The same edit in a selection was 0.2, 0.8 and 3.0 px off, and is now under 0.1 px.
+- An edit that changes nearly everything (a restyle, another scene) has too little left to
+  compare and stays as it came. So does an outpainting, which is joined to the picture by its
+  overlap (below).
+- It takes under half a second at 4 MP. `ai.generate` returns how far off the middle was as
+  `drift`, in rendered pixels.
+
 **Outpainting with Qwen Image 2.1** (a selection over empty pixels beside a picture, from the
 Edit tab or Edit › Fill's AI Gen, with any prompt or none) needs no special wording:
 

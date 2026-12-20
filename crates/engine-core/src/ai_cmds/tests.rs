@@ -2200,3 +2200,67 @@ fn the_last_local_renders_workflow_can_be_taken_to_comfyui() {
         assert!(name.ends_with("workflow.json") && !name.contains(['/', '\\', ' ', ':']) && !name.starts_with(['.', '-']), "{model}: {name}");
     }
 }
+
+/// A ComfyUI whose edits are the picture it was sent, `by` pixels off.
+struct Drifts {
+    inner: Arc<FakeComfy>,
+    by: (usize, usize),
+}
+
+impl Transport for Drifts {
+    fn send(&self, r: &Request) -> photocraft_aigen::Result<Response> {
+        let mut response = self.inner.send(r)?;
+        if r.url.contains("/view?") {
+            let sent = self.inner.uploaded("photocraft_inpaint_image.png");
+            let (w, h, px) = (sent.width() as usize, sent.height() as usize, sent.to_rgba8());
+            let at = |x: usize, y: usize| (y.saturating_sub(self.by.1) * w + x.saturating_sub(self.by.0)) * 4;
+            let moved = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| px[at(x, y)..][..4].to_vec()).collect();
+            let moved = Image::from_u8(sent.width(), sent.height(), ChannelLayout::Rgba, moved).unwrap();
+            response.body = photocraft_codecs::encode(&moved, Format::Png, &EncodeOptions::default()).unwrap();
+        }
+        Ok(response)
+    }
+}
+
+/// Qwen Image 2.1 gives what it was not asked to change back a few pixels off. The new layer has
+/// it where the picture has it, with a selection and without; another model's edit, and one that
+/// came back in place, are put down as they came.
+#[test]
+fn an_edit_that_drifted_is_put_back_in_place() {
+    let run = |model: &str, by: (usize, usize), selected: bool| {
+        let fake = FakeComfy::new(8, 8, [0, 0, 0, 255]);
+        let mut s = edit_session(&fake);
+        s.ai.transport = Some(Arc::new(Drifts { inner: fake, by }));
+        s.execute("file.new", json!({"width": 640, "height": 480})).unwrap();
+        // Blocks of many greys, none like its neighbours.
+        s.edit("Blocks", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for (i, j) in (0..16).flat_map(|j| (0..20).map(move |i| (i, j))) {
+                let v = ((i * 7 + j * 13 + i * j * 5) % 17) as f32 / 16.0;
+                crate::pixel_fill::fill_color(surface, Rect::new(i * 32, j * 30, i * 32 + 32, j * 30 + 30), [v, v, v, 1.0], None)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let given = s.active().unwrap().doc.layers[0].surface().unwrap().clone();
+        if selected {
+            s.execute("select.rect", json!({"x": 120, "y": 90, "width": 400, "height": 300})).unwrap();
+        }
+        let r = s.execute("ai.generate", json!({"prompt": "sharper", "mode": "imgEdit", "model": model, "seed": 1})).unwrap();
+        let d = s.active().unwrap();
+        let made = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+        // How unlike the picture the new layer is, well inside the selection.
+        let middle = Rect::new(160, 130, 480, 350);
+        let (a, b) = (given.read_region(middle), made.read_region(middle));
+        let off = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).sum::<f32>() / a.len() as f32;
+        (r["drift"].clone(), off)
+    };
+    for selected in [false, true] {
+        let (drift, off) = run("q21", (6, 4), selected);
+        let (x, y) = (drift[0].as_f64().unwrap(), drift[1].as_f64().unwrap());
+        assert!((x - 6.0).abs() < 0.5 && (y - 4.0).abs() < 0.5, "{drift}");
+        let (none, left_off) = run("edit", (6, 4), selected);
+        assert!(none.is_null() && off < left_off / 3.0, "{off} against {left_off} as it came");
+    }
+    assert!(run("q21", (0, 0), false).0.is_null());
+}

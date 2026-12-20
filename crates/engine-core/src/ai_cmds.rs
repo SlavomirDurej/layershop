@@ -2013,9 +2013,13 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 let control = Control { cancelled: &|| ctx.cancelled(), progress: &step, sleep: &|d| std::thread::sleep(d) };
                 match render_one(transport.as_ref(), &settings, &model, &key, &mut job, &control, server.as_ref(), reseed) {
-                    Ok(image) => {
+                    Ok(mut image) => {
                         ctx.check()?;
                         step(0.98, "Placing the image\u{2026}");
+                        // An outpainting is lined up by its overlap with the picture already.
+                        let drifts = model.provider.is_local() && model.family.edits_drift() && animation.is_none();
+                        let moved = job.source.as_ref().filter(|s| drifts && s.edit && !s.outpaint && s.shown.is_empty()).and_then(|s| put_back(&mut image, s));
+                        ctx.check()?;
                         // What was given a picture answers in its shape: it goes back where that came from.
                         let exact = kind != GenerationMode::Txt2img;
                         let (mut frames, fps) = match animation {
@@ -2030,7 +2034,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                                 keep_selected(frame, selection, area)?;
                             }
                         }
-                        made.push((frames, fps, image));
+                        made.push((frames, fps, image, moved));
                     }
                     Err(e) if !made.is_empty() && !ctx.cancelled() => {
                         stopped = Some(e.to_string());
@@ -2043,15 +2047,16 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         },
         move |s, (made, stopped, layer_mask): (Vec<Made>, Option<String>, Option<Surface>)| {
             // The last image's workflow, for ComfyUI (`ai.lastWorkflow`).
-            if let Some(workflow) = made.iter().rev().find_map(|(_, _, image)| image.workflow.clone()) {
+            if let Some(workflow) = made.iter().rev().find_map(|(_, _, image, _)| image.workflow.clone()) {
                 s.ai.last_workflow = Some(SentWorkflow { workflow, model: model_id.clone(), mode });
             }
             let mut render = (0, 0);
+            let mut put_back_by = None;
             let mut frames_made = 0;
             let (mut timeline_fps, mut animation_fps) = (None, None);
             let (layers, seeds, costs) = s.edit(label, |doc, active| {
                 let (mut layers, mut seeds, mut costs) = (Vec::new(), Vec::new(), Vec::new());
-                for (mut frames, fps, image) in made {
+                for (mut frames, fps, image, moved) in made {
                     let Some(first) = frames.first() else { continue };
                     let mut l = Layer::raster(name.clone(), first.format());
                     // The seed the image was rendered with (a random one is only known now).
@@ -2090,6 +2095,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                     seeds.push(image.seed);
                     costs.push(image.cost);
                     render = (image.width, image.height);
+                    put_back_by = moved;
                 }
                 Ok((layers, seeds, costs))
             })?;
@@ -2104,6 +2110,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                 "seed": seeds.last(),
                 "seeds": seeds,
                 "renderSize": [render.0, render.1],
+                // An edit the model gave back a little off, put back in place.
+                "drift": put_back_by.map(|(x, y)| [x, y]),
                 // What the model was told: the mentions of references written out.
                 "modelPrompt": model_prompt,
                 // US dollars, when the provider reported what it billed (OpenAI).
@@ -2139,8 +2147,32 @@ fn workflow_file_name(model: &str) -> String {
 }
 
 /// One image of a generation, fitted: its frames (one for a still; for an animation, each frame
-/// and the frame rate) and what the model answered.
-type Made = (Vec<Surface>, Option<f32>, Generated);
+/// and the frame rate), what the model answered, and how far off it was ([`put_back`]).
+type Made = (Vec<Surface>, Option<f32>, Generated, Option<(f32, f32)>);
+
+/// Put an edit that came back a little off ([`photocraft_aigen::Family::edits_drift`]) in place
+/// over the picture `source` gave the model, where it painted. Returns how far off the middle
+/// was, in rendered pixels. `None`: it was in place, or too much changed to tell, and `image` is
+/// as it was.
+fn put_back(image: &mut Generated, source: &Source) -> Option<(f32, f32)> {
+    let given = photocraft_codecs::decode(&source.image).ok()?;
+    let made = photocraft_codecs::decode(&image.bytes).ok()?;
+    let size = (made.width(), made.height());
+    if (given.width(), given.height()) != size {
+        return None;
+    }
+    // Transparent where the model painted ([`Source::mask`]).
+    let painted: Option<Vec<f32>> = if source.mask.is_empty() {
+        None
+    } else {
+        let mask = photocraft_codecs::decode(&source.mask).ok().filter(|m| (m.width(), m.height()) == size)?;
+        Some(mask.to_rgba8().as_chunks::<4>().0.iter().map(|px| 1.0 - f32::from(px[3]) / 255.0).collect())
+    };
+    let pixels = made.to_rgba8();
+    let drift = photocraft_algo::drift::measure(&given.to_rgba8(), &pixels, size.0, size.1, painted.as_deref())?;
+    image.bytes = png(size.0, size.1, ChannelLayout::Rgba, photocraft_algo::drift::undo(&pixels, size.0, size.1, &drift, painted.as_deref())).ok()?;
+    Some(drift.offset)
+}
 
 /// The most images one `ai.generate` makes (its `count`, the panel's batch menu).
 pub const MAX_BATCH: usize = 10;
@@ -2449,7 +2481,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "AI Generate…",
             menu: &[],
             shortcut: None,
-            params: r##"{"prompt":str,"model":id?=first enabled model (imgEdit: Qwen Image 2.1 when it is listed, else the first that edits),"mode":"txt2img|inpaint|img2img|imgEdit"="txt2img" (inpaint repaints the selected part of the active pixel layer: it needs a selection and pixels there; img2img redraws a picture; imgEdit changes a picture following the prompt as an instruction, with a model that edits: with a selection only the part around it is sent and the result is masked by it; a local model, and Nano Banana 3 (sent the selection as a mask, white where it paints), paints only inside it),"source":{"layer":id}|{"document":id}?=the active layer when it has pixels, else the first of ai.sources (img2img, imgEdit: a layer is taken in place, over the selection's bounds or else its own pixels; the active document likewise, its visible layers together; another open document is fitted to the selection's bounds or else the canvas),"references":[{"layer":id}|{"document":id}|{"document":id,"layer":id} (a layer of another open document), each with "name":str? (letters, digits, _ and -; no two alike),…]?=none (imgEdit: more pictures the instruction may refer to, as image 2, image 3, … or by name as @Name; when the prompt @mentions any, only those are sent, each mention written out for the model as "Name (image N)"; up to 15 here, and as many as the model takes, see ai.models' references: 3 for most, 15 for MiniMax H3 Image),"quality":"draft|standard|detail"="standard" (local models: about a quarter of the model's steps, its steps, or a fifth more),"strength":0..1=1, img2img 0.6 (local models: how far the result may depart from what is there),"context":0..4?=fitted to the selection: half its longer edge, more for a small one (inpaint, imgEdit with a selection: how much of the picture around the selection the model is shown, as a fraction of the selection's longer edge),"alpha":bool=false (transparent background, models that support it),"seed":int?=the model's (random when -1),"rect":[x,y,w,h]?=the selection's bounds (inpaint: grown by the context), else the canvas,"mask":bool=true (the selection becomes the layer mask),"regions":true|[{kind,caption,text,rect},…]?=none (txt2img with a model trained on boxes, see ai.models' regions: lay the scene out in boxes; true sends the document's, see ai.regions; the prompt is then the scene, and the model is given both in its layout format, see ai.layoutPrompt),"style":id?=none (a style preset of ai.styles: its sentence is added after the prompt, and the layer keeps its id),"enhanced":bool=false (the prompt is one ai.enhancePrompt wrote: a model with a prompt writer of its own, such as HiDream O1, leaves it as it is),"magicPrompt":bool=true (false: the prompt goes in as typed, without the model's own prompt writer: Ideogram 4.6's Magic Prompt LoRA when its settings name one, HiDream O1's Gemma),"count":1..10=1 (how many images to make, one layer each, in one undo step; each gets a new random seed unless "seed" is given or the model has a fixed one, when they all render alike; an image that fails after others were made ends the batch and keeps those),"loras":[{"lora":str (a LoRA of the model's settings by file or name, see ai.models' loras, or a file of the server's models/loras),"strength":-10..10?=its settings' strength, else 1},…]?=none (local models that take LoRAs: up to 5 stacked on the model, after its own speed LoRA; their trigger words are added to the prompt),"animate":bool=false (an animated GIF instead of a still, from a model that makes them, see ai.models' animate: GPT Image 2.6; txt2img, or imgEdit to animate a picture; count 1. It becomes a video layer on the timeline: one without other video layers is made for it (its frames, 1000/frameMs fps), one with others keeps its rate and is grown to hold it (each video layer plays at its own rate); describe the motion and the loop in the prompt),"frames":2..16=9 (animate: how many frames),"frameMs":20..2000=200 (animate: how long each shows, rounded to 10; the timeline plays it at 1000/frameMs fps)} → {layer (the last made, on top),layers:[id,…] (bottom to top),bounds,model,mode,seed (the last image's),seeds:[…],renderSize,modelPrompt (the prompt the model was given, mentions, layout and style written out),cost (USD billed for all the images, when the provider reports or publishes it; else null),stopped (why a batch ended early; else null),frames (animate: the frames of the video layer; else 0),fps (animate: the rate it was made for, 1000/frameMs; else null),timelineFps (animate: the timeline's rate: the animation's, unless the timeline has other video layers, whose rate it keeps; else null)}; the new layer keeps these settings: its `generation` in the layer tree is {mode,model,modelName,prompt,strength,context,alpha,seed,source,references,quality,regions (when it had any),loras (when it had any: [{file,name,strength}]),style (when it had one)}"##,
+            params: r##"{"prompt":str,"model":id?=first enabled model (imgEdit: Qwen Image 2.1 when it is listed, else the first that edits),"mode":"txt2img|inpaint|img2img|imgEdit"="txt2img" (inpaint repaints the selected part of the active pixel layer: it needs a selection and pixels there; img2img redraws a picture; imgEdit changes a picture following the prompt as an instruction, with a model that edits: with a selection only the part around it is sent and the result is masked by it; a local model, and Nano Banana 3 (sent the selection as a mask, white where it paints), paints only inside it),"source":{"layer":id}|{"document":id}?=the active layer when it has pixels, else the first of ai.sources (img2img, imgEdit: a layer is taken in place, over the selection's bounds or else its own pixels; the active document likewise, its visible layers together; another open document is fitted to the selection's bounds or else the canvas),"references":[{"layer":id}|{"document":id}|{"document":id,"layer":id} (a layer of another open document), each with "name":str? (letters, digits, _ and -; no two alike),…]?=none (imgEdit: more pictures the instruction may refer to, as image 2, image 3, … or by name as @Name; when the prompt @mentions any, only those are sent, each mention written out for the model as "Name (image N)"; up to 15 here, and as many as the model takes, see ai.models' references: 3 for most, 15 for MiniMax H3 Image),"quality":"draft|standard|detail"="standard" (local models: about a quarter of the model's steps, its steps, or a fifth more),"strength":0..1=1, img2img 0.6 (local models: how far the result may depart from what is there),"context":0..4?=fitted to the selection: half its longer edge, more for a small one (inpaint, imgEdit with a selection: how much of the picture around the selection the model is shown, as a fraction of the selection's longer edge),"alpha":bool=false (transparent background, models that support it),"seed":int?=the model's (random when -1),"rect":[x,y,w,h]?=the selection's bounds (inpaint: grown by the context), else the canvas,"mask":bool=true (the selection becomes the layer mask),"regions":true|[{kind,caption,text,rect},…]?=none (txt2img with a model trained on boxes, see ai.models' regions: lay the scene out in boxes; true sends the document's, see ai.regions; the prompt is then the scene, and the model is given both in its layout format, see ai.layoutPrompt),"style":id?=none (a style preset of ai.styles: its sentence is added after the prompt, and the layer keeps its id),"enhanced":bool=false (the prompt is one ai.enhancePrompt wrote: a model with a prompt writer of its own, such as HiDream O1, leaves it as it is),"magicPrompt":bool=true (false: the prompt goes in as typed, without the model's own prompt writer: Ideogram 4.6's Magic Prompt LoRA when its settings name one, HiDream O1's Gemma),"count":1..10=1 (how many images to make, one layer each, in one undo step; each gets a new random seed unless "seed" is given or the model has a fixed one, when they all render alike; an image that fails after others were made ends the batch and keeps those),"loras":[{"lora":str (a LoRA of the model's settings by file or name, see ai.models' loras, or a file of the server's models/loras),"strength":-10..10?=its settings' strength, else 1},…]?=none (local models that take LoRAs: up to 5 stacked on the model, after its own speed LoRA; their trigger words are added to the prompt),"animate":bool=false (an animated GIF instead of a still, from a model that makes them, see ai.models' animate: GPT Image 2.6; txt2img, or imgEdit to animate a picture; count 1. It becomes a video layer on the timeline: one without other video layers is made for it (its frames, 1000/frameMs fps), one with others keeps its rate and is grown to hold it (each video layer plays at its own rate); describe the motion and the loop in the prompt),"frames":2..16=9 (animate: how many frames),"frameMs":20..2000=200 (animate: how long each shows, rounded to 10; the timeline plays it at 1000/frameMs fps)} → {layer (the last made, on top),layers:[id,…] (bottom to top),bounds,model,mode,seed (the last image's),seeds:[…],renderSize,drift ([x,y], an edit by Qwen Image 2.1: how far off, in rendered pixels, the middle of the last image came back before it was put back in place; null when it was in place or too much changed to tell),modelPrompt (the prompt the model was given, mentions, layout and style written out),cost (USD billed for all the images, when the provider reports or publishes it; else null),stopped (why a batch ended early; else null),frames (animate: the frames of the video layer; else 0),fps (animate: the rate it was made for, 1000/frameMs; else null),timelineFps (animate: the timeline's rate: the animation's, unless the timeline has other video layers, whose rate it keeps; else null)}; the new layer keeps these settings: its `generation` in the layer tree is {mode,model,modelName,prompt,strength,context,alpha,seed,source,references,quality,regions (when it had any),loras (when it had any: [{file,name,strength}]),style (when it had one)}"##,
             enabled: can_generate,
             run: generate,
             journal: true,
