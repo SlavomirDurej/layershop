@@ -77,6 +77,20 @@ enum Output {
 }
 
 /// A size no larger than `max` on its longer side, the same shape as `width` × `height`.
+/// LayerShop's AI cut-outs (Remove BG, Split into Layers) work on an unlocked pixel layer. Upstream's
+/// Layer › Remove Background takes smart objects too (`cutout_cmds`); these don't, so they keep their
+/// own check rather than sharing that one.
+pub(crate) fn check_pixel_layer(doc: &photocraft_doc::Document, l: &Layer) -> std::result::Result<(), String> {
+    if !matches!(l.content, LayerContent::Raster(_)) {
+        return Err(format!("the layer is {} {} layer, not a pixel layer", l.content.article(), l.content.kind_name()));
+    }
+    let locks = doc.effective_locks(l.id);
+    if locks.all || locks.pixels {
+        return Err(format!("Could not complete your request because the layer \"{}\" is locked", l.name));
+    }
+    Ok(())
+}
+
 fn fitted(width: u32, height: u32, max: u32) -> (u32, u32) {
     let scale = (f64::from(max) / f64::from(width.max(height).max(1))).min(1.0);
     let side = |v: u32| ((f64::from(v) * scale).round() as u32).clamp(1, max.max(1));
@@ -580,7 +594,7 @@ fn target_layer<'a>(s: &'a Session, p: &Value) -> Result<(&'a Layer, Rect)> {
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    crate::cutout_cmds::check(doc, layer).map_err(EngineError::Other)?;
+    check_pixel_layer(doc, layer).map_err(EngineError::Other)?;
     let area = crate::cutout_cmds::subject_area(layer, doc.bounds(), false);
     if area.is_empty() || is_blank(layer, doc.bounds()) {
         return Err(nothing_there());
@@ -933,7 +947,7 @@ pub fn can_cut(s: &Session) -> std::result::Result<(), String> {
         return Err("background removal needs the desktop app".into());
     }
     let d = s.active().ok_or("no document open")?;
-    crate::cutout_cmds::check(&d.doc, crate::active_layer_of(s)?)
+    check_pixel_layer(&d.doc, crate::active_layer_of(s)?)
 }
 
 fn can_install(s: &Session) -> std::result::Result<(), String> {

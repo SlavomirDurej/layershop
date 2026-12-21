@@ -22,3 +22,19 @@ Ideogram 4.6's option that rewrites a short prompt as a detailed caption with Id
 
 Decision: the operator chose Magic Prompt on 2026-12-13. It is the name Ideogram gives the LoRA file and the ComfyUI node that runs it (`Ideogram46MagicPrompt`), so users meet it under that name in ComfyUI and Ideogram's own instructions; another label would confuse them. The operator judges that it is not a registered mark and accepts the risk. This departs from AGENTS.md rule 22 and standards/naming.md rule 1, so it is a LayerShop-only label: the trademark register searches of rule 4 (USPTO, EUIPO/TMview, WIPO) were not run, and the name must not go upstream without them.
 
+## Outline Fill (paint.outlineFill)
+
+The tool that fills or strokes a freehand, Alt-click, rectangle or ellipse outline, instead of selecting it, is the **Outline Fill Tool**. It sits in the Paint Bucket's group (key G).
+
+Check of 2026-12-05 (standards/naming.md rule 4):
+
+- *Owners' lists and web search:* no software trademark found for "Outline Fill". The phrase appears elsewhere only as an ordinary description, for example of a digitizing method in embroidery software.
+- *Registers, 2026-12-08:* no mark named "Outline Fill" in any class. USPTO Trademark Search (`CM:"outline fill"`): no results. EUIPO TMview ("outline fill"): four figurative marks whose descriptions mention an outline and a fill; none is named Outline Fill. WIPO Global Brand Database (brand name "outline fill"): the closest matches are marks named "Outline" in unrelated classes.
+
+This is a naming record, not a legal determination.
+
+## Filter layers
+
+A filter that stands in the layer stack on its own, applied to the layers beneath it, is a **filter
+layer** (Layer › New Filter Layer, `docs/filter-layers.md`). The name describes the feature in
+plain words and uses no other product's name for it.

@@ -194,7 +194,7 @@ struct SlowEngine;
 
 impl photocraft_aigen::LocalServer for SlowEngine {
     fn ensure(&self, _: &dyn Transport, _: &photocraft_aigen::Settings, control: &photocraft_aigen::Control<'_>) -> photocraft_aigen::Result<()> {
-        let began = std::time::Instant::now();
+        let began = web_time::Instant::now();
         let doing = photocraft_aigen::activity::describe(&self.output(80)).unwrap_or_default();
         loop {
             if (control.cancelled)() {
@@ -243,7 +243,7 @@ pub fn slow_engine(app: &mut PhotocraftApp, dir: &Path, details: bool) -> bool {
     s.models = vec!["qwen-image-2-1".into()];
     super::install(app);
     // The downloads are a few kilobytes: wait for the engine's step.
-    let began = std::time::Instant::now();
+    let began = web_time::Instant::now();
     let at_engine = |app: &mut PhotocraftApp| {
         super::refresh_status(app);
         let status = app.ui.ai_setup.status.clone().unwrap_or(Value::Null);
@@ -360,7 +360,7 @@ pub fn fail(app: &mut PhotocraftApp, dir: &Path, said: Option<&str>) {
     s.models = vec!["qwen-image-2-1".into()];
     s.models_dir = dir.join("models").to_string_lossy().into_owned();
     super::install(app);
-    let began = std::time::Instant::now();
+    let began = web_time::Instant::now();
     while super::running(app) && began.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -799,7 +799,7 @@ pub fn show(app: &mut PhotocraftApp, dir: &Path, page: &str) -> bool {
             s.models = vec!["qwen-image-2-1".into(), "z-image-turbo".into()];
             super::install(app);
             // It is a few kilobytes: wait for it here, so the screen in front is its ending.
-            let began = std::time::Instant::now();
+            let began = web_time::Instant::now();
             while super::running(app) && began.elapsed() < Duration::from_secs(20) {
                 std::thread::sleep(Duration::from_millis(5));
             }

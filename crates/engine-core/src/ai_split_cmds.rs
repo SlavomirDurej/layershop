@@ -629,7 +629,7 @@ fn target_layer<'a>(s: &'a Session, p: &Value) -> Result<(&'a Layer, Rect)> {
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    crate::cutout_cmds::check(doc, layer).map_err(EngineError::Other)?;
+    crate::ai_bg_cmds::check_pixel_layer(doc, layer).map_err(EngineError::Other)?;
     let area = crate::cutout_cmds::subject_area(layer, doc.bounds(), false);
     let empty = layer.surface().is_none_or(|s| s.content_bounds().intersect(&area).is_empty());
     if area.is_empty() || empty {
@@ -706,7 +706,7 @@ pub fn can_split(s: &Session) -> std::result::Result<(), String> {
         return Err("splitting into layers needs the desktop app".into());
     }
     let d = s.active().ok_or("no document open")?;
-    crate::cutout_cmds::check(&d.doc, crate::active_layer_of(s)?)
+    crate::ai_bg_cmds::check_pixel_layer(&d.doc, crate::active_layer_of(s)?)
 }
 
 pub fn specs() -> Vec<CommandSpec> {

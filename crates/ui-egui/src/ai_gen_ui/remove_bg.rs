@@ -200,6 +200,17 @@ pub fn tab_open(app: &PhotocraftApp) -> bool {
     ui.mode == Mode::Edit && ui.task == EditTask::RemoveBg
 }
 
+/// The panel on this tab: what upstream's Remove Background buttons open (`upstream_ai`).
+pub const MENU: &str = "window.panel.aiGen.removeBg";
+
+/// [`MENU`]: show the panel on this tab.
+pub fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let st = &mut app.ui.ai_gen;
+    (st.mode, st.task) = (Mode::Edit, EditTask::RemoveBg);
+    crate::panel_docking::show_panel(app, super::ID, Some(true))?;
+    Ok(json!({"task": "removeBg"}))
+}
+
 /// What the dots draw over the canvas, for the document area's version (`region_versions::canvas`): clicks and the tab
 /// change them without a command run.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> String {

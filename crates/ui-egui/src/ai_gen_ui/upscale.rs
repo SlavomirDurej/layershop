@@ -125,7 +125,7 @@ pub struct UpscaleUi {
     staged: bool,
     /// When the page last asked which models have all they run with.
     #[serde(skip)]
-    ready_looked: Option<std::time::Instant>,
+    ready_looked: Option<web_time::Instant>,
     /// The offscreen snapshot's Free scale: the box opens once the active layer has pixels.
     #[serde(skip)]
     box_pending: bool,
@@ -1160,7 +1160,7 @@ fn done(app: &mut PhotocraftApp, f: &mut Map<String, Value>, model: &UpscaleMode
 pub(super) fn follow_install(app: &mut PhotocraftApp, f: &mut Map<String, Value>) {
     let st = &mut app.ui.ai_gen.upscale;
     if st.ready_looked.is_none_or(|t| t.elapsed().as_secs_f64() >= LOOK_EVERY) {
-        st.ready_looked = Some(std::time::Instant::now());
+        st.ready_looked = Some(web_time::Instant::now());
         let ready: Map<String, Value> =
             photocraft_engine::ai_upscale_cmds::installed(&app.session).into_iter().filter(|(id, _)| upscale::find(id).is_some_and(|m| m.nodes.is_some())).map(|(id, on)| (id.to_string(), json!(on))).collect();
         f.insert(READY.into(), Value::Object(ready));
