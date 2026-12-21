@@ -6,13 +6,19 @@
   What ProjectManager's "Publish release to GitHub" actions run. The release is tagged
   layershop-v<version>-preview.<N> (upstream owns the plain v<version> tags), N one more than the
   fork's last preview of this version unless -Preview says otherwise, and titled
-  "LayerShop <version> Preview <N>". Its files: the MSI, the portable zip and SHA256SUMS.txt.
+  "LayerShop <version> Preview <N>". Its files: the MSI, the portable zip and SHA256SUMS.txt, and
+  the Linux packages when dist\linux has them for the same commit (see below).
 
   Before anything is sent it checks, and stops with what to do when one fails:
   - gh is installed and signed in;
   - the files are there, were built from the commit being released, without uncommitted changes;
   - that commit is on the fork (pushed), so the tag points at code people can see;
   - the tag is not taken.
+
+  Linux: when dist\linux holds a build by packaging/linux/layershop-docker-build.ps1 of the same
+  version and commit, without uncommitted changes, its .deb, .tar.gz and
+  SHA256SUMS-linux-x86_64.txt go in the release too. Linux files from another commit or version are
+  left out, and the script says so. -NoLinux leaves them out anyway.
 
   Notes: dist\release\RELEASE-NOTES.md (or -NotesFile) when there is one, written for the
   release; otherwise a standard text listing the fork's commits since its last release.
@@ -32,6 +38,7 @@
   pwsh -NoProfile -File packaging/windows/layershop-publish.ps1 -Draft
   pwsh -NoProfile -File packaging/windows/layershop-publish.ps1 -Preview 3
   pwsh -NoProfile -File packaging/windows/layershop-publish.ps1 -NoWebsite
+  pwsh -NoProfile -File packaging/windows/layershop-publish.ps1 -NoLinux
 #>
 param(
   [int] $Preview = 0,
@@ -39,11 +46,13 @@ param(
   [string] $Repo = 'SlavomirDurej/layershop',
   [string] $NotesFile,
   [string] $Website = (Join-Path $PSScriptRoot '..\..\..\layer-shop-website'),
-  [switch] $NoWebsite
+  [switch] $NoWebsite,
+  [switch] $NoLinux
 )
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Dist = Join-Path $Root 'dist\release'
+$LinuxDist = Join-Path $Root 'dist\linux'
 
 function Stop-With([string] $Why) {
   Write-Output ''
@@ -88,6 +97,36 @@ foreach ($Line in Get-Content (Join-Path $Dist 'SHA256SUMS.txt')) {
   if ($Actual -ne $Matches[1]) { Stop-With "$($Matches[2]) no longer matches SHA256SUMS.txt. Build again." }
 }
 
+# ---- the Linux files, when they belong to this release ------------------------------------------
+$LinuxFiles = @()
+$LinuxInfoFile = Join-Path $LinuxDist 'build-info.json'
+if ($NoLinux) {
+  Write-Output 'Linux: left out (-NoLinux).'
+} elseif (-not (Test-Path $LinuxInfoFile)) {
+  Write-Output 'Linux: no Linux build in dist\linux, so this release is Windows only.'
+} else {
+  $LinuxInfo = Get-Content $LinuxInfoFile -Raw | ConvertFrom-Json
+  $Skip = if ($LinuxInfo.dirty) { 'they were built from uncommitted changes' }
+  elseif ($LinuxInfo.commit -ne $Head) { "they were built from $($LinuxInfo.commit.Substring(0, 8)), not $($Head.Substring(0, 8))" }
+  elseif ($LinuxInfo.version -ne $Info.version) { "they are version $($LinuxInfo.version), not $($Info.version)" }
+  if ($Skip) {
+    Write-Output "Linux: the packages in dist\linux are left out: $Skip. Build Linux packages again to include them."
+  } else {
+    $LinuxSums = Join-Path $LinuxDist 'SHA256SUMS-linux-x86_64.txt'
+    $LinuxFiles = @($LinuxInfo.files | ForEach-Object { Join-Path $LinuxDist $_ }) + $LinuxSums
+    foreach ($File in $LinuxFiles) {
+      if (-not (Test-Path $File)) { Stop-With "$File is missing. Build the Linux packages again, or pass -NoLinux." }
+    }
+    # sha256sum writes "<hash>  <name>" (or " *<name>" for binary mode).
+    foreach ($Line in Get-Content $LinuxSums) {
+      if ($Line -notmatch '^([0-9a-f]{64}) [ *](.+)$') { continue }
+      $Actual = (Get-FileHash (Join-Path $LinuxDist $Matches[2]) -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($Actual -ne $Matches[1]) { Stop-With "$($Matches[2]) no longer matches SHA256SUMS-linux-x86_64.txt. Build the Linux packages again, or pass -NoLinux." }
+    }
+    Write-Output "Linux: including $(($LinuxInfo.files) -join ', ')."
+  }
+}
+
 # ---- the commit is on the fork ---------------------------------------------------------------
 git -C $Root fetch --quiet origin
 if ($LASTEXITCODE -ne 0) { Stop-With 'could not reach the fork (git fetch origin failed).' }
@@ -122,7 +161,7 @@ if (-not $NotesFile) {
   $Notes = @(
     "**LayerShop** is a Photoshop-style image editor with generative AI built in. It is based on [PhotoCraft](https://github.com/storytold/photocraft) by the ArtCraft team, and this preview includes PhotoCraft $Version."
     ''
-    'It runs on **Windows 10 and 11 (x64)** only.'
+    $(if ($LinuxFiles) { 'It runs on **Windows 10 and 11 (x64)** and **Linux x86-64** (packages for Ubuntu 24.04).' } else { 'It runs on **Windows 10 and 11 (x64)** only.' })
     ''
     $(if ($Previous) { "### What's new since $Previous" } else { "### What's in it" })
     $(if ($Changes) { $Changes } else { '- See the commits on the `main` branch.' })
@@ -133,6 +172,8 @@ if (-not $NotesFile) {
     "| ``$Msi`` | Installer (Start Menu shortcut, file associations). Upgrades an earlier preview |"
     "| ``$Zip`` | Portable: unzip and run ``photocraft.exe``. Settings stay in the folder |"
     '| `SHA256SUMS.txt` | Checksums |'
+    $(if ($LinuxFiles) { $LinuxInfo.files | ForEach-Object { if ($_ -like '*.deb') { "| ``$_`` | Linux: Ubuntu 24.04 package (``sudo apt install ./$_``) |" } else { "| ``$_`` | Linux: portable tarball, run ``bin/layershop`` |" } } })
+    $(if ($LinuxFiles) { '| `SHA256SUMS-linux-x86_64.txt` | Linux checksums |' })
     ''
     '### Known limitations'
     '- **The files are not code-signed**, so Windows SmartScreen may say "Windows protected your PC". Click **More info › Run anyway**. To check a download, compare its SHA-256 with `SHA256SUMS.txt`.'
@@ -146,8 +187,8 @@ if (-not $NotesFile) {
 }
 
 # ---- publish ----------------------------------------------------------------------------------
-Write-Output "$Title ($Tag) from $($Head.Substring(0, 8)) to $Repo, $(if ($Draft) { 'as a draft' } else { 'public, as a pre-release' })"
-$GhArgs = @('release', 'create', $Tag) + $Assets + @('--repo', $Repo, '--target', $Head, '--title', $Title, '--notes-file', $NotesFile, '--prerelease')
+Write-Output "$Title ($Tag) from $($Head.Substring(0, 8)) to $Repo, $(if ($Draft) { 'as a draft' } else { 'public, as a pre-release' }), $(if ($LinuxFiles) { 'Windows and Linux' } else { 'Windows only' })"
+$GhArgs = @('release', 'create', $Tag) + $Assets + $LinuxFiles + @('--repo', $Repo, '--target', $Head, '--title', $Title, '--notes-file', $NotesFile, '--prerelease')
 if ($Draft) { $GhArgs += '--draft' }
 gh @GhArgs
 if ($LASTEXITCODE -ne 0) { Stop-With 'gh release create failed (see above).' }

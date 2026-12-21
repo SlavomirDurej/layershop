@@ -31,6 +31,14 @@ also ProjectManager's Deploy buttons:
    `npm run deploy` publishes the site. The script checks that checkout, Node and its FTP
    settings before it publishes anything; `-NoWebsite` skips the site. A draft leaves the site
    alone: after publishing it on GitHub, run those two commands in the website checkout.
+3. Linux: `pwsh -File packaging/linux/layershop-docker-build.ps1` (ProjectManager: Build Linux
+   packages) runs `packaging/linux/layershop.Dockerfile` in Docker Desktop (Linux containers) and
+   leaves `dist/linux/layershop-<version>-linux-x86_64.deb`, `.tar.gz`,
+   `SHA256SUMS-linux-x86_64.txt` and a `build-info.json` like the Windows one (uncommitted changes
+   under `packaging/windows` don't count). `layershop-publish.ps1` uploads them with the Windows
+   files when that build-info names the same version and commit with nothing uncommitted;
+   otherwise it says why it leaves them out (`-NoLinux` leaves them out anyway). The website's
+   download page takes its Linux links from the newest release that has Linux files.
 
 The files are unsigned (`sign.ps1` skips without a certificate). The MSI keeps Preview 1's
 UpgradeCode and allows same-version upgrades, so each preview replaces the last.

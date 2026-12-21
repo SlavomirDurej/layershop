@@ -49,6 +49,9 @@ Only downloaded Cargo dependencies are cached across source changes.
 Reduce parallelism with `--build-arg CARGO_BUILD_JOBS=4` if memory is tight.
 For a clean checkout, pass `--build-arg PHOTOCRAFT_BUILD_SHA=$(git rev-parse HEAD)`
 to include the commit in the version display.
+On Windows, `pwsh -File packaging/linux/layershop-docker-build.ps1` runs this
+build, passes the commit when the checkout is clean and writes
+`dist/linux/build-info.json` for the release script.
 
 On native x86-64 Debian or Ubuntu with the repository Rust toolchain, install
 the packages listed in the Dockerfile, check out `storytold/craft-i18n` at the
