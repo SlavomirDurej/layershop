@@ -19,10 +19,13 @@ pub enum Provider {
     Meta,
     /// Black Forest Labs' API (FLUX): a job is submitted, then polled; needs an API key.
     Bfl,
+    /// OpenRouter's images API: one key for image models from several providers, paid for
+    /// from the credits on the user's OpenRouter account.
+    Openrouter,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 6] = [Provider::Comfy, Provider::Openai, Provider::Gemini, Provider::Xai, Provider::Meta, Provider::Bfl];
+    pub const ALL: [Provider; 7] = [Provider::Comfy, Provider::Openai, Provider::Gemini, Provider::Xai, Provider::Meta, Provider::Bfl, Provider::Openrouter];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -32,6 +35,7 @@ impl Provider {
             Provider::Xai => "xai",
             Provider::Meta => "meta",
             Provider::Bfl => "bfl",
+            Provider::Openrouter => "openrouter",
         }
     }
 
@@ -43,6 +47,7 @@ impl Provider {
             Provider::Xai => "xAI",
             Provider::Meta => "Meta",
             Provider::Bfl => "Black Forest Labs",
+            Provider::Openrouter => "OpenRouter",
         }
     }
 
@@ -65,6 +70,7 @@ impl Provider {
             Provider::Xai => Some("XAI_API_KEY"),
             Provider::Meta => Some("META_API_KEY"),
             Provider::Bfl => Some("BFL_API_KEY"),
+            Provider::Openrouter => Some("OPENROUTER_API_KEY"),
         }
     }
 }
@@ -934,7 +940,7 @@ impl Model {
         self.inpaint.unwrap_or(match self.provider {
             Provider::Comfy if self.family == Family::Custom => self.workflow.contains("%image%"),
             Provider::Comfy => self.family.inpaints(),
-            Provider::Openai | Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl => false,
+            Provider::Openai | Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl | Provider::Openrouter => false,
         })
     }
 
@@ -949,7 +955,7 @@ impl Model {
     pub fn can_edit(&self) -> bool {
         match self.provider {
             Provider::Comfy => self.family.edits(),
-            Provider::Openai | Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl => true,
+            Provider::Openai | Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl | Provider::Openrouter => true,
         }
     }
 
@@ -957,12 +963,13 @@ impl Model {
     /// panel's Alpha Channel box). Local: Ming Image and Qwen Image 2.1, the architectures whose
     /// workflows here ask for it in the model's own words (their VAEs decode RGBA); the others'
     /// graphs decode RGB. Cloud: an OpenAI model marked [`Model::alpha`] (the GPT Image models,
-    /// sent `background: transparent`), and Nano Banana 3 ([`Model::is_nano_banana_3`]), the
-    /// only Gemini model that takes `background`; the other providers' requests have no way to ask.
+    /// sent `background: transparent`), an OpenRouter model marked for it (its endpoint lists
+    /// `background`), and Nano Banana 3 ([`Model::is_nano_banana_3`]), the only Gemini model that
+    /// takes `background`; the other providers' requests have no way to ask.
     pub fn can_alpha(&self) -> bool {
         match self.provider {
             Provider::Comfy => matches!(self.family, Family::MingImage | Family::QwenImage21),
-            Provider::Openai => self.alpha,
+            Provider::Openai | Provider::Openrouter => self.alpha,
             Provider::Gemini => self.is_nano_banana_3(),
             Provider::Xai | Provider::Meta | Provider::Bfl => false,
         }
@@ -993,7 +1000,7 @@ impl Model {
         match self.provider {
             Provider::Comfy => self.family.layout(),
             Provider::Bfl if self.api_model.trim().starts_with("flux-3") => Some(crate::layout::LayoutFormat::Flux3),
-            Provider::Openai | Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl => None,
+            Provider::Openai | Provider::Gemini | Provider::Xai | Provider::Meta | Provider::Bfl | Provider::Openrouter => None,
         }
     }
 
@@ -1052,6 +1059,13 @@ impl Model {
             Model { megapixels: 2.0, ..Model::cloud(Provider::Meta, "Muse Image 2", "muse-image-2.0", false) },
             Model::cloud(Provider::Meta, "Muse Image", "muse-image-1.0", false),
             Model::cloud(Provider::Bfl, "FLUX 3 Image", "flux-3-image", false),
+            // Through OpenRouter: one key for all of these. Each is marked `alpha` when its
+            // endpoint takes `background: transparent`.
+            Model::cloud(Provider::Openrouter, "Qwen Image 2.1 Pro (OpenRouter)", "qwen/qwen-image-2.1-pro", false),
+            Model::cloud(Provider::Openrouter, "GPT Image 2.6 Sunburst (OpenRouter)", "openai/gpt-image-2.6-sunburst", true),
+            Model::cloud(Provider::Openrouter, "Nano Banana 3 (OpenRouter)", "google/gemini-nano-banana-3", true),
+            Model::cloud(Provider::Openrouter, "FLUX 3 Image (OpenRouter)", "black-forest-labs/flux-3-image", false),
+            Model::cloud(Provider::Openrouter, "Seedream 5.5 (OpenRouter)", "bytedance-seed/seedream-5-5", true),
         ]
     }
 
@@ -1471,7 +1485,19 @@ mod tests {
         // providers' requests can't ask, whatever their settings say.
         let presets = Model::cloud_presets();
         let alpha: Vec<&str> = presets.iter().filter(|m| m.can_alpha()).map(|m| m.api_model.as_str()).collect();
-        assert_eq!(alpha, ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gemini-nano-banana-3"]);
+        assert_eq!(
+            alpha,
+            [
+                "gpt-image-2.6-sunburst",
+                "gpt-image-2.6-flare",
+                "gpt-image-2.5-sunburst",
+                "gpt-image-2.5-flare",
+                "gemini-nano-banana-3",
+                "openai/gpt-image-2.6-sunburst",
+                "google/gemini-nano-banana-3",
+                "bytedance-seed/seedream-5-5",
+            ]
+        );
         assert!(Model::cloud(Provider::Gemini, "Added by hand", "gemini-nano-banana-3", false).can_alpha());
         for provider in [Provider::Gemini, Provider::Xai, Provider::Meta, Provider::Bfl] {
             assert!(!Model::cloud(provider, "Marked", "some-model", true).can_alpha(), "{provider:?}");
@@ -1558,7 +1584,7 @@ mod tests {
             assert!(offered.contains(&id.to_string()), "{id}");
         }
         // Every provider has a key of its own, a label, and but for the local one an environment variable.
-        assert_eq!(Provider::cloud_keys(), "openai|gemini|xai|meta|bfl");
+        assert_eq!(Provider::cloud_keys(), "openai|gemini|xai|meta|bfl|openrouter");
         for p in Provider::ALL {
             assert_eq!(serde_json::to_value(p).unwrap(), p.key());
             assert!(!p.label().is_empty() && p.key_env().is_some() != p.is_local(), "{p:?}");

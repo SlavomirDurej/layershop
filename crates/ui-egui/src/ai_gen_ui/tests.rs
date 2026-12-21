@@ -2032,32 +2032,37 @@ fn the_newer_cloud_providers_take_a_key_and_are_drawn_sized_and_priced() {
         let m = Model::cloud_presets().into_iter().find(|m| m.provider == provider).unwrap();
         add_model(&mut app, Model { id: m.provider.key().into(), ..m });
     }
+    let router = Model::cloud_presets().into_iter().find(|m| m.provider == Provider::Openrouter).unwrap();
+    add_model(&mut app, Model { id: "openrouter".into(), ..router });
     let by = |app: &PhotocraftApp, id: &str| app.session.prefs().integrations.ai.models.iter().find(|m| m.id == id).cloned().unwrap();
     assert_eq!(by(&app, "bfl").api_model, "flux-3-image");
     // Each has a row on the API Keys page; a key typed there is saved like the others.
     let (_, mut f) = dialog_fields(&mut app);
-    for provider in ["xai", "meta", "bfl"] {
+    for provider in ["xai", "meta", "bfl", "openrouter"] {
         f[KEYS][provider] = json!(format!("{provider}-secret"));
     }
     draw_section(&mut f);
     prefs_confirmed(&mut app, &f).unwrap();
     let keys = app.session.execute("ai.keys", json!({})).unwrap();
-    assert_eq!((&keys["xai"], &keys["meta"], &keys["bfl"]), (&json!(true), &json!(true), &json!(true)));
+    assert_eq!((&keys["xai"], &keys["meta"], &keys["bfl"], &keys["openrouter"]), (&json!(true), &json!(true), &json!(true), &json!(true)));
+    // OpenRouter's one key serves its image models and prompt enhancement alike.
+    assert_eq!(app.session.ai.text_key(TextProvider::Openrouter), app.session.ai.key(Provider::Openrouter));
     assert!(!photocraft_engine::prefs::SavedPrefsExt::prefs_to_json(&*app.session).contains("-secret"));
     let e = app.session.execute("ai.setKey", json!({"provider": "nope", "key": "x"})).unwrap_err().to_string();
     assert!(e.contains("openai|gemini|xai|meta|bfl"), "{e}");
     // xAI and Black Forest Labs are asked for a shape, Muse Image for a size that only gives one.
     assert_eq!((render_size(&by(&app, "xai"), 1920, 1080), render_size(&by(&app, "bfl"), 1920, 1080)), ((16, 9), (16, 9)));
+    assert_eq!(render_size(&by(&app, "openrouter"), 1920, 1080), (16, 9));
     let (w, h) = render_size(&by(&app, "meta"), 1920, 1080);
     assert!(w > h && w >= 1024, "{w}x{h}");
     // Muse Image has one price; the other two say what the last image cost once there was one.
     assert_eq!(reported_price_note(&app, &by(&app, "meta")).map(|(text, _)| text).as_deref(), Some("Cost $0.010"));
-    assert!(reported_price_note(&app, &by(&app, "xai")).is_none() && reported_price_note(&app, &by(&app, "bfl")).is_none());
+    assert!(["xai", "bfl", "openrouter"].iter().all(|id| reported_price_note(&app, &by(&app, id)).is_none()));
     app.ui.ai_gen.last_cost = Some(0.048);
     assert_eq!(reported_price_note(&app, &by(&app, "bfl")).map(|(text, _)| text).as_deref(), Some("Last image $0.048"));
     // The panel and every settings page draw with each of them chosen.
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    for id in ["xai", "meta", "bfl"] {
+    for id in ["xai", "meta", "bfl", "openrouter"] {
         app.ui.ai_gen.model = id.into();
         app.ui.ai_gen.edit_model = id.into();
         for mode in Mode::ALL {

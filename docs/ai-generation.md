@@ -3,7 +3,7 @@
 Fill a selection with an image from a generative model: a **local** model run by
 [ComfyUI](https://github.com/comfyanonymous/ComfyUI), or a **cloud** model behind an API key
 (OpenAI GPT Image, Google Gemini "Nano Banana", xAI Grok Imagine, Meta Muse Image, Black Forest
-Labs FLUX).
+Labs FLUX, or several providers' models through one OpenRouter key).
 
 PhotoCraft does not run models itself and bundles none. It builds the request, sends it to the
 back end you set up, and places the answer on a new layer.
@@ -1487,6 +1487,7 @@ and renders a new prompt and seed through it; not yet tried by hand in ComfyUI.
 | xAI | `grok-imagine-image-2.0` (Grok Imagine Image 2.0); quality auto / low / medium | the closest supported aspect ratio at 1K / 2K |
 | Meta | `muse-image-2.0` (Muse Image 2, 2026-12-16), `muse-image-1.0` (Muse Image) | Muse Image 2: from the selection's shape (up to 4:1) and Render size (MP), 0.3 to 4.5 MP, edges in multiples of 16. Muse Image: the selection's shape (up to 16:1); the model decides the pixels |
 | Black Forest Labs | `flux-3-image` (FLUX 3 Image). The model id is the endpoint, so `flux-2-pro`, `flux-2-max`, `flux-kontext-pro` … work too | FLUX 3: the closest supported aspect ratio at 1K / 2K / 4K. Older endpoints: pixels, about 1 MP |
+| OpenRouter | `qwen/qwen-image-2.1-pro`, `openai/gpt-image-2.6-sunburst`, `google/gemini-nano-banana-3`, `black-forest-labs/flux-3-image`, `bytedance-seed/seedream-5-5`. Any other image model OpenRouter lists works by its id (`author/slug`) | the closest of 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9 at 1K / 2K; OpenAI's models there take a quality instead of a size |
 
 Each provider has one key, on the **API Keys** page (`XAI_API_KEY`, `META_API_KEY` and
 `BFL_API_KEY` are read when none is saved). How the three newer ones are called:
@@ -1503,6 +1504,29 @@ Each provider has one key, on the **API Keys** page (`XAI_API_KEY`, `META_API_KE
 - **Cost.** xAI's answer says what the request cost and Black Forest Labs' how many credits
   it used (one cent each); the cost icon in the status bar shows that as *Last image $…*. Muse
   Image and Muse Image 2 are a flat $0.01 an image, shown as *Cost $0.010*.
+
+**OpenRouter** is for those without a GPU or an account at each provider: one key, from
+[openrouter.ai](https://openrouter.ai/settings/keys), reaches image models from several
+providers, paid for from the credits on that OpenRouter account (PhotoCraft adds no charge of
+its own and sees no payment). The same key serves Prompt Enhancement's OpenRouter choice
+(`OPENROUTER_API_KEY` when none is saved). Requests go to its images API
+(`POST https://openrouter.ai/api/v1/images`, OpenAI's images shape):
+
+- A new image is asked for with `aspect_ratio` and `resolution` (`1K` or `2K`, the tiers every
+  preset's endpoint lists); an edit sends the picture, then its references, in
+  `input_references` as PNG data URLs, without a shape, so the answer takes the picture's.
+  Pictures to edit are sent with a shorter side of 512 px at least.
+- No model there takes a mask: as with Gemini, the mask goes as a second picture with an
+  instruction. GPT Image 2.6, Nano Banana 3 and Seedream 5.5 list `background`, so their presets
+  can return transparency; for another model, tick *Can generate it* only if its endpoint lists
+  `background` on OpenRouter's model page.
+- The image comes back in `data[0].b64_json`; the answer's `usage.cost` (US dollars) is shown
+  as *Last image $…*. A 402 means the account is out of credits, a 403 that the prompt or a
+  picture was flagged or the key's spending limit is reached.
+
+The OpenRouter presets were written from OpenRouter's documentation and its list of image
+models (`GET /api/v1/images/models`) on 2026-12-16. **Add Model** offers them; they are not
+among the recommended models until they have been run against the live API.
 
 These were added from the providers' documentation on 2026-10-13 and then run against the live
 APIs from the app (text to image, one model each). They are among the recommended models.
@@ -1640,7 +1664,7 @@ key or the mouse was pressed meanwhile.
 
 | Service | Default model | Key |
 |---|---|---|
-| OpenRouter | `google/gemini-3.5-flash-lite` (any of its models by id, e.g. `anthropic/claude-haiku-5.5`) | its own (`OPENROUTER_API_KEY`) |
+| OpenRouter | `google/gemini-3.5-flash-lite` (any of its models by id, e.g. `anthropic/claude-haiku-5.5`) | the OpenRouter image models' key (`OPENROUTER_API_KEY`) |
 | OpenAI | `gpt-5.4-mini` | the OpenAI image models' key |
 | xAI (Grok) | `grok-4.20-0309-non-reasoning` | the xAI image models' key |
 | Google Gemini | `gemini-flash-lite-latest` | the Gemini image models' key |

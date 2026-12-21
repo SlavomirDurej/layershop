@@ -70,6 +70,7 @@ fn settings_default_and_load_from_json() {
     assert_eq!(TextProvider::keys(), "openrouter|openai|xai|gemini|anthropic|ownServer|local");
     // The shared keys are the image providers' own.
     assert_eq!(TextProvider::Xai.image_provider().map(Provider::key), Some("xai"));
+    assert_eq!(TextProvider::Openrouter.image_provider().map(Provider::key), Some("openrouter"));
     assert_eq!(TextProvider::Anthropic.image_provider(), None);
 }
 
