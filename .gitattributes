@@ -3,3 +3,7 @@ craft-i18n.rev text eol=lf
 # Measured response tables (zlib), never line-converted.
 crates/compose/src/adjust/temperature_tint.bin binary
 crates/compose/src/adjust/vibrance_modern.bin binary
+# Linux packaging can run in Docker from a Windows checkout.
+packaging/linux/layershop-*.sh text eol=lf
+packaging/linux/layershop-fonts.rev text eol=lf
+packaging/linux/net.aardvarkstudios.layershop.* text eol=lf

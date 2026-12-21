@@ -185,7 +185,11 @@ pub(crate) fn parse(mut cmd: Command, args: impl IntoIterator<Item = OsString>) 
             !(options && a.to_str().is_some_and(|s| s.starts_with("-psn_")))
         })
         .collect();
-    let argv = std::iter::once(OsString::from("photocraft")).chain(args.iter().cloned());
+    // Keep the Cargo binary's name for development and the packaged name for Linux users.
+    if cfg!(target_os = "linux") && std::env::current_exe().is_ok_and(|exe| exe.ends_with("layershop")) {
+        cmd = cmd.name("layershop").about("Opens LayerShop with the given files");
+    }
+    let argv = std::iter::once(OsString::from(cmd.get_name())).chain(args.iter().cloned());
     let matches = cmd.try_get_matches_from_mut(argv).map_err(|e| name_env_vars(e, &cmd, &args))?;
     let mut launch = LaunchArgs::from_arg_matches(&matches)?;
     // Only the control server reads a token, so a stale exported pair doesn't stop a launch.

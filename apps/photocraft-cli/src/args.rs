@@ -527,10 +527,13 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     if args.first().is_some_and(|a| a == "mcp") && args.iter().take_while(|a| *a != "--").any(|a| a == "--headless") {
         cmd = cmd.mut_subcommand("mcp", |sub| sub.mut_arg("bridge", |arg| arg.env(None::<&str>)));
     }
-    let argv = std::iter::once(OsString::from("photocraft-cli")).chain(args.iter().cloned());
+    if cfg!(target_os = "linux") && std::env::current_exe().is_ok_and(|exe| exe.ends_with("layershop-cli")) {
+        cmd = cmd.name("layershop-cli").about("Headless LayerShop");
+    }
+    let argv = std::iter::once(OsString::from(cmd.get_name())).chain(args.iter().cloned());
     let matches = match cmd.try_get_matches_from_mut(argv) {
         Err(e) if args.iter().take_while(|a| *a != "--").any(|a| *a == "--help" || *a == "-h") => {
-            let help = [OsString::from("photocraft-cli"), args.first().cloned().unwrap_or_default(), OsString::from("--help")];
+            let help = [OsString::from(cmd.get_name()), args.first().cloned().unwrap_or_default(), OsString::from("--help")];
             return Err(cmd.try_get_matches_from_mut(help).err().unwrap_or(e));
         }
         matches => matches.map_err(|e| name_env_vars(e, &cmd, args))?,

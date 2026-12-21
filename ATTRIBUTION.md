@@ -49,6 +49,11 @@ Builds made with `CRAFT_FONTS_DIR` (all official releases) embed fonts from
 from it is committed here. Per-file authors, sources and licences:
 [craft-fonts `ATTRIBUTION.md`](https://github.com/storytold/craft-fonts/blob/main/ATTRIBUTION.md).
 
+The LayerShop Linux packages embed the unmodified faces in the
+[font manifest at cc9269cd](https://github.com/storytold/craft-fonts/blob/cc9269cd8d8258785dac603fba3122e5d2556795/fonts/manifest.txt)
+under SIL OFL 1.1. The packages include the full credits in `CRAFT-FONTS.md`
+and each family's licence in `OFL-<family>.txt`.
+
 | Font (embedded at build time) | Use | License |
 |---|---|---|
 | BIZ UDPGothic Regular, Bold (Morisawa) | Japanese UI and sans Type fallback (desktop) | SIL OFL 1.1, shipped as `OFL-biz-ud-pgothic.txt` |

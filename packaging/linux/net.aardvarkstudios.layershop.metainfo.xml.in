@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>net.aardvarkstudios.layershop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>LayerShop</name>
+  <summary>Edit photos and layered PSD documents</summary>
+  <description>
+    <p>LayerShop is a native image editor with layers, masks, brushes, text and
+    adjustment layers. Open and save layered PSD and PSB files, or automate
+    edits with the included command-line tools.</p>
+    <p>Optional image generation on Linux uses your own ComfyUI installation
+    or a supported cloud provider. Automatic engine installation is available
+    only on Windows.</p>
+  </description>
+  <launchable type="desktop-id">net.aardvarkstudios.layershop.desktop</launchable>
+  <icon type="stock">net.aardvarkstudios.layershop</icon>
+  <categories>
+    <category>Graphics</category>
+    <category>RasterGraphics</category>
+    <category>Photography</category>
+  </categories>
+  <url type="homepage">https://layershop.aardvarkstudios.net/</url>
+  <url type="bugtracker">https://github.com/SlavomirDurej/layershop/issues</url>
+  <provides>
+    <binary>layershop</binary>
+    <binary>layershop-cli</binary>
+  </provides>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

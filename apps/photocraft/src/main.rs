@@ -725,8 +725,10 @@ fn main() -> eframe::Result {
                 services.is_wayland = matches!(cc.display_handle().map(|d| d.as_raw()), Ok(RawDisplayHandle::Wayland(_)));
                 if services.is_wayland {
                     let var = |name| std::env::var(name).ok();
+                    // The tarball's layershop may be outside PATH, alongside an installed PhotoCraft.
+                    let executable = var("APPIMAGE").filter(|s| !s.is_empty()).or_else(|| std::env::current_exe().ok()?.into_os_string().into_string().ok());
                     services.xwayland_command =
-                        services::xwayland_command(var("FLATPAK_ID").as_deref(), var("APPIMAGE").as_deref(), std::env::var_os("DISPLAY").is_some());
+                        services::xwayland_command(var("FLATPAK_ID").as_deref(), executable.as_deref(), std::env::var_os("DISPLAY").is_some());
                 }
             }
             #[cfg(target_os = "linux")]
@@ -1426,7 +1428,11 @@ mod tests {
     /// so it has to be the class the window carries: the app id, on Wayland and X11 alike.
     #[test]
     fn the_desktop_entry_names_the_window_class() {
-        let entry = include_str!("../../../packaging/linux/ai.storyteller.photocraft.desktop");
+        let entry = if cfg!(target_os = "linux") {
+            include_str!("../../../packaging/linux/net.aardvarkstudios.layershop.desktop")
+        } else {
+            include_str!("../../../packaging/linux/ai.storyteller.photocraft.desktop")
+        };
         let class = entry.lines().find_map(|line| line.strip_prefix("StartupWMClass="));
         assert_eq!(class, Some(super::os_window::APP_ID));
     }

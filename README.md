@@ -28,7 +28,7 @@
 https://github.com/user-attachments/assets/06c6911d-703a-4104-beec-8ddfe200468f
 
 > [!NOTE]
-> **Preview.** LayerShop is early software: the AI integration is new and has been tested on only a few PCs. It runs on **Windows 10 and 11 (x64)** only. Please [report what breaks](https://github.com/SlavomirDurej/layershop/issues).
+> **Preview.** Published builds target **Windows 10 and 11 (x64)**, with experimental [Linux packages](packaging/linux/layershop.md) for Ubuntu 24.04 (x86-64). The AI integration has been tested on only a few PCs. Please [report what breaks](https://github.com/SlavomirDurej/layershop/issues).
 
 ## What it is
 
@@ -67,7 +67,7 @@ LayerShop does not ship its own model. It drives [ComfyUI](https://github.com/co
 
 | | |
 |---|---|
-| System | Windows 10 or 11, 64-bit. macOS and Linux installers are not built yet. |
+| System | Automatic Local AI setup requires 64-bit Windows 10 or 11. On Linux, connect your own ComfyUI server or use a cloud provider. |
 | Graphics card | An NVIDIA card for local models. Tested on an RTX 4090 (24 GB); on cards under 16 GB the wizard starts with the small MOSS Image model. Without a usable card you can still use cloud models. |
 | Disk | About 25 GB to start: up to 6 GB for the engine and 11 to 46 GB per model. An SSD loads models much faster. |
 | Cost | The app is free. Local models cost nothing per image. Cloud models cost whatever the provider charges. |

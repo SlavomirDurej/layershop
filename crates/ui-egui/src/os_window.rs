@@ -1,10 +1,10 @@
-//! The app id every PhotoCraft OS window carries: the main window (`main.rs`), the runtime's
+//! The app id every LayerShop OS window carries: the main window (`main.rs`), the runtime's
 //! windows (`InstallSpec::app_id`) and the extra windows built with [`builder`], so docks show
-//! the PhotoCraft icon on them and Wayland compositors' window rules can match them (Hyprland's
+//! the LayerShop icon on them and Wayland compositors' window rules can match them (Hyprland's
 //! `class:`, #6697). Without one the app id is empty.
 
 /// Matches the `.desktop` file and hicolor icon name, so Wayland docks pick up the icon.
-pub const APP_ID: &str = "ai.storyteller.photocraft";
+pub const APP_ID: &str = if cfg!(target_os = "linux") { "net.aardvarkstudios.layershop" } else { "ai.storyteller.photocraft" };
 
 /// Immutable startup identity. The desktop selects it before any UI/runtime service is created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +74,8 @@ pub fn builder() -> egui::ViewportBuilder {
 mod tests {
     #[test]
     fn extra_windows_carry_the_app_id() {
-        assert_eq!(super::builder().app_id.as_deref(), Some("ai.storyteller.photocraft"));
+        let expected = if cfg!(target_os = "linux") { "net.aardvarkstudios.layershop" } else { "ai.storyteller.photocraft" };
+        assert_eq!(super::builder().app_id.as_deref(), Some(expected));
     }
 }
 
