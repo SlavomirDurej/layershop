@@ -364,3 +364,26 @@ fn the_mask_properties_popover_is_closed_when_the_bar_comes_back() {
     assert!(shows_mask_bar(&h), "the bar comes back");
     assert!(!open(&h), "its popover stays closed until it is clicked");
 }
+
+/// Cancel on the Free Transform bar of a layer whose mask is targeted ends the transform in the middle of a pass: the
+/// mask's bar, drawn after it, must wait for the next pass instead of showing in the same place in the same pass.
+#[test]
+fn cancel_on_the_transform_bar_hands_over_to_the_mask_bar_without_two_bars_in_one_pass() {
+    let (mut h, _) = harness(Kind::Pixel);
+    // Something to transform, inside the mask.
+    h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
+    h.state_mut().run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    h.state_mut().run("select.deselect", json!({})).unwrap();
+    h.state_mut().ui.mask_target = true;
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_some(), "Free Transform is open");
+    let cancel = h.get_by_role_and_label(Role::Button, "Cancel").rect().center();
+    h.event(egui::Event::PointerMoved(cancel));
+    h.event(egui::Event::PointerButton { pos: cancel, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.event(egui::Event::PointerButton { pos: cancel, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert!(h.state().ui.transform.is_none(), "Cancel ends the transform");
+    assert!(shows_mask_bar(&h), "the mask's bar is back");
+}
