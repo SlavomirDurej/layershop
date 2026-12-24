@@ -2318,10 +2318,50 @@ fn models(s: &mut Session, _: &Value) -> Result<Value> {
                     Value::Null
                 },
                 "ready": ready.is_ok(), "why": ready.err(),
+                "presets": m.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+                "preset": m.matching_preset().map(|p| p.name.as_str()),
             })
         })
         .collect();
     Ok(json!({"models": list, "listed": listed, "comfyUrl": settings.comfy_url, "available": s.ai.transport.is_some()}))
+}
+
+/// `ai.modelPreset`: load, save or delete one of a model's named presets of its settings, or
+/// list them.
+fn model_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "ai.modelPreset";
+    let id = p.get("model").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing \"model\" (an id of ai.models)"))?;
+    let name = |key: &str| p.get(key).and_then(Value::as_str);
+    let mut models = s.prefs().integrations.ai.models.clone();
+    let model = models.iter_mut().find(|m| m.id == id).ok_or_else(|| bad(cmd, format!("no model `{}`", id.chars().take(64).collect::<String>())))?;
+    let changed = match (name("load"), name("save"), name("delete")) {
+        (Some(n), None, None) => {
+            let preset = model.preset(n).cloned().ok_or_else(|| bad(cmd, format!("{} has no preset \u{201c}{}\u{201d}", model.name, n.chars().take(64).collect::<String>())))?;
+            *model = model.with_preset(&preset);
+            true
+        }
+        (None, Some(n), None) => {
+            model.save_preset(n).map_err(|e| bad(cmd, e))?;
+            true
+        }
+        (None, None, Some(n)) => {
+            if !model.delete_preset(n) {
+                return Err(bad(cmd, format!("{} has no preset \u{201c}{}\u{201d}", model.name, n.chars().take(64).collect::<String>())));
+            }
+            true
+        }
+        (None, None, None) => false,
+        _ => return Err(bad(cmd, "give one of \"load\", \"save\" or \"delete\"")),
+    };
+    let out = json!({
+        "model": model.id,
+        "presets": model.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        "preset": model.matching_preset().map(|p| p.name.as_str()),
+    });
+    if changed {
+        s.edit_prefs(|prefs| prefs.integrations.ai.models = models);
+    }
+    Ok(out)
 }
 
 /// The settings a server command works with: `settings` when given (the Preferences dialog's
@@ -2522,9 +2562,19 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "AI Models",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {models:[{id,name,provider,local,enabled,listed (offered in the AI Gen panel),alpha,generate (text to image),inpaint,edit (imgEdit),references (how many an edit takes),regions ("moss|ideogram|flux3|fibo": the layout format of a model trained on boxes, which ai.generate's regions need; null: none),loras ([{file,name,strength,trigger}]: the LoRAs its settings offer ai.generate; null: it takes none),ready,why}],listed:[id,…] (the panel's order: cloud first; the first is the default model),comfyUrl,available}"##,
+            params: r##"{} → {models:[{id,name,provider,local,enabled,listed (offered in the AI Gen panel),alpha,generate (text to image),inpaint,edit (imgEdit),references (how many an edit takes),regions ("moss|ideogram|flux3|fibo": the layout format of a model trained on boxes, which ai.generate's regions need; null: none),loras ([{file,name,strength,trigger}]: the LoRAs its settings offer ai.generate; null: it takes none),ready,why,presets:[name,…] (its saved presets, see ai.modelPreset),preset (the preset whose settings it has now; null: none)}],listed:[id,…] (the panel's order: cloud first; the first is the default model),comfyUrl,available}"##,
             enabled: always,
             run: models,
+            journal: false,
+        },
+        CommandSpec {
+            id: "ai.modelPreset",
+            label: "AI Model Preset",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"model":id (of ai.models),"load":name?,"save":name?,"delete":name? (at most one of the three; none lists them)} → {model,presets:[name,…],preset (the preset whose settings the model has now; null: none)}: a model's presets are named sets of its settings (sampling, steps, size, quality, files, …; not its name, architecture, model ID, workflow, LoRA library or whether it is offered). save keeps the model's current settings under the name, in place of a preset of that name (names match case aside; 64 characters at most, 50 presets per model); load puts a preset's settings on the model; delete removes one. Saved in the preferences (integrations.ai.models[].presets)"##,
+            enabled: always,
+            run: model_preset,
             journal: false,
         },
         CommandSpec {

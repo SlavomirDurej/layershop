@@ -203,6 +203,37 @@ pub fn secondary_button(ui: &mut Ui, label: &str, min_width: f32) -> Response {
     button_impl(ui, label, min_width, t.field, t.text, false)
 }
 
+/// A [`secondary_button`] with icon `icon` before its label. `dim` draws it as an unavailable one
+/// that still answers clicks (one that says why there is nothing to do).
+pub fn secondary_icon_button(ui: &mut Ui, icon: &str, label: &str, min_width: f32, dim: bool) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let galley = ui.painter().layout_no_wrap(tl!(label).to_owned(), theme::medium(12.5), t.text);
+    let size = vec2((galley.size().x + 24.0 + 20.0).max(min_width), BUTTON_H);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    let fill = if !enabled || dim {
+        t.field.gamma_multiply(0.5)
+    } else if resp.is_pointer_button_down_on() {
+        t.pressed
+    } else if resp.hovered() {
+        t.hover
+    } else {
+        t.field
+    };
+    let fill = if enabled && dim && resp.hovered() { t.hover.gamma_multiply(0.6) } else { fill };
+    ui.painter().rect_filled(rect, t.radius_sm, fill);
+    ui.painter().rect_stroke(rect, t.radius_sm, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(1.0), t.radius_sm, Stroke::new(1.0, t.accent), StrokeKind::Outside);
+    }
+    let fg = if enabled && !dim { t.text } else { t.text_faint };
+    let left = rect.center().x - (galley.size().x + 20.0) / 2.0;
+    paint_icon(ui, Rect::from_min_size(pos2(left, rect.center().y - 7.0), Vec2::splat(14.0)), icon, 14.0, fg);
+    ui.painter().galley_with_override_text_color(pos2(left + 20.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tl!(label)));
+    resp
+}
+
 /// The width of the widest of `labels` as a button, for a column of equal-width buttons.
 pub fn button_width(ui: &Ui, labels: &[&str]) -> f32 {
     let fg = Tokens::get(ui.ctx()).text;
@@ -462,10 +493,14 @@ pub fn search_matches(label: &str, query: &str) -> bool {
     query.to_lowercase().split_whitespace().all(|w| label.contains(w))
 }
 
-/// A list that scrolls when it would run past the window's bottom.
+/// A list that scrolls when it would run past the window's bottom. The wheel over it scrolls the list alone, never
+/// the dock column under the menu it is in ([`wheel_shield`]).
 pub fn menu_scroll<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     let room = (ui.ctx().content_rect().height() - 48.0).max(120.0);
-    egui::ScrollArea::vertical().max_height(room).show(ui, add_contents).inner
+    let out = egui::ScrollArea::vertical().max_height(room).show(ui, add_contents);
+    // The menu's padding too: a wheel just past the list's edge stays in the menu.
+    wheel_shield(ui, out.inner_rect.expand(8.0));
+    out.inner
 }
 
 /// A dropdown of `options` (value, English label, translated when shown), `width` points wide.
@@ -681,8 +716,26 @@ pub fn paint_mark(ui: &Ui, r: Rect) {
 /// to the smallest wheel taker under the pointer, and an egui window registers none, so the canvas behind it would
 /// scroll along with the window's own lists. egui's scroll areas read the wheel from egui's input and still scroll.
 pub fn wheel_shield(ui: &mut Ui, rect: Rect) {
-    use craft::ui::contract::Show as _;
-    WheelShield { common: craft::ui::contract::Common::new() }.show_at(ui, rect);
+    use craft::ui::contract::{Props as _, Show as _};
+    // Each shield is its own: two in one pass (a menu's list over a panel's box) need two ids. A body drawn twice in
+    // one pass (a menu laid out again) shows its shield once: the framework takes an id once a pass.
+    let salt = ui.next_auto_id();
+    let pass = ui.ctx().cumulative_pass_nr();
+    let seen = egui::Id::unique("ai-wheel-shields");
+    let again = ui.ctx().data_mut(|d| {
+        let shown = d.get_temp_mut_or_default::<(u64, Vec<egui::Id>)>(seen);
+        if shown.0 != pass {
+            *shown = (pass, Vec::new());
+        }
+        let again = shown.1.contains(&salt);
+        if !again {
+            shown.1.push(salt);
+        }
+        again
+    });
+    if !again {
+        WheelShield { common: craft::ui::contract::Common::new() }.id_salt(salt).show_at(ui, rect);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, craft::ui::style::ComponentStyle)]

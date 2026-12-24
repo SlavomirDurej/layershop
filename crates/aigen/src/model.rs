@@ -878,7 +878,34 @@ pub struct Model {
     pub quality: String,
     /// Gemini and Black Forest Labs: `1K`, `2K` or `4K`. xAI: `1K` or `2K`.
     pub image_size: String,
+
+    /// Named sets of this model's settings the user saved ("Max Quality", "Fast Draft", …), to
+    /// load back with one choice ([`Model::with_preset`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<ModelPreset>,
 }
+
+/// A named set of a model's settings ([`Model::presets`]): every setting but those that make the
+/// model what it is ([`PRESET_KEPT`]). Settings a preset doesn't name (one saved before they
+/// existed) keep the model's values when it is loaded.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModelPreset {
+    pub name: String,
+    /// The settings, keyed as the model's own (`steps`, `cfg`, `sampler`, `quality`, …).
+    pub settings: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The settings (by their keys in the preferences) a preset leaves as they are: the model's
+/// identity, its kind and file set-up that would make it another model, whether it is offered,
+/// its LoRA library and its presets themselves.
+pub const PRESET_KEPT: [&str; 10] = ["id", "name", "provider", "enabled", "family", "apiModel", "workflow", "inpaint", "loras", "presets"];
+
+/// The longest a preset's name may be, in characters.
+pub const PRESET_NAME_MAX: usize = 64;
+
+/// The most presets a model keeps.
+pub const MAX_PRESETS: usize = 50;
 
 impl Default for Model {
     fn default() -> Self {
@@ -920,11 +947,77 @@ impl Default for Model {
             api_model: String::new(),
             quality: "auto".into(),
             image_size: "1K".into(),
+            presets: Vec::new(),
         }
     }
 }
 
 impl Model {
+    /// The settings a preset saved now would hold: all of them but [`PRESET_KEPT`].
+    pub fn preset_settings(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut settings = match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        for key in PRESET_KEPT {
+            settings.remove(key);
+        }
+        settings
+    }
+
+    /// This model with `preset`'s settings in place of its own; what makes it this model
+    /// ([`PRESET_KEPT`]) and the settings the preset doesn't name stay. A setting the preset
+    /// holds a value of the wrong kind for (a hand-edited file) leaves the model as it is.
+    pub fn with_preset(&self, preset: &ModelPreset) -> Model {
+        let Ok(serde_json::Value::Object(mut map)) = serde_json::to_value(self) else { return self.clone() };
+        for (key, value) in &preset.settings {
+            if !PRESET_KEPT.contains(&key.as_str()) && map.contains_key(key) {
+                map.insert(key.clone(), value.clone());
+            }
+        }
+        serde_json::from_value(serde_json::Value::Object(map)).unwrap_or_else(|_| self.clone())
+    }
+
+    /// The preset named `name` (case and surrounding spaces aside).
+    pub fn preset(&self, name: &str) -> Option<&ModelPreset> {
+        let name = name.trim();
+        self.presets.iter().find(|p| p.name.trim().eq_ignore_ascii_case(name))
+    }
+
+    /// The first preset whose settings this model has now: the one last loaded, unless a
+    /// setting was changed since.
+    pub fn matching_preset(&self) -> Option<&ModelPreset> {
+        self.presets.iter().find(|p| self.with_preset(p) == *self)
+    }
+
+    /// Saves the model's settings as preset `name`, in place of one of that name, else after
+    /// the others. Errors for an empty or overlong name, or when [`MAX_PRESETS`] are kept.
+    pub fn save_preset(&mut self, name: &str) -> std::result::Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("a preset needs a name".into());
+        }
+        if name.chars().count() > PRESET_NAME_MAX || name.chars().any(char::is_control) {
+            return Err(format!("a preset's name is at most {PRESET_NAME_MAX} characters, on one line"));
+        }
+        let preset = ModelPreset { name: name.to_string(), settings: self.preset_settings() };
+        let full = self.presets.len() >= MAX_PRESETS;
+        match self.presets.iter_mut().find(|p| p.name.trim().eq_ignore_ascii_case(name)) {
+            Some(slot) => *slot = preset,
+            None if full => return Err(format!("a model keeps {MAX_PRESETS} presets at most: delete one first")),
+            None => self.presets.push(preset),
+        }
+        Ok(())
+    }
+
+    /// Removes preset `name`. Returns whether there was one.
+    pub fn delete_preset(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        let before = self.presets.len();
+        self.presets.retain(|p| !p.name.trim().eq_ignore_ascii_case(name));
+        self.presets.len() != before
+    }
+
     /// A cloud model with the provider's defaults.
     pub fn cloud(provider: Provider, name: &str, api_model: &str, alpha: bool) -> Model {
         Model { provider, name: name.into(), api_model: api_model.into(), alpha, ..Model::default() }
@@ -1341,6 +1434,36 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preset_brings_back_the_settings_it_saved_and_leaves_what_makes_the_model() {
+        let mut m = Model { id: "z".into(), name: "Z-Image".into(), steps: 8, cfg: 1.0, loras: vec![Lora { file: "ink.safetensors".into(), ..Lora::default() }], ..Family::ZImage.preset() };
+        m.save_preset("Max Speed").unwrap();
+        m.steps = 40;
+        m.cfg = 4.5;
+        m.megapixels = 2.0;
+        m.save_preset("Max Quality").unwrap();
+        assert_eq!(m.matching_preset().map(|p| p.name.as_str()), Some("Max Quality"));
+        // Renamed and given another LoRA library since: a preset doesn't take those back.
+        m.name = "Mine".into();
+        m.loras.clear();
+        let fast = m.with_preset(m.preset("max speed").unwrap());
+        assert_ne!((fast.steps, fast.megapixels), (m.steps, m.megapixels), "loading changes the settings");
+        assert_eq!((fast.name.as_str(), fast.id.as_str(), fast.loras.len(), fast.presets.len()), ("Mine", "z", 0, 2));
+        assert_eq!(fast.matching_preset().map(|p| p.name.as_str()), Some("Max Speed"));
+        // A setting the preset doesn't name (saved before it existed) keeps the model's value.
+        let mut old = m.preset("Max Speed").unwrap().clone();
+        old.settings.remove("megapixels");
+        assert_eq!(m.with_preset(&old).megapixels, m.megapixels);
+        // Saving under a name a preset has replaces it; names need words, on one line.
+        m.save_preset(" MAX SPEED ").unwrap();
+        assert_eq!(m.presets.len(), 2);
+        assert!(m.save_preset("  ").is_err() && m.save_preset("a\nb").is_err() && m.save_preset(&"x".repeat(PRESET_NAME_MAX + 1)).is_err());
+        assert!(m.delete_preset("max quality") && !m.delete_preset("max quality"));
+        // A model without presets stores none.
+        let plain = serde_json::to_value(Model::default()).unwrap();
+        assert!(plain.get("presets").is_none());
+    }
 
     #[test]
     fn a_lora_is_named_after_its_file_until_it_is_given_a_name() {

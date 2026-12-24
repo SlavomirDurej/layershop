@@ -773,6 +773,27 @@ billed about $0.29 (2026-12-10). The result says what the split cost (`cost`).
 3 to 6), `pixels` ("original" or "model") and `size` ("1K" or "2K"; 4K is not offered, since six
 4K pictures are more than an answer may hold).
 
+## Model presets
+
+A preset is a named set of one model's settings, such as "Max Quality" or "Max Speed", to switch
+to with one choice. The model stays one entry in the panel's model list, however many presets it
+has.
+
+- **Made in the model's settings** (Preferences › Generative AI › Manage Models): set the model up,
+  then **Save as Preset…** and give it a name. Saving under a name a preset already has replaces
+  it. **Load Preset** lists the model's presets: choosing one puts its settings on the model, and
+  the bin beside each deletes it. Both change the dialog's copy, so Cancel undoes them.
+- **Picked in the panel**: **Presets**, beside Style, lists the presets of the model in front and
+  ticks the one whose settings the model has now; the button then shows its name. With none saved
+  it looks unavailable, and still opens to say what presets are and where to make one.
+- **What a preset holds**: every setting but those that make the model what it is: its name,
+  architecture, model ID, custom workflow, whether it is offered and for inpainting, and its LoRA
+  library. So it holds the files, speed LoRA, sampling, steps, CFG, seed, negative prompt, render
+  size, and for a cloud model its quality and image size. A setting added in a later version keeps
+  the model's value when an older preset is loaded.
+- **Reset to Defaults** keeps the presets. They are saved with the model in the preferences
+  (`integrations.ai.models[].presets`).
+
 ## LoRAs
 
 A LoRA is a small file of changes to a model's weights that steers it to a style, a character or
@@ -1770,6 +1791,7 @@ Everything is a command (`photocraft-cli commands | grep '^ai\.'`):
 | `ai.generate {"prompt", "mode": "imgEdit", "source"?, "references"?: [{"layer": id} or {"document": id}, …], "quality"?: "draft"/"standard"/"detail", "context"?, …}` | change a picture following the prompt as an instruction, onto a new layer; with a selection only the part around it is sent, and the layer is masked by it. `--example ai_inpaint` runs it with `edit` or `edit:x,y,w,h` in place of the rectangle |
 | `ai.sources {"mode"?: "img2img"/"imgEdit"}` | what img2img (or an edit, and its references) can start from now: the active document's layers with pixels, the other open documents, for an edit also the active document itself, and which is the default |
 | `ai.models` | the models, whether each can run now, generates from a prompt (`generate`), is offered for inpainting (`inpaint`), edits (`edit`) and how many `references` an edit with it takes, the layout format of a model trained on boxes (`regions`: `moss`, `ideogram`, `flux3`, `fibo`; null for the others), and the LoRAs its settings offer (`loras`: `[{file, name, strength, trigger}]`; null for a model that takes none) |
+| `ai.modelPreset {"model", "load"? \| "save"? \| "delete"?: name}` → `{model, presets, preset}` | a model's presets: save its settings under a name (replacing one of that name), put a preset's settings on it, or delete one; none of the three lists them. `preset` is the one whose settings the model has now. `ai.models` lists each model's `presets` and `preset` too |
 | `ai.regions` / `ai.setRegions {"regions": [{"id"?, "kind"?, "caption"?, "text"?, "rect"?: [x, y, w, h], "color"?, "fill"?, "fillOpacity"?}, …]}` | the active document's regions, front to back / replace them (an entry with an id changes that region, one without is new and needs a `rect`; order is depth). One History step |
 | `ai.region.set {"id", …fields}` | change one region; `"coalesce"` merges a run (typing) into one step |
 | `ai.layoutPrompt {"prompt", "model"?, "regions"?, "rect"?}` → `{text, format, area}` | what `ai.generate {"regions": true}` would send that model: the panel's copy button |

@@ -2264,3 +2264,31 @@ fn an_edit_that_drifted_is_put_back_in_place() {
     }
     assert!(run("q21", (0, 0), false).0.is_null());
 }
+
+#[test]
+fn a_model_keeps_named_presets_of_its_settings_to_switch_between() {
+    let mut s = crate::install::session();
+    let model = serde_json::to_value(Model { id: "z".into(), steps: 8, ..Family::ZImage.preset() }).unwrap();
+    s.execute("prefs.set", json!({"path": "integrations.ai.models", "value": [model]})).unwrap();
+    let steps = |s: &Session| s.prefs().integrations.ai.models[0].steps;
+    s.execute("ai.modelPreset", json!({"model": "z", "save": "Max Speed"})).unwrap();
+    let mut models = s.prefs().integrations.ai.models.clone();
+    models[0].steps = 40;
+    s.execute("prefs.set", json!({"path": "integrations.ai.models", "value": models})).unwrap();
+    let saved = s.execute("ai.modelPreset", json!({"model": "z", "save": "Max Quality"})).unwrap();
+    assert_eq!((saved["presets"].as_array().map(Vec::len), saved["preset"].as_str()), (Some(2), Some("Max Quality")));
+    let quality = steps(&s);
+    let loaded = s.execute("ai.modelPreset", json!({"model": "z", "load": "max speed"})).unwrap();
+    assert!(steps(&s) < quality, "loading puts the preset's settings on the model");
+    assert_eq!(loaded["preset"], "Max Speed");
+    let listed = s.execute("ai.models", json!({})).unwrap();
+    assert_eq!(listed["models"][0]["preset"], "Max Speed");
+    s.execute("ai.modelPreset", json!({"model": "z", "delete": "Max Speed"})).unwrap();
+    assert_eq!(s.execute("ai.modelPreset", json!({"model": "z"})).unwrap()["presets"], json!(["Max Quality"]));
+    // Mistakes are errors that change nothing.
+    let before = s.prefs().integrations.ai.models.clone();
+    for bad in [json!({}), json!({"model": "nope", "save": "A"}), json!({"model": "z", "load": "Gone"}), json!({"model": "z", "delete": "Gone"}), json!({"model": "z", "save": ""}), json!({"model": "z", "save": "A", "load": "B"})] {
+        assert!(s.execute("ai.modelPreset", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(s.prefs().integrations.ai.models, before);
+}

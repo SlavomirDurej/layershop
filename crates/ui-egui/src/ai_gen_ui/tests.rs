@@ -1792,6 +1792,42 @@ mod clicks {
         assert_eq!(h.state().ui.ai_gen.style, "");
     }
 
+    #[test]
+    fn presets_beside_style_say_how_to_make_one_and_switch_the_models_settings() {
+        const NONE: &str = "You have no presets saved for this model.";
+        let mut app = app();
+        add_model(&mut app, Model { steps: 8, ..z_image("z") });
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        let mut h = showing(app);
+        // None saved: it still opens, to say what presets are.
+        let at = h.get_by_label("Presets").rect().center();
+        click(&mut h, at);
+        assert!(h.query_by_label(NONE).is_some());
+        assert!(h.query_by_label("Open Model Settings…").is_some());
+        click(&mut h, at);
+        assert!(h.query_by_label(NONE).is_none(), "a second click closes it");
+        // Two presets of the model's settings; the second is what it has now.
+        let steps = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.prefs().integrations.ai.models[0].steps;
+        h.state_mut().run("ai.modelPreset", json!({"model": "z", "save": "Max Speed"})).unwrap();
+        let mut models = h.state().session.prefs().integrations.ai.models.clone();
+        models[0].steps = 40;
+        h.state_mut().run("prefs.set", json!({"path": "integrations.ai.models", "value": models})).unwrap();
+        h.state_mut().run("ai.modelPreset", json!({"model": "z", "save": "Max Quality"})).unwrap();
+        h.run_steps(3);
+        let quality = steps(&h);
+        let at = h.get_by_label("Presets").rect().center();
+        click(&mut h, at);
+        assert!(h.query_by_label(NONE).is_none() && h.query_by_label("Max Quality").is_some());
+        let speed = h.get_by_label("Max Speed").rect().center();
+        click(&mut h, speed);
+        assert!(steps(&h) < quality, "choosing a preset puts its settings on the model");
+        assert!(h.query_by_label("Max Quality").is_none(), "choosing closes the menu");
+        // Reset to Defaults keeps them.
+        let mut app_models = h.state().session.prefs().integrations.ai.models.clone();
+        app_models[0] = defaults_for(&app_models[0], None);
+        assert_eq!(app_models[0].presets.len(), 2);
+    }
+
     fn drag(h: &mut Harness<'_, Box<PhotocraftApp>>, from: Pos2, by: egui::Vec2) {
         h.hover_at(from);
         h.run_steps(1);
@@ -1851,6 +1887,70 @@ mod clicks {
         drag(&mut h, egui::pos2(bar.center().x, bar.top() + 8.0), vec2(0.0, 80.0));
         let after = h.get_by_label("No preset").rect().top();
         assert!(after < before - 40.0, "the tiles scroll up as the thumb goes down: {before} to {after}");
+    }
+
+    #[test]
+    fn the_wheel_over_the_model_box_its_list_or_the_presets_menu_leaves_the_panel_where_it_is() {
+        let mut app = app();
+        for i in 0..30 {
+            add_model(&mut app, Model { name: format!("Model {i:02}"), ..z_image(&format!("z{i}")) });
+        }
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.run("ai.modelPreset", json!({"model": "z0", "save": "Fast"})).unwrap();
+        app.run("ai.modelPreset", json!({"model": "z0", "save": "Fine"})).unwrap();
+        app.ui.ai_gen.model = "z0".into();
+        crate::panel_docking::show_panel(&mut app, ID, Some(true)).unwrap();
+        let ctx = app.ctx().clone();
+        // A short window: the panel has more rows than it shows.
+        let mut h = Harness::builder().with_size(vec2(1440.0, 620.0)).with_max_steps(64).with_context(ctx).build_eframe(move |_| app);
+        h.run_steps(8);
+        let model = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Model").rect();
+        let wheel = |h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2, dy: f32| {
+            h.hover_at(at);
+            h.run_steps(1);
+            for _ in 0..6 {
+                h.event(egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: vec2(0.0, dy),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                });
+                h.run_steps(2);
+            }
+        };
+        // The wheel over the panel scrolls it (else this test proves nothing), down to its action bar.
+        let before = model(&h).top();
+        let at = model(&h).center() + vec2(0.0, 60.0);
+        wheel(&mut h, at, -3.0);
+        let after = model(&h).top();
+        assert!((after - before).abs() > 5.0, "the panel scrolls under the wheel: {before} to {after}");
+        // Over the closed Model box, it does nothing, either way.
+        for dy in [3.0, -3.0] {
+            let before = model(&h).top();
+            let at = model(&h).center();
+            wheel(&mut h, at, dy);
+            assert!((model(&h).top() - before).abs() < 1.0, "the closed box keeps the wheel: {before} to {}", model(&h).top());
+        }
+        // Over the open list, it scrolls the list alone.
+        let before = model(&h).top();
+        let at = model(&h).center();
+        click(&mut h, at);
+        let item = h.get_by_label("Model 03").rect().center();
+        wheel(&mut h, item, -3.0);
+        let moved = h.query_by_label("Model 03").map(|n| n.rect().center().y);
+        assert!(moved.is_none_or(|y| y < item.y - 20.0), "the list itself scrolls: Model 03 from {} to {moved:?}", item.y);
+        assert!(h.query_by_label("Model 29").is_some() || h.query_by_label("Model 20").is_some(), "the list stays open, scrolled on");
+        assert!((model(&h).top() - before).abs() < 1.0, "the open list keeps the wheel: {before} to {}", model(&h).top());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        // Over the Presets menu likewise.
+        let presets = h.get_by_label("Presets").rect().center();
+        click(&mut h, presets);
+        let before = model(&h).top();
+        let fast = h.get_by_label("Fast").rect().center();
+        wheel(&mut h, fast, 3.0);
+        assert!((model(&h).top() - before).abs() < 1.0, "the Presets menu keeps the wheel: {before} to {}", model(&h).top());
     }
 
     #[test]

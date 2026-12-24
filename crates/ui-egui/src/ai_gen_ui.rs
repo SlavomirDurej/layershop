@@ -1836,7 +1836,7 @@ fn model_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, models: &[Model], chose
         let options: Vec<(String, &str)> = models.iter().zip(&names).map(|(m, name)| (m.id.clone(), name.as_str())).collect();
         let headings = model_headings(models);
         let model_w = (width - fixed - load_w - enhance_w).max(80.0);
-        ui.add_enabled_ui(!busy, |ui| {
+        let picker = ui.add_enabled_ui(!busy, |ui| {
             // The menu's width is only its least: a name is cut short against the room the menu
             // is in. Held to its share, a long name ends in "…" instead of pushing Load from
             // layer, the gear and (the panel laid out that much wider) Generate out of view (#7).
@@ -1844,6 +1844,13 @@ fn model_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, models: &[Model], chose
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             widgets::dropdown_sectioned_search(ui, "ai-gen-model", tr("Model"), chosen, &options, &headings, model_w);
         });
+        // The wheel over the closed Model box does nothing: the panel and the dock column under it
+        // stay where they are. The panel's scroll area reads egui's wheel after its contents, so
+        // clearing it here keeps it still; the shield takes the dock column's share.
+        widgets::wheel_shield(ui, picker.response.rect);
+        if ui.rect_contains_pointer(picker.response.rect) {
+            ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+        }
         enhance_pressed = enhance::button(app, ui, enhance_words, busy);
         let tip = if source_layer.is_some() {
             "Load the prompt and model the selected layer was generated with (and its regions)"
@@ -2294,6 +2301,7 @@ fn button_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: Option<&JobInfo>,
         }
         // Style says which preset is chosen unless the bar is too narrow for its words.
         styles::button(app, ui, true, row.width >= STYLE_WORDS);
+        presets::button(app, ui, current, row.width >= presets::WORDS);
         if !row.option_row {
             option_of(app, ui, row.kind, current);
         }
@@ -4182,10 +4190,7 @@ fn models_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
                             magic::request(f);
                         }
                         ui.add_space(14.0);
-                        if widgets::secondary_button(ui, tr("Reset to Defaults…"), 150.0)
-                            .on_hover_text(tr("Put every setting of this model back as PhotoCraft sets it up, and remove its LoRAs. It asks first"))
-                            .clicked()
-                        {
+                        if presets::settings_row(ui, m, selected.unwrap_or(0), f) {
                             f.insert(RESET.into(), json!(selected.unwrap_or(0)));
                         }
                         ui.add_space(6.0);
@@ -4198,6 +4203,7 @@ fn models_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
         act_on_missing(f, lack);
     }
     reset_question(ui.ctx(), &mut models, f, files.as_ref());
+    presets::save_question(ui.ctx(), &mut models, f);
     // Local models whose files are nowhere the engine looks, which a recommended entry isn't.
     let stale: Vec<usize> = (0..models.len())
         .filter(|&i| {
@@ -4278,8 +4284,8 @@ fn models_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
     ai.insert("listCollapsed".into(), json!(collapsed));
 }
 
-/// `m` with every setting as PhotoCraft sets it up, and no LoRAs; its id, name and whether it is
-/// offered stay. The defaults are those of the recommended model of its id; else what Scan
+/// `m` with every setting as PhotoCraft sets it up, and no LoRAs; its id, name, presets and
+/// whether it is offered stay. The defaults are those of the recommended model of its id; else what Scan
 /// Server makes of its file (`files`: the server's, or the folders', by kind); else those of the
 /// cloud model it is; else its architecture's, with its own model file.
 fn defaults_for(m: &Model, files: Option<&Map<String, Value>>) -> Model {
@@ -4294,7 +4300,7 @@ fn defaults_for(m: &Model, files: Option<&Map<String, Value>>) -> Model {
         .or_else(|| if m.provider.is_local() { found() } else { None })
         .or_else(|| Model::cloud_presets().into_iter().find(|c| !m.provider.is_local() && c.provider == m.provider && c.api_model == m.api_model))
         .unwrap_or_else(|| Model { unet: m.unet.clone(), checkpoint: m.checkpoint.clone(), workflow: m.workflow.clone(), ..m.family.preset() });
-    Model { id: m.id.clone(), name: m.name.clone(), enabled: m.enabled, provider: m.provider, loras: Vec::new(), ..base }
+    Model { id: m.id.clone(), name: m.name.clone(), enabled: m.enabled, provider: m.provider, loras: Vec::new(), presets: m.presets.clone(), ..base }
 }
 
 /// Reset to Defaults' question for the model `RESET` names: what goes back and what goes. Reset
@@ -4332,7 +4338,7 @@ fn reset_question(ctx: &egui::Context, models: &mut [Value], f: &mut Map<String,
         };
         ui.add(egui::Label::new(RichText::new(text).color(if loras == 0 { t.text_dim } else { t.warning })).wrap());
         ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new(tr("Its name and whether the AI Gen panel offers it stay. Cancel in Preferences undoes it.")).color(t.text_dim)).wrap());
+        ui.add(egui::Label::new(RichText::new(tr("Its name, its presets and whether the AI Gen panel offers it stay. Cancel in Preferences undoes it.")).color(t.text_dim)).wrap());
         ui.add_space(12.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -5090,6 +5096,7 @@ pub mod fill;
 pub(crate) mod folders;
 pub(crate) mod loras;
 pub(crate) mod prompt_undo;
+mod presets;
 mod refs;
 pub mod regions;
 pub mod remove_bg;
