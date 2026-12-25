@@ -125,9 +125,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
 /// The edits Apply or OK made, as the `values` of `prefs.set` and the paths `prefs.reset` takes.
 type Edits = (Value, Vec<String>);
 
-/// What OK answers with: the edits the window made that no pass has handed on yet, and the range alert of a value
-/// clamped in the pass that closed it (Enter in a field is also the window's OK).
-pub(crate) struct PrefsAnswer(Vec<Edits>, Option<RangeNotice>);
+/// What OK answers with: the edits the window made that no pass has handed on yet, the range alert of a value
+/// clamped in the pass that closed it (Enter in a field is also the window's OK), and the Generative AI page's state,
+/// whose typed API keys `take` stores: the host has let go of the window by the time it reads the answer (#38).
+pub(crate) struct PrefsAnswer(Vec<Edits>, Option<RangeNotice>, GenerativeAiFields);
 
 /// The open Preferences window, a dialog on the framework's host under the key `preferences`.
 pub(crate) struct PrefsDialog {
@@ -150,6 +151,9 @@ pub(crate) struct PrefsDialog {
     range_alert: Option<RangeNotice>,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
+    /// Apply ran in the window since `take` last looked: the API keys typed on the Generative AI page are stored too,
+    /// though they make no edit of their own.
+    applied: bool,
 }
 
 impl PrefsDialog {
@@ -237,8 +241,9 @@ impl StackDialog for PrefsDialog {
             self.range_alert = Some(notice);
         }
         self.file_edits();
+        self.applied |= out.applied;
         out.closed.map(|closed| match closed {
-            Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take())),
+            Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take(), Arc::clone(&self.custom.ai))),
             _ => DialogResult::Cancel,
         })
     }
@@ -250,7 +255,7 @@ impl StackDialog for PrefsDialog {
     fn confirm(&mut self, ctx: &egui::Context) -> Option<PrefsAnswer> {
         self.apply().ok()?;
         ctx.request_repaint();
-        Some(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take()))
+        Some(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take(), Arc::clone(&self.custom.ai)))
     }
 
     fn json_fields(&self) -> Option<Value> {
@@ -395,7 +400,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     crate::ai_gen_ui::prefs_opened(app, &mut custom.ai.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
-    let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new() };
+    let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new(), applied: false };
     app.framework.dialogs.open(dialog);
 }
 
@@ -523,14 +528,16 @@ fn generative_ai_tick(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    // The Generative AI page's state, read before an answer takes the window away.
-    let ai_fields = app.framework.dialogs.get::<PrefsDialog>().map(|d| Arc::clone(&d.custom.ai));
-    let (mut batches, mut range_alert, ok) = match app.framework.dialogs.take::<PrefsDialog>() {
-        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert, true),
-        _ => (Vec::new(), None, false),
+    // The Generative AI page's state comes with OK's answer; while the window stays open (Apply), from the window.
+    let (mut batches, mut range_alert, mut ai_fields, ok) = match app.framework.dialogs.take::<PrefsDialog>() {
+        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert, ai))) => (edits, range_alert, Some(ai), true),
+        _ => (Vec::new(), None, None, false),
     };
     let mut picked = None;
+    let mut applied = false;
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
+        ai_fields = ai_fields.or_else(|| Some(Arc::clone(&dialog.custom.ai)));
+        applied = std::mem::take(&mut dialog.applied);
         batches.append(&mut dialog.edits);
         picked = dialog.pick.take();
         range_alert = dialog.range_alert.take().or(range_alert);
@@ -560,11 +567,15 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // Apply or OK: the API keys typed on the Generative AI page are saved too (they never go into the
     // preferences, so they make no edit of their own).
-    let confirmed = ok || !batches.is_empty();
+    let confirmed = ok || applied || !batches.is_empty();
     let mut result = write_all(app, batches).map(|_| ());
     if confirmed && result.is_ok() && let Some(fields) = ai_fields {
-        let fields = fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        result = crate::ai_gen_ui::prefs_confirmed(app, &fields);
+        let held = fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        result = crate::ai_gen_ui::prefs_confirmed(app, &held);
+        // Stored with the window still open: the page holds that there is a key, never the key.
+        if result.is_ok() && !ok {
+            crate::ai_gen_ui::prefs_opened(app, &mut fields.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        }
     }
     if let Err(error) = result {
         match app.framework.dialogs.get_mut::<PrefsDialog>() {

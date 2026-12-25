@@ -250,6 +250,12 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     fn nested_open(&self) -> bool {
         self.picker_open
     }
+
+    /// An API key typed (or a saved one ticked for removal) on the Generative AI page is a change Apply stores, though
+    /// it is kept apart from the preferences (#38).
+    fn differs(&self) -> bool {
+        crate::ai_gen_ui::keys_pending(&self.ai.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
 }
 
 /// Preferences › Type's note about the text engine (#17392): an info glyph and a sentence in the Text Engine group, with

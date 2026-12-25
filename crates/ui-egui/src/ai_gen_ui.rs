@@ -4994,10 +4994,7 @@ fn add_detected(f: &mut Map<String, Value>, folders: &Value) -> (usize, usize, u
 pub fn prefs_confirmed(app: &mut PhotocraftApp, f: &Map<String, Value>) -> Result<(), String> {
     let Some(keys) = f.get(KEYS).and_then(Value::as_object) else { return Ok(()) };
     let mut changed = false;
-    // The image providers' keys, then the ones only prompt enhancement uses.
-    let names = Provider::ALL.into_iter().filter(|p| !p.is_local()).map(Provider::key);
-    let names = names.chain(TextProvider::ALL.into_iter().filter(|p| p.image_provider().is_none()).map(TextProvider::key));
-    for name in names {
+    for name in key_names() {
         let typed = text_of(keys, name);
         let remove = keys.get(&format!("{name}Remove")).and_then(Value::as_bool).unwrap_or(false);
         if !typed.trim().is_empty() {
@@ -5012,6 +5009,21 @@ pub fn prefs_confirmed(app: &mut PhotocraftApp, f: &Map<String, Value>) -> Resul
         save(&app.session.ai.keys_json())?;
     }
     Ok(())
+}
+
+/// The names of the keys the API Keys page holds: the image providers', then the ones only prompt
+/// enhancement uses.
+fn key_names() -> impl Iterator<Item = &'static str> {
+    let names = Provider::ALL.into_iter().filter(|p| !p.is_local()).map(Provider::key);
+    names.chain(TextProvider::ALL.into_iter().filter(|p| p.image_provider().is_none()).map(TextProvider::key))
+}
+
+/// Whether the page holds a key change that OK or Apply would store: a key typed, or a saved one
+/// ticked for removal. The preferences window then offers Apply, though no preference changed.
+pub fn keys_pending(f: &Map<String, Value>) -> bool {
+    let Some(keys) = f.get(KEYS).and_then(Value::as_object) else { return false };
+    let flag = |name: String| keys.get(&name).and_then(Value::as_bool).unwrap_or(false);
+    key_names().any(|name| !text_of(keys, name).trim().is_empty() || (flag(format!("{name}Remove")) && flag(format!("{name}Saved"))))
 }
 
 /// At launch: restore the API keys the app saved.
@@ -5105,3 +5117,5 @@ mod styles;
 pub mod upscale;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod api_keys_window_tests;
