@@ -51,6 +51,7 @@ fn menu(spec: &str) -> Vec<Option<String>> {
 fn with_a_selection_the_menu_lists_the_reference_rows() {
     let mut h = harness(pixel_layer(&[("select.rect", json!({"x": 4, "y": 4, "width": 24, "height": 24}))]));
     let entries = right_click_entries(&mut h);
+    // LayerShop: without AI Fill… (`upstream_ai`).
     assert_eq!(
         shown(&entries),
         menu(

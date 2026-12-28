@@ -41,8 +41,8 @@
     <?include $(sys.SOURCEFILEDIR)layershop-upgrade.wxi?>
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <!-- MSI caches this icon using its Id as the filename. Advertised shortcuts to an
-         .exe need an .exe icon identifier (ICE50), even when the source is an ICO. -->
+    <!-- The Add/Remove Programs icon. MSI caches it under %WINDIR%\Installer\{ProductCode}, using
+         its Id as the filename, so no shortcut takes its icon from here (see StartMenuShortcut). -->
     <Icon Id="LayerShopIcon.exe" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="LayerShopIcon.exe" />
     <Property Id="ARPURLINFOABOUT" Value="https://layershop.aardvarkstudios.net" />
@@ -75,7 +75,7 @@
     <StandardDirectory Id="DesktopFolder">
       <Component Id="DesktopShortcut" Guid="7E62276F-3DB4-4A22-BE8E-B53A0171DCC5" Condition="INSTALLDESKTOPSHORTCUT">
         <Shortcut Id="DesktopShortcut" Name="$(var.ProductName)" Description="$(var.ProductName) image editor"
-            Target="[#PhotocraftExe]" WorkingDirectory="INSTALLFOLDER" Icon="LayerShopIcon.exe" IconIndex="0" />
+            Target="[#PhotocraftExe]" WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\$(var.ProductName)" Name="DesktopShortcut" Value="1" Type="integer" KeyPath="yes" />
       </Component>
     </StandardDirectory>
@@ -173,9 +173,13 @@
     <ComponentGroup Id="PhotocraftFiles" Directory="INSTALLFOLDER">
       <Component Id="PhotocraftApp" Guid="FC4EF24B-D5EE-44DA-B7BA-DB877D6426AE">
         <File Id="PhotocraftExe" Name="layershop.exe" Source="$(var.BinDir)\photocraft.exe" KeyPath="yes">
+          <!-- A plain shortcut to layershop.exe, with the icon embedded in the exe (apps/photocraft/build.rs).
+               An advertised shortcut names the package by its ProductCode and takes its icon from
+               %WINDIR%\Installer\{ProductCode}. Every update is a major upgrade with a new ProductCode,
+               so a copy of it on the desktop or taskbar stopped opening after an update ("The parameter
+               is incorrect"). The exe's path stays the same across updates, so a copy keeps working. -->
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="$(var.ProductName)"
-              Description="$(var.ProductName) image editor" WorkingDirectory="INSTALLFOLDER" Advertise="yes"
-              Icon="LayerShopIcon.exe" IconIndex="0" />
+              Description="$(var.ProductName) image editor" WorkingDirectory="INSTALLFOLDER" Advertise="no" />
         </File>
 
         <ProgId Id="LayerShop.Document" Description="$(var.ProductName) Document" Icon="PhotocraftExe" IconIndex="0" />

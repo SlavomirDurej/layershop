@@ -74,6 +74,7 @@ fn inside_a_selection_the_selection_menu_greys_the_reference_rows() {
     let (mut app, ctx) = app();
     select(&mut app);
     right_click(&mut app, 20.0, 20.0);
+    // The two wait for a filter (LayerShop has no AI Fill… row, `upstream_ai`).
     assert_eq!(greyed(&mut app, &ctx), sorted(&["Last Filter", "Fade…"]));
 }
 

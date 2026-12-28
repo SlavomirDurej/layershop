@@ -977,6 +977,13 @@ pub fn generate(app: &mut PhotocraftApp) -> Result<Value, String> {
     Ok(result)
 }
 
+/// A background job that finished: [`finished`] when it is the panel's `ai.generate`.
+pub(crate) fn landed(app: &mut PhotocraftApp, command: &str, result: &Value) {
+    if command == "ai.generate" {
+        finished(app, result);
+    }
+}
+
 /// A generation ended with `result` (`ai.generate`'s): remember what it cost, and its seed.
 pub fn finished(app: &mut PhotocraftApp, result: &Value) {
     app.ui.ai_gen.last_cost = result.get("cost").and_then(Value::as_f64).filter(|c| c.is_finite() && *c >= 0.0);

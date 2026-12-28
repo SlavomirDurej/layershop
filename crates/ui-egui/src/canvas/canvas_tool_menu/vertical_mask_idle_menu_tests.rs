@@ -79,6 +79,26 @@ fn with_a_selection_the_right_click_opens_the_measured_selection_menu() {
     }
 }
 
+/// #17084: AI Fill… sits between Content-Aware Fill… and Delete and Fill Selection, here and in the
+/// Content-Aware Move tool's menu outside its selection. LayerShop leaves the row out (`upstream_ai`):
+/// Content-Aware Fill… is followed by Delete and Fill Selection.
+#[test]
+fn the_selection_menu_lists_ai_fill_after_content_aware_fill() {
+    for tool in [Tool::VerticalTypeMask, Tool::ContentAwareMove] {
+        let (mut app, _ctx) = selected_mask_app(tool);
+        right_click(&mut app, OFF_TEXT.0, OFF_TEXT.1);
+        let menu = open_menu(&app);
+        let ids: Vec<&str> = rows(&menu).iter().flatten().map(|(_, id)| *id).collect();
+        // LayerShop: no AI Fill… row (`upstream_ai`), so Content-Aware Fill… is followed by what
+        // follows AI Fill… upstream.
+        assert!(!ids.contains(&"edit.generativeFill"), "{tool:?}: LayerShop leaves out AI Fill in {ids:?}");
+        let at = ids.iter().position(|id| *id == "edit.contentAwareFill").unwrap_or_else(|| panic!("{tool:?}: no Content-Aware Fill row in {ids:?}"));
+        if tool == Tool::VerticalTypeMask {
+            assert_eq!(ids[at + 1], "edit.deleteAndFillSelection", "directly before Delete and Fill Selection");
+        }
+    }
+}
+
 #[test]
 fn the_selection_menu_is_the_table_the_measured_tools_share() {
     // The rows are the shared measured table, not the marquee's own menu: row for row the Type

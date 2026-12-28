@@ -5,7 +5,8 @@
 //! would give one job two buttons, and upstream's do less, so every upstream AI entry point is
 //! named here once:
 //!
-//! - [`HIDDEN`]: out of the menu bar, the layer row menu and the Layers panel menu.
+//! - [`HIDDEN`]: out of the menu bar, the layer row menu, the Layers panel menu and the canvas
+//!   selection menus (their tables leave the rows out).
 //! - [`REROUTED`]: its buttons and menu items open the LayerShop tab that does the job.
 //! - [`KEPT`]: names AI or generation but is not an image model, so it stays as upstream has it.
 //!
@@ -23,7 +24,13 @@ use photocraft_engine::layer_menu_cmds::blend_into_scene;
 pub const HIDDEN: &[&str] = &[
     // Layer › AI Blend into Scene: needs upstream's AI service, which LayerShop does not set up.
     blend_into_scene::ID,
+    // Edit › AI Fill… and the selection menus' row: a placeholder, greyed until upstream has the
+    // command. LayerShop fills with a model from Edit › Fill › Contents › AI Gen.
+    AI_FILL,
 ];
+
+/// Upstream's Edit › AI Fill… (`edit.generativeFill`), which has a menu row but no command yet.
+const AI_FILL: &str = "edit.generativeFill";
 
 /// Upstream commands whose buttons and menu items open a LayerShop tab instead, as (upstream id,
 /// LayerShop id).
@@ -39,6 +46,10 @@ pub const KEPT: &[&str] = &[
     "edit.preferences.integrations",
     // A PSD made in PhotoCraft keeps its generative layers' variations; this shows another one.
     photocraft_engine::generative_cmds::SELECT_VARIATION,
+    // Window › Agent: the person's own command-line agent (Claude Code, Codex, OpenCode) driving the
+    // app through its MCP tools, as an outside agent does after AI Integrations lets it in. Not an
+    // image model, and only offered with the ArtCraft suite's AI-MCP flag.
+    "window.panel.agent",
 ];
 
 /// Whether `id` is an upstream AI command LayerShop leaves out of its menus.
@@ -88,10 +99,10 @@ mod tests {
             || crate::ai_setup_ui::handles(id)
     }
 
-    /// A label that offers AI: the word "AI", generation (not File › Generate's image assets,
+    /// A label that offers AI: the word "AI" or "Agent", generation (not File › Generate's image assets,
     /// which are slices), or upstream's Remove Background.
     fn offers_ai(label: &str) -> bool {
-        label.split(|c: char| !c.is_alphanumeric()).any(|word| word == "AI")
+        label.split(|c: char| !c.is_alphanumeric()).any(|word| word == "AI" || word == "Agent")
             || label.contains("Generative")
             || label.to_lowercase().contains("remove background")
     }
@@ -135,7 +146,9 @@ mod tests {
     #[test]
     fn hidden_commands_leave_the_menu_bar_the_row_menu_and_the_layers_panel_menu() {
         let app = small_layer();
-        assert!(HIDDEN.iter().all(|id| crate::menus::is_enabled(&app, id)), "upstream offers them for this layer");
+        // Those with an engine command are live for this layer (AI Fill has none yet: its rows are greyed).
+        let mut commands = HIDDEN.iter().filter(|id| photocraft_engine::commands::find(id).is_some());
+        assert!(commands.clone().count() > 0 && commands.all(|id| crate::menus::is_enabled(&app, id)), "upstream offers them for this layer");
         let bar: Vec<String> = crate::menus::menu_rows(&app).into_iter().map(|r| r.command.id).collect();
         assert!(!bar.iter().any(|id| hidden(id)), "{bar:?}");
         let layer = app.session.active().unwrap().active_layer.unwrap();
@@ -144,6 +157,16 @@ mod tests {
         let panel = crate::panel_docking::customized_rows(&app, "layers");
         let listed = |row: &craft::ui::menu::PanelRow| matches!(row, craft::ui::menu::PanelRow::Command(c) | craft::ui::menu::PanelRow::Shortcut(c, _) if hidden(&c.id));
         assert!(!panel.iter().any(listed));
+    }
+
+    /// The canvas selection menus list Content-Aware Fill… but not upstream's greyed AI Fill….
+    #[test]
+    fn hidden_commands_leave_the_canvas_selection_menus() {
+        use crate::canvas_tool_menu::{MEASURED_SELECTION_MENU, SELECTION_MENU};
+        for menu in [SELECTION_MENU, MEASURED_SELECTION_MENU] {
+            let ids: Vec<&str> = menu.iter().flatten().map(|(_, id)| *id).collect();
+            assert!(ids.contains(&"edit.contentAwareFill") && !ids.iter().any(|id| hidden(id)), "{ids:?}");
+        }
     }
 
     #[test]
