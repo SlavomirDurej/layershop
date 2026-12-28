@@ -119,8 +119,9 @@ const LEAST: f32 = 50.0;
 // Layers wants room for about ten rows at 900 points (#147).
 const COLOR_HEIGHTS: DockHeights = DockHeights::new(160.0).compact(100.0).fill(LEAST);
 // LayerShop: taller than upstream's 220 / 130, since the group holds the AI Gen panel, whose Generate button sits
-// under the prompt and the task's rows.
-const PROPERTIES_HEIGHTS: DockHeights = DockHeights::new(420.0).compact(220.0).fill(LEAST);
+// under the prompt and the task's rows. In short windows it gives way to 190: at 220, a window 600 points tall left
+// the Layers group only its least height, less than its header and footer, and the footer covered Lock all.
+const PROPERTIES_HEIGHTS: DockHeights = DockHeights::new(420.0).compact(190.0).fill(LEAST);
 const CHARACTER_HEIGHTS: DockHeights = DockHeights::new(240.0).compact(130.0).fill(LEAST);
 const NAVIGATOR_HEIGHTS: DockHeights = DockHeights::new(180.0).compact(110.0).fill(LEAST);
 const HISTORY_HEIGHTS: DockHeights = DockHeights::new(170.0).compact(100.0).fill(LEAST);
