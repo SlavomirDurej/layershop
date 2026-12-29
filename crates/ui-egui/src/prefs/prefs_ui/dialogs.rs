@@ -389,7 +389,9 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let doc = doc.pages(preference_pages()).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
-    let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE).custom_page(super::fields::GENERATIVE_AI_PAGE);
+    // Generative AI offers no Reset Section: it would wipe the user's model list and every model's settings, and its
+    // tabs (Support among them) have nothing a section reset means.
+    let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE).custom_page(super::fields::GENERATIVE_AI_PAGE).unresettable(super::fields::GENERATIVE_AI_PAGE);
     let mut doc = doc;
     let host = Arc::clone(app.framework.host());
     doc.relabel(&host);
