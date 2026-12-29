@@ -275,7 +275,7 @@ fn document(jpeg: &[u8], prefs: &Preferences, h: u32) -> Result<(Document, u64)>
     s.add_document(open(jpeg)?, None);
     s.execute("layer.duplicate", json!({}))?;
     let photo = s.active().and_then(|st| st.active_layer).map(|l| l.0).ok_or(EngineError::NoDocument)?;
-    s.execute("type.create", json!({"x": h / 8, "y": h / 4, "text": "PhotoCraft", "size": (h / 12).max(12)}))?;
+    s.execute("type.create", json!({"x": h / 8, "y": h / 4, "text": "LayerShop", "size": (h / 12).max(12)}))?;
     s.execute("layer.newAdjustmentLayer.levels", json!({"inBlack": 8, "inWhite": 245, "gamma": 1.05}))?;
     let state = s.active().ok_or(EngineError::NoDocument)?;
     Ok(((*state.doc).clone(), photo))

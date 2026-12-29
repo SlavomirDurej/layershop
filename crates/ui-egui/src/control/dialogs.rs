@@ -54,11 +54,10 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
 
 fn open_about(app: &mut PhotocraftApp, _ctx: &egui::Context, p: &Value) -> Result<DialogId, String> {
     use craft::ui::patterns::form_dialogs::AboutTab;
+    // LayerShop's About is one page: upstream's Contributors and Models tabs are not shown.
     let tab = match p.get("tab").and_then(Value::as_str) {
         None | Some("about") => AboutTab::About,
-        Some("contributors") => AboutTab::Contributors,
-        Some("models") => AboutTab::Models,
-        Some(other) => return Err(format!("unknown About tab `{other}` (about, contributors, models)")),
+        Some(other) => return Err(format!("unknown About tab `{other}`: LayerShop's About has one page, `about`")),
     };
     Ok(crate::credits::open_about(app, tab))
 }

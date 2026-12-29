@@ -68,7 +68,7 @@ pub fn environment(session: &CoreSession) -> Value {
 /// The whole report for `environment` and the finished `sections` (each `(key, value)`), scrubbed.
 pub fn assemble(environment: Value, sections: Vec<(&str, Value)>) -> Value {
     let mut report = json!({
-        "report": "PhotoCraft performance report",
+        "report": "LayerShop performance report",
         "schema": SCHEMA,
         "privacy": "Contains no file, document, layer or preset names, no paths and no user or computer name.",
         "environment": environment,

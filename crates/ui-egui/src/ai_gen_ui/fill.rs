@@ -108,6 +108,27 @@ pub fn run(app: &mut PhotocraftApp, typed: &str) -> Result<Value, String> {
     Ok(result)
 }
 
+/// What upstream's Edit › Content-Aware Fill opens instead (`upstream_ai`): the panel on Edit ›
+/// Change, ready to fill the selection with a model.
+pub const MENU: &str = "window.panel.aiGen.fill";
+
+/// [`MENU`]: show the panel on Edit › Change with the Generative Fill model chosen and a prompt
+/// that takes out what is selected and continues its surroundings. Nothing runs until Generate.
+/// While a generation runs the panel shows that one, so only the panel is shown.
+pub fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let model = model(app).map(|m| m.id);
+    if super::running(app).is_none() {
+        let st = &mut app.ui.ai_gen;
+        (st.mode, st.task) = (super::Mode::Edit, super::EditTask::Change);
+        if let Some(id) = &model {
+            st.edit_model.clone_from(id);
+        }
+        super::prompt_undo::replacing(app, |app| app.ui.ai_gen.prompt = photocraft_aigen::fill::DEFAULT_EMPTY_PROMPT.to_string());
+    }
+    crate::panel_docking::show_panel(app, super::ID, Some(true))?;
+    Ok(json!({"task": "change", "model": model}))
+}
+
 /// Open Preferences on Generative AI › Generative Fill.
 pub fn open_settings(app: &mut PhotocraftApp) {
     super::open_generative_ai(app, |f| {

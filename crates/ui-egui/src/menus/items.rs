@@ -642,8 +642,8 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = label;
     }
-    // LayerShop: upstream AI commands it leaves out (`upstream_ai`).
-    rows.retain(|r| !crate::upstream_ai::hidden(&r.command.id));
+    // LayerShop: upstream AI commands it leaves out (`upstream_ai`), and the Help links to ArtCraft.
+    rows.retain(|r| !crate::upstream_ai::hidden(&r.command.id) && !crate::links::HIDDEN_HELP.contains(&r.command.id.as_str()));
     // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
     let show_all = |path: &[String]| {
         let at: Vec<&str> = path.iter().map(String::as_str).collect();

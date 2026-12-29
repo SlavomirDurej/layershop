@@ -73,9 +73,9 @@ impl Target {
 #[serde(rename_all = "camelCase")]
 pub enum Grow {
     /// The canvas and every layer, as Image Size makes them.
-    #[default]
     Image,
-    /// The layer alone, on the same canvas.
+    /// The layer alone, on the same canvas: the default.
+    #[default]
     Layer,
     /// The layer alone, onto a box dragged on the canvas.
     Free,

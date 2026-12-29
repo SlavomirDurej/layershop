@@ -412,7 +412,7 @@ fn tr(s: &str) -> &str {
 /// Menu ids handled here (live menu items): the panel's own commands. Window › AI Gen itself
 /// ([`PANEL`]) is the panel registry's (`panels::registry`, the `aiGen` panel).
 pub fn handles(id: &str) -> bool {
-    matches!(id, LOAD_PROMPT | BATCH_MENU) || id == enhance::ENHANCE_MENU || id == enhance::RESTORE_MENU || id == styles::STYLE_MENU || id == upscale::MENU || id == split::MENU || id == remove_bg::MENU
+    matches!(id, LOAD_PROMPT | BATCH_MENU) || id == enhance::ENHANCE_MENU || id == enhance::RESTORE_MENU || id == styles::STYLE_MENU || id == upscale::MENU || id == split::MENU || id == remove_bg::MENU || id == fill::MENU
 }
 
 /// Whether the panel shows: in front in its group, or open in a flyout.
@@ -437,6 +437,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     }
     if id == remove_bg::MENU {
         return Some(remove_bg::open(app));
+    }
+    if id == fill::MENU {
+        return Some(fill::open(app));
     }
     if id == enhance::RESTORE_MENU {
         return Some(Ok(json!({"restored": enhance::restore(app)})));
