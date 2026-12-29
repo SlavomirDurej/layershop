@@ -54,7 +54,20 @@
         <Directory Id="VCRUNTIMEFOLDER" Name="vc-runtime" />
       </Directory>
     </StandardDirectory>
-    <StandardDirectory Id="ProgramMenuFolder" />
+    <!-- The Start Menu shortcut: a plain shortcut to layershop.exe, with the icon embedded in the exe
+         (apps/photocraft/build.rs). An advertised shortcut names the package by its ProductCode and
+         takes its icon from %WINDIR%\Installer\{ProductCode}. Every update is a major upgrade with a
+         new ProductCode, so a copy of it on the desktop or taskbar stopped opening after an update
+         ("The parameter is incorrect"). The exe's path stays the same across updates, so a copy keeps
+         working. A non-advertised shortcut needs a component of its own with a per-user key path
+         (ICE43, ICE57), as the desktop shortcut has. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="0EC32F90-5D5B-4F68-8E67-E9034ECB2981">
+        <Shortcut Id="StartMenuShortcut" Name="$(var.ProductName)" Description="$(var.ProductName) image editor"
+            Target="[#PhotocraftExe]" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\$(var.ProductName)" Name="StartMenuShortcut" Value="1" Type="integer" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
 
     <Feature Id="Main" Title="$(var.ProductName)" Level="1">
       <?if $(var.HasCraftFontLicences) = 1 ?>
@@ -64,6 +77,7 @@
 <?if $(sys.BUILDARCH) = x64 ?>
       <ComponentGroupRef Id="VcRuntimeFiles" />
 <?endif?>
+      <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
     </Feature>
 
@@ -172,15 +186,7 @@
     <?endif?>
     <ComponentGroup Id="PhotocraftFiles" Directory="INSTALLFOLDER">
       <Component Id="PhotocraftApp" Guid="FC4EF24B-D5EE-44DA-B7BA-DB877D6426AE">
-        <File Id="PhotocraftExe" Name="layershop.exe" Source="$(var.BinDir)\photocraft.exe" KeyPath="yes">
-          <!-- A plain shortcut to layershop.exe, with the icon embedded in the exe (apps/photocraft/build.rs).
-               An advertised shortcut names the package by its ProductCode and takes its icon from
-               %WINDIR%\Installer\{ProductCode}. Every update is a major upgrade with a new ProductCode,
-               so a copy of it on the desktop or taskbar stopped opening after an update ("The parameter
-               is incorrect"). The exe's path stays the same across updates, so a copy keeps working. -->
-          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="$(var.ProductName)"
-              Description="$(var.ProductName) image editor" WorkingDirectory="INSTALLFOLDER" Advertise="no" />
-        </File>
+        <File Id="PhotocraftExe" Name="layershop.exe" Source="$(var.BinDir)\photocraft.exe" KeyPath="yes" />
 
         <ProgId Id="LayerShop.Document" Description="$(var.ProductName) Document" Icon="PhotocraftExe" IconIndex="0" />
         <RegistryValue Root="HKLM" Key="Software\Classes\LayerShop.Document\shell\open\command" Value="&quot;[#PhotocraftExe]&quot; &quot;%1&quot;" Type="string" />
