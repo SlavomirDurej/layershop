@@ -3,7 +3,10 @@
 //! contributors/contributors.json; nothing is read at run time. The framework's `AboutDialog` draws them.
 
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{AboutInfo, AboutLink, AboutTab, Contributor as CreditedPerson, Credits, HostedAbout, HostedReport, ModelCredit};
+use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::patterns::form_dialogs::{
+    AboutInfo, AboutLink, AboutPages, AboutTab, Contributor as CreditedPerson, Credits, HostedAbout, HostedReport, ModelCredit,
+};
 
 use crate::PhotocraftApp;
 
@@ -87,7 +90,6 @@ fn about_info_for(identity: crate::os_window::LaunchIdentity, version: String, c
     let mut links = vec![
         AboutLink::new(tl!("PhotoCraft website"), crate::links::APP_PAGE),
         AboutLink::new(tl!("GitHub"), crate::links::GITHUB),
-        AboutLink::new(tl!("ArtCraft"), crate::links::ARTCRAFT_WEBSITE),
     ];
     if nightly {
         // Opens only after a user click. No diagnostics, paths or documents are sent automatically.
@@ -108,9 +110,12 @@ fn nightly_about_version(version: &str, commit: Option<&str>) -> String {
     format!("{version}\nCommit: {}", commit.filter(|value| !value.is_empty()).unwrap_or("unavailable"))
 }
 
-/// Opens the About dialog on `tab`.
+/// Opens the About dialog on `tab`. LayerShop is a program of its own, so its About is the one page, with OK:
+/// upstream's Contributors and Models tabs (PhotoCraft's contributors and the AI models that wrote its code) are
+/// not shown.
 pub fn open_about(app: &mut PhotocraftApp, tab: AboutTab) -> DialogId {
-    let dialog = HostedAbout::new(about_info(app), credits()).tab(tab);
+    let ok = FooterButton::new(tl!("OK").to_string(), DialogRole::Accept);
+    let dialog = HostedAbout::new(about_info(app), credits()).tab(tab).pages(AboutPages::Single).action(ok);
     app.framework.dialogs.open(dialog)
 }
 
@@ -126,6 +131,10 @@ pub fn open_system_info(app: &mut PhotocraftApp) -> DialogId {
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(url) = app.framework.dialogs.get_mut::<HostedAbout>().and_then(HostedAbout::take_link) {
         crate::links::open(app, ctx, &url);
+    }
+    // The single page's OK is the dialog's own button (`open_about`), which leaves it open: close it here.
+    if app.framework.dialogs.get_mut::<HostedAbout>().is_some_and(HostedAbout::take_action) {
+        app.framework.dialogs.cancel::<HostedAbout>(ctx);
     }
     // Issue reports take the English lines whatever the interface language, as the Copy button always has.
     if app.framework.dialogs.get_mut::<HostedReport>().and_then(HostedReport::take_copied).is_some() {
@@ -146,7 +155,7 @@ mod nightly_about_tests {
         assert_eq!(info.version, expected.version);
         assert_eq!(
             info.links.iter().map(|link| link.url.as_str()).collect::<Vec<_>>(),
-            [crate::links::APP_PAGE, crate::links::GITHUB, crate::links::ARTCRAFT_WEBSITE]
+            [crate::links::APP_PAGE, crate::links::GITHUB]
         );
         // LayerShop shows no Discord button (`links::COMMUNITY_BUTTON`).
         assert_eq!(info.community.is_some(), crate::links::COMMUNITY_BUTTON);
@@ -160,7 +169,7 @@ mod nightly_about_tests {
         let expected = AboutInfo::new("LayerShop Nightly", "", nightly_about_version(version, Some(commit)));
         assert_eq!(info.app_name, expected.app_name);
         assert_eq!(info.version, expected.version);
-        assert_eq!(info.links.len(), 4);
+        assert_eq!(info.links.len(), 3);
         assert_eq!(info.links.last().unwrap().url, crate::links::ISSUES);
         // LayerShop shows no Discord button (`links::COMMUNITY_BUTTON`).
         assert_eq!(info.community.is_some(), crate::links::COMMUNITY_BUTTON);

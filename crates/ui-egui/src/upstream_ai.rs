@@ -38,6 +38,10 @@ pub const REROUTED: &[(&str, &str)] = &[
     // Remove Background (the floating task bar, Properties › Quick Actions): upstream's cut-out
     // without a model. AI Gen › Edit › Remove BG cuts out with one.
     ("layer.removeBackground", crate::ai_gen_ui::remove_bg::MENU),
+    // Edit › Content-Aware Fill… (and the canvas selection menus' row): upstream's patch-based
+    // fill, which leaves visible seams on most photos. AI Gen › Edit › Change fills the selection
+    // with the Generative Fill model and a prompt to continue its surroundings.
+    ("edit.contentAwareFill", crate::ai_gen_ui::fill::MENU),
 ];
 
 /// Upstream ids that name AI or generation and stay as upstream has them.

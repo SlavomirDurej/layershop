@@ -1,9 +1,9 @@
 //! Community and project links: the Help menu, the About dialog, the start screen and the title
 //! bar all open these.
 //!
-//! This fork ships as LayerShop (see [`crate::brand`]), so the product's own links (website, source,
-//! issues) are LayerShop's. Upstream's community links stay in the Help menu, where their labels
-//! say whose they are ("Join the ArtCraft Discord…"); the unlabelled community buttons are off
+//! This fork ships as LayerShop (see [`crate::brand`]), a program of its own, so the product's own
+//! links (website, source, issues) are LayerShop's. Upstream's community links (ArtCraft's Discord
+//! and website) are left out of the Help menu ([`HIDDEN_HELP`]) and the community buttons are off
 //! ([`COMMUNITY_BUTTON`]).
 
 use serde_json::{Value, json};
@@ -26,9 +26,12 @@ pub const GITHUB: &str = "https://github.com/SlavomirDurej/layershop";
 pub const ISSUES: &str = "https://github.com/SlavomirDurej/layershop/issues";
 
 /// Show the "Join us on Discord" buttons (start screen, About)? They open upstream's server, and
-/// "us" under this fork's name would say it is LayerShop's. Off here; Help › Join the ArtCraft
-/// Discord… still opens it, under a label that says whose it is.
+/// "us" under this fork's name would say it is LayerShop's. Off here.
 pub const COMMUNITY_BUTTON: bool = false;
+
+/// Upstream's Help-menu links to ArtCraft (its Discord and its website), which LayerShop leaves out
+/// of its menus. The commands stay, so a recorded action or an agent that names one still opens it.
+pub const HIDDEN_HELP: &[&str] = &["help.discord", "help.artcraftWebsite"];
 /// The user guide page about painting on a Smart Object (`docs/user/guides/paint-on-a-smart-object.md`), which the
 /// Classic gradient's Smart Object alert (#12584) and the painting tools' rasterize question (#28508) open with Learn More.
 pub const SMART_OBJECT_HELP: &str = "https://getartcraft.com/docs/photocraft/guides/paint-on-a-smart-object";
