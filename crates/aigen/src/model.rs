@@ -1324,6 +1324,9 @@ pub struct Settings {
     /// Start ComfyUI when a local model is used and no server answers at `comfy_url` (and stop it
     /// again when the app quits). A server that is already running is used as it is.
     pub comfy_autostart: bool,
+    /// Also start it when the app starts (with [`Self::comfy_autostart`] on), in the background,
+    /// so it is ready by the first local generation instead of starting then.
+    pub comfy_start_with_app: bool,
     /// How to start it (see [`crate::launch`]).
     pub comfy_launch: crate::launch::Launch,
     /// The user sets up local AI themselves (their own ComfyUI, their own models): the app
@@ -1361,6 +1364,7 @@ impl Settings {
         Self {
             comfy_url: "http://127.0.0.1:8188".into(),
             comfy_autostart: false,
+            comfy_start_with_app: false,
             comfy_launch: Default::default(),
             setup_manual: false,
             timeout_seconds: 600,

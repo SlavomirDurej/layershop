@@ -998,6 +998,8 @@ fn main() -> eframe::Result {
             // CPU rendering after a failed GPU start is temporary. Only the
             // recovery-dialog choice may persist it (#3483).
             let remember = gpu_startup::backend_to_remember(&plan);
+            // Not while the Local AI setup was asked for: it installs or repairs the engine.
+            let start_comfy = !setup_ai;
             app.on_started(move |app| {
                 shown_in_hook.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Some(s) = started_sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
@@ -1008,6 +1010,11 @@ fn main() -> eframe::Result {
                     && let Err(e) = app.run("prefs.set", serde_json::json!({"path": "performance.gpuBackend", "value": b.name()}))
                 {
                     log::warn!("couldn't remember GPU backend {}: {e}", b.name());
+                }
+                // Preferences › Generative AI › Engine: ComfyUI started with the app, in the
+                // background once the window is up, so a local model doesn't wait for it later.
+                if start_comfy {
+                    photocraft_ui_egui::ai_gen_ui::start_engine_at_launch(app);
                 }
             });
             // Agents in the open window. Behind the suite's AI-MCP flag the ArtCraft Launcher's

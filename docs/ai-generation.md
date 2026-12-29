@@ -1044,6 +1044,12 @@ running**. Then you don't open ComfyUI yourself: the first local generation star
 (the panel shows "Starting ComfyUI…", typically half a minute), later ones reuse it, and it is
 stopped when PhotoCraft quits.
 
+Under it, **Also start it when PhotoCraft starts, so it is ready sooner** starts ComfyUI in the
+background as soon as the window is up, with "Start ComfyUI" and a progress bar in the status bar
+(Cancel stops it), so the first local generation doesn't wait for it. The status bar says
+"ComfyUI is ready" when it answers; a start that fails is reported like any other job. It needs
+the box above, launch settings on this computer, and does nothing when a ComfyUI already answers.
+
 - **A ComfyUI that is already running is used as it is.** PhotoCraft first asks the address; if a
   ComfyUI answers (ComfyUI Desktop, a terminal), nothing is started, and nothing is stopped later:
   it is yours. Only a server PhotoCraft started is ever stopped (on quit, or with **Stop Server**).
@@ -1799,7 +1805,7 @@ Everything is a command (`photocraft-cli commands | grep '^ai\.'`):
 | `ai.generate {"prompt", "regions": true or [...], …}` | a text to image laid out in the document's regions (or those given), with a model trained on boxes; `modelPrompt` in the result is the layout sent |
 | `ai.generate {"prompt", "loras": [{"lora", "strength"?}, …], …}` | stack up to five LoRAs on a local model: `lora` is one of the model's (by file or name, see `ai.models`) or a file of the server's `models/loras`; `strength` −10 to 10, unasked the one its settings start it at, else 1. Their trigger words are added to `modelPrompt`. Refused for a model that takes none |
 | `ai.comfyModels {"url"?}` | the model files a ComfyUI server has |
-| `ai.server.status` / `ai.server.find` / `ai.server.stop` | the local server: state, how the running one was started, stop the one PhotoCraft started |
+| `ai.server.status` / `ai.server.find` / `ai.server.start` / `ai.server.stop` | the local server: state, how the running one was started, start it now in the background (what the app does at launch with `comfyStartWithApp` on), stop the one PhotoCraft started |
 | `ai.setKey {"provider", "key"}` / `ai.keys` | set a key for this session / which providers have one (`openrouter`, `anthropic` and `ownServer` are prompt enhancement's own; `openai`, `xai` and `gemini` serve both) |
 | `ai.enhancePrompt {"prompt", "mode"?: "txt2img"/"imgEdit"/"inpaint"/"img2img", "model"?, "provider"?, "textModel"?, "timeout"?, "words"?, "style"?}` → `{prompt, original, provider, textModel, style}` (`provider: "local"`: a local model on the engine; `textModel: "file:<name>"` another file in its `text_encoders` folder) | rewrite a prompt with the service in `integrations.ai.enhance` (or the one given); a background job, cancellable, that changes no document |
 | `ai.lastWorkflow` → `{workflow, model, mode, fileName}` | the workflow (ComfyUI's API format) ComfyUI ran for this session's last local render, to save and open in ComfyUI; an error before one |

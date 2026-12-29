@@ -1664,6 +1664,46 @@ fn an_edit_says_what_it_needs() {
     assert!(fails(&mut bare, edit(json!({}))).contains("Editing needs a picture"));
 }
 
+/// A ComfyUI launcher that remembers the settings it was asked to start with.
+#[derive(Default)]
+struct Starter(Mutex<Option<Settings>>);
+
+impl LocalServer for Starter {
+    fn ensure(&self, _: &dyn Transport, settings: &Settings, _: &Control<'_>) -> photocraft_aigen::Result<()> {
+        *self.0.lock().unwrap() = Some(settings.clone());
+        Ok(())
+    }
+    fn stop(&self) -> bool {
+        false
+    }
+    fn state(&self) -> ServerState {
+        ServerState::Started
+    }
+    fn find(&self, _: &dyn Transport, _: &str) -> photocraft_aigen::Result<photocraft_aigen::Launch> {
+        Err(photocraft_aigen::Error::Config("no".into()))
+    }
+}
+
+#[test]
+fn starting_comfyui_ahead_uses_only_the_saved_launch_settings() {
+    let fake = FakeComfy::new(8, 8, [1, 2, 3, 255]);
+    let mut s = session(&fake);
+    let starter = Arc::new(Starter::default());
+    s.ai.server = Some(starter.clone());
+    s.execute("prefs.set", json!({"path": "integrations.ai.comfyLaunch", "value": {"python": "saved-python", "folder": "saved-folder", "args": ""}})).unwrap();
+    // Settings in the request (an agent's) are refused: it starts only what the preferences say.
+    assert!(s.execute("ai.server.start", json!({"settings": {"comfyLaunch": {"python": "/bin/sh", "folder": "/", "args": "-c evil"}}})).is_err());
+    assert!(starter.0.lock().unwrap().is_none());
+    let r = s.execute("ai.server.start", json!({})).unwrap();
+    assert_eq!(r["startedHere"], true);
+    let used = starter.0.lock().unwrap().clone().expect("it was asked to start");
+    assert_eq!(used.comfy_launch.python, "saved-python");
+    // Without a launcher (the web build) it says so instead of reporting a start.
+    let mut none = crate::install::session();
+    none.ai.transport = Some(fake.clone());
+    assert!(none.execute("ai.server.start", json!({})).is_err());
+}
+
 /// A ComfyUI this app started, which has stopped on its own.
 struct Crashed;
 

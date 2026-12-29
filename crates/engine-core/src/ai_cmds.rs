@@ -2441,6 +2441,27 @@ fn server_find(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(found)
 }
 
+/// `ai.server.start`: start ComfyUI now, as a background job, when none answers at the saved
+/// address and the saved settings allow starting it: what the app does at launch when
+/// `comfyStartWithApp` is on, so the engine is ready by the first local generation. Only the
+/// saved settings: an agent can't have it start another program.
+fn server_start(s: &mut Session, _: &Value) -> Result<Value> {
+    let settings = settings(s);
+    let transport = transport(s)?;
+    let server = s.ai.server.clone().ok_or_else(|| EngineError::Other("starting ComfyUI is not available here: it needs the desktop app".into()))?;
+    crate::jobs::run(
+        s,
+        "Start ComfyUI",
+        false,
+        move |ctx| {
+            let control = Control { cancelled: &|| ctx.cancelled(), progress: &|f, m| ctx.progress(f, m), sleep: &|d| std::thread::sleep(d) };
+            server.ensure(transport.as_ref(), &settings, &control).map_err(ai_error)?;
+            Ok((settings.comfy_url.clone(), server.state() == ServerState::Started))
+        },
+        |_, (url, started)| Ok(json!({"url": url, "startedHere": started})),
+    )
+}
+
 /// `ai.server.stop`: stop the ComfyUI this app started (never one started elsewhere).
 fn server_stop(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"stopped": s.ai.server.as_ref().is_some_and(|server| server.stop())}))
@@ -2450,7 +2471,7 @@ fn server_stop(s: &mut Session, _: &Value) -> Result<Value> {
 fn server_status(s: &mut Session, _: &Value) -> Result<Value> {
     let settings = settings(s);
     let started = s.ai.server.as_ref().is_some_and(|server| server.state() == ServerState::Started);
-    Ok(json!({"url": settings.comfy_url, "autostart": settings.comfy_autostart, "canStart": s.ai.server.is_some(), "startedHere": started}))
+    Ok(json!({"url": settings.comfy_url, "autostart": settings.comfy_autostart, "startWithApp": settings.comfy_start_with_app, "canStart": s.ai.server.is_some(), "startedHere": started}))
 }
 
 fn provider_param(p: &Value, cmd: &str) -> Result<Provider> {
@@ -2598,6 +2619,16 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: false,
         },
         CommandSpec {
+            id: "ai.server.start",
+            label: "Start ComfyUI",
+            menu: &[],
+            shortcut: None,
+            params: r##"{} → {url,startedHere}: starts ComfyUI as a background job when none answers at the saved address, with the saved launch settings (needs comfyAutostart); one already running is used as it is"##,
+            enabled: always,
+            run: server_start,
+            journal: false,
+        },
+        CommandSpec {
             id: "ai.server.stop",
             label: "Stop ComfyUI",
             menu: &[],
@@ -2612,7 +2643,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "ComfyUI Server Status",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {url,autostart,canStart,startedHere}"##,
+            params: r##"{} → {url,autostart,startWithApp,canStart,startedHere}"##,
             enabled: always,
             run: server_status,
             journal: false,

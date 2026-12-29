@@ -579,6 +579,15 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEve
     if crate::prefs_ui::generative_ai_fields(app).is_some_and(|f| followed(&f.lock().unwrap_or_else(std::sync::PoisonError::into_inner))) {
         return true;
     }
+    // ComfyUI started with the app: the status bar showed it starting, and says when it is ready.
+    // A failure is told like any job's.
+    if e.command == "ai.server.start"
+        && let photocraft_engine::jobs::JobOutcome::Done(_) = &e.outcome
+    {
+        app.ui.status = tr("ComfyUI is ready").to_string();
+        app.ui.status_error = false;
+        return true;
+    }
     if app.ui.ai_gen.server_job != Some(e.id.0) {
         return false;
     }
@@ -975,6 +984,22 @@ pub fn generate(app: &mut PhotocraftApp) -> Result<Value, String> {
         finished(app, &result);
     }
     Ok(result)
+}
+
+/// Preferences › Generative AI › Engine › "Also start it when PhotoCraft starts": start ComfyUI
+/// in the background now (`ai.server.start`), its progress in the status bar, so the first local
+/// generation doesn't wait for it. Only a ComfyUI this computer can start: one on another
+/// computer, or one with no launch settings, is left alone.
+pub fn start_engine_at_launch(app: &mut PhotocraftApp) {
+    let ai = &app.session.prefs().integrations.ai;
+    let launch = &ai.comfy_launch;
+    let local = photocraft_aigen::comfy::base_url(&ai.comfy_url).is_ok_and(|base| photocraft_aigen::launch::port_of(&base).1);
+    if !(ai.comfy_autostart && ai.comfy_start_with_app && local && !launch.python.trim().is_empty() && !launch.folder.trim().is_empty()) {
+        return;
+    }
+    if let Err(e) = app.run("ai.server.start", json!({})) {
+        log::warn!("couldn't start ComfyUI with the app: {e}");
+    }
 }
 
 /// A background job that finished: [`finished`] when it is the panel's `ai.generate`.
@@ -3503,6 +3528,16 @@ fn server_page(ui: &mut egui::Ui, ai: &mut Map<String, Value>, f: &mut Map<Strin
     let mut autostart = ai.get("comfyAutostart").and_then(Value::as_bool).unwrap_or(false);
     widgets::checkbox(ui, &mut autostart, tr("Start ComfyUI when a local model needs it and it isn't running"));
     ai.insert("comfyAutostart".into(), json!(autostart));
+    // Starting it with the app is starting it before it is needed: it needs the box above.
+    let mut with_app = ai.get("comfyStartWithApp").and_then(Value::as_bool).unwrap_or(false);
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        ui.add_enabled_ui(autostart, |ui| widgets::checkbox(ui, &mut with_app, tr("Also start it when PhotoCraft starts, so it is ready sooner")))
+            .inner
+            .on_hover_text(tr("ComfyUI starts in the background as PhotoCraft opens, with its progress in the status bar, so the first local generation doesn't wait for it"))
+            .on_disabled_hover_text(tr("Needs \"Start ComfyUI when a local model needs it\""));
+    });
+    ai.insert("comfyStartWithApp".into(), json!(with_app));
     ui.scope(|ui| {
         ui.set_max_width(width);
         ui.add(
