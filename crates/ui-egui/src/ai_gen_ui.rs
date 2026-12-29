@@ -3039,9 +3039,9 @@ fn push_model(ai: &mut Map<String, Value>, f: &mut Map<String, Value>, mut model
 
 /// The pages of the Generative AI section: (key, title). `server` is the Engine page: the
 /// ComfyUI that runs local models (the key is older than the name); `folders` the models folders
-/// it reads.
+/// it reads; `support` links to the issue tracker, the guides and videos, and Buy me a coffee.
 /// `fill` is Generative Fill: the model Edit › Fill's AI Gen contents runs.
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 9] = [
     ("models", "Manage Models"),
     ("keys", "API Keys"),
     ("enhance", "Prompt Enhancement"),
@@ -3050,6 +3050,7 @@ const PAGES: [(&str, &str); 8] = [
     (upscale::PAGE, "Upscale"),
     ("server", "Engine"),
     ("folders", "Model Folders"),
+    (support::PAGE, "Support"),
 ];
 
 /// What the Manage Models list is narrowed to: every model, or the ones that do one of the AI Gen
@@ -3269,7 +3270,7 @@ fn is_local_model(m: &Value) -> bool {
 /// for it. Seven pages: Manage Models (every model in a list beside the selected one's
 /// settings), API keys, Prompt Enhancement (the text model behind the panel's Enhance),
 /// Generative Fill (the model Edit › Fill's AI Gen runs), Remove BG (its models), the engine (the ComfyUI that runs local
-/// models) and its models folders.
+/// models), its models folders, and Support (report a problem, guides, Buy me a coffee).
 pub fn prefs_section(ui: &mut egui::Ui, obj: &mut Map<String, Value>, f: &mut Map<String, Value>, height: f32) {
     let mut ai = obj.get("ai").and_then(Value::as_object).cloned().unwrap_or_default();
     let widths = page_widths(ui.available_width());
@@ -3302,6 +3303,7 @@ pub fn prefs_section(ui: &mut egui::Ui, obj: &mut Map<String, Value>, f: &mut Ma
                 remove_bg::PAGE => remove_bg::page(ui, f),
                 upscale::PAGE => upscale::page(ui, &mut ai, f),
                 "folders" => folders::page(ui, f, busy),
+                support::PAGE => support::page(ui, f),
                 _ => server_page(ui, &mut ai, f),
             });
         }
@@ -5121,6 +5123,7 @@ pub mod regions;
 pub mod remove_bg;
 pub mod split;
 mod styles;
+mod support;
 pub mod upscale;
 #[cfg(test)]
 mod tests;

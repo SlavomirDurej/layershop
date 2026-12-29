@@ -220,8 +220,8 @@ fn generative_ai_page(ui: &mut egui::Ui, draft: &mut SettingsDraft, fields: &mut
     // The page lays itself out in a height of its own: its list and the selected model's settings
     // side by side, each scrolling by itself. The window sizes a custom page to its content, so the
     // height comes from the app's window: what is left under the page's top once the window's
-    // margins, the Reset Section row and the OK / Cancel row are taken off.
-    let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - 190.0;
+    // margins and the OK / Cancel row are taken off (the page has no Reset Section row).
+    let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - 100.0;
     let height = if room.is_finite() { room.clamp(240.0, 2000.0) } else { 480.0 };
     // A measuring run of the window, in the same pass as the run that shows it, only learns the page's size: drawing
     // its plain egui widgets there too would give every one of them a second use of its id and act on a click twice.

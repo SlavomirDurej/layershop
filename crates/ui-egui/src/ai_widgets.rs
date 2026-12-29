@@ -206,12 +206,31 @@ pub fn secondary_button(ui: &mut Ui, label: &str, min_width: f32) -> Response {
 /// A [`secondary_button`] with icon `icon` before its label. `dim` draws it as an unavailable one
 /// that still answers clicks (one that says why there is nothing to do).
 pub fn secondary_icon_button(ui: &mut Ui, icon: &str, label: &str, min_width: f32, dim: bool) -> Response {
+    icon_button_impl(ui, icon, label, min_width, dim, false)
+}
+
+/// A [`primary_button`] with icon `icon` before its label: the one call to action of a page.
+pub fn primary_icon_button(ui: &mut Ui, icon: &str, label: &str, min_width: f32) -> Response {
+    icon_button_impl(ui, icon, label, min_width, false, true)
+}
+
+fn icon_button_impl(ui: &mut Ui, icon: &str, label: &str, min_width: f32, dim: bool, primary: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let galley = ui.painter().layout_no_wrap(tl!(label).to_owned(), theme::medium(12.5), t.text);
     let size = vec2((galley.size().x + 24.0 + 20.0).max(min_width), BUTTON_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
-    let fill = if !enabled || dim {
+    let fill = if primary {
+        if !enabled {
+            t.primary_bg.gamma_multiply(0.5)
+        } else if resp.is_pointer_button_down_on() {
+            t.primary_bg.gamma_multiply(0.85)
+        } else if resp.hovered() {
+            t.primary_bg.gamma_multiply(0.92)
+        } else {
+            t.primary_bg
+        }
+    } else if !enabled || dim {
         t.field.gamma_multiply(0.5)
     } else if resp.is_pointer_button_down_on() {
         t.pressed
@@ -222,11 +241,18 @@ pub fn secondary_icon_button(ui: &mut Ui, icon: &str, label: &str, min_width: f3
     };
     let fill = if enabled && dim && resp.hovered() { t.hover.gamma_multiply(0.6) } else { fill };
     ui.painter().rect_filled(rect, t.radius_sm, fill);
-    ui.painter().rect_stroke(rect, t.radius_sm, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
+    if !primary {
+        ui.painter().rect_stroke(rect, t.radius_sm, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
+    }
     if resp.has_focus() {
         ui.painter().rect_stroke(rect.expand(1.0), t.radius_sm, Stroke::new(1.0, t.accent), StrokeKind::Outside);
     }
-    let fg = if enabled && !dim { t.text } else { t.text_faint };
+    let fg = match (primary, enabled && !dim) {
+        (true, true) => t.primary_text,
+        (true, false) => t.primary_text.gamma_multiply(0.5),
+        (false, true) => t.text,
+        (false, false) => t.text_faint,
+    };
     let left = rect.center().x - (galley.size().x + 20.0) / 2.0;
     paint_icon(ui, Rect::from_min_size(pos2(left, rect.center().y - 7.0), Vec2::splat(14.0)), icon, 14.0, fg);
     ui.painter().galley_with_override_text_color(pos2(left + 20.0, rect.center().y - galley.size().y / 2.0), galley, fg);

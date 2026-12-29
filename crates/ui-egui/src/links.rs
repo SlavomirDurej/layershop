@@ -18,6 +18,10 @@ pub const TUTORIALS: &str = "https://layershop.aardvarkstudios.net/learn/";
 /// The AI Upscale guide: the models compared side by side, their speed and licences. The Upscale
 /// tab's model card and Preferences › Generative AI › Upscale link to it.
 pub const UPSCALE_GUIDE: &str = "https://layershop.aardvarkstudios.net/upscale/";
+/// LayerShop's video guides, which Preferences › Generative AI › Support links to.
+pub const VIDEOS: &str = "https://layershop.aardvarkstudios.net/videos/";
+/// Buy me a coffee: the developer's PayPal page, which Preferences › Generative AI › Support opens.
+pub const SUPPORT: &str = "https://paypal.me/SlavomirDurej";
 pub const GITHUB: &str = "https://github.com/SlavomirDurej/layershop";
 pub const ISSUES: &str = "https://github.com/SlavomirDurej/layershop/issues";
 
