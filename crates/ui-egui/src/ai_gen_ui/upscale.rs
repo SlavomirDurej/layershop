@@ -1200,11 +1200,11 @@ mod tests {
     #[test]
     fn the_tab_asks_the_engine_for_what_it_shows() {
         let mut st = UpscaleUi::default();
-        assert_eq!(params(&st), json!({"target": "layer", "scale": 2, "model": "seedvr2-3b", "result": "image"}));
-        st.grow = Grow::Layer;
+        assert_eq!(params(&st), json!({"target": "layer", "scale": 2, "model": "seedvr2-3b", "result": "layer"}));
+        st.grow = Grow::Image;
         st.scale = 4;
         st.model = "nomos-hat".into();
-        assert_eq!(params(&st), json!({"target": "layer", "scale": 4, "model": "nomos-hat", "result": "layer"}));
+        assert_eq!(params(&st), json!({"target": "layer", "scale": 4, "model": "nomos-hat", "result": "image"}));
         // The whole image always grows: it has no result to choose.
         st.target = Target::Image;
         assert_eq!(params(&st), json!({"target": "image", "scale": 4, "model": "nomos-hat"}));

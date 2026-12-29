@@ -46,9 +46,10 @@ fn read(app: &PhotocraftApp, layer: LayerId, mask: bool) -> Vec<[f32; 4]> {
 }
 
 /// #23469: on a layer locked on its own (Lock All or lock pixels) the selection menu row and the Edit
-/// menu item stay enabled and open the workspace, whose OK then says the layer is locked. #20831:
-/// every output — Current Layer, New Layer and Duplicate Layer — is refused, adding no layer and
-/// leaving the pixels as they were. All as measured in the reference application.
+/// menu item stay enabled. LayerShop: they open AI Gen on Edit › Change (`upstream_ai` reroutes
+/// Content-Aware Fill), not upstream's workspace, and fill nothing until Generate. #20831: the
+/// engine's patch-based fill, which automation still reaches, refuses every output — Current Layer,
+/// New Layer and Duplicate Layer — adding no layer and leaving the pixels as they were.
 #[test]
 fn a_locked_pixel_layer_opens_content_aware_fill_which_refuses_to_fill() {
     for lock in ["all", "pixels"] {
@@ -60,14 +61,14 @@ fn a_locked_pixel_layer_opens_content_aware_fill_which_refuses_to_fill() {
             assert!(!offered(&app, "edit.deleteAndFillSelection"), "{lock} {tool:?}: Delete and Fill Selection fills in place, so stays greyed");
             assert!(crate::menus::is_enabled(&app, "edit.contentAwareFill"), "{lock} {tool:?}: the Edit menu item stays enabled");
 
-            // Choosing the row opens the workspace; its OK is refused and says why.
+            // Choosing the row opens AI Gen on Edit › Change instead of the workspace, and changes nothing yet.
             let ctx = app.ctx().clone();
-            choose(&mut app, &ctx, "edit.contentAwareFill");
-            assert!(app.caf.is_some(), "{lock} {tool:?}: the workspace opens: {}", app.ui.status);
             let steps = app.session.active().unwrap().history.past_len();
-            let refusal = crate::control::dialogs::workspace_ui(&mut app, &ctx, "edit.contentAwareFill", &json!({"commit": true})).unwrap_err();
-            assert!(refusal.contains("locked"), "{lock} {tool:?}: OK says the layer is locked: {refusal}");
-            assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{lock} {tool:?}: the refused OK adds no step");
+            choose(&mut app, &ctx, "edit.contentAwareFill");
+            assert!(app.caf.is_none(), "{lock} {tool:?}: upstream's workspace stays closed");
+            let ai = &app.ui.ai_gen;
+            assert_eq!((ai.mode, ai.task), (crate::ai_gen_ui::Mode::Edit, crate::ai_gen_ui::EditTask::Change), "{lock} {tool:?}: AI Gen opens on Edit › Change: {}", app.ui.status);
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{lock} {tool:?}: opening AI Gen adds no step");
         }
         // What automation gets: every output is refused, and the locked layer keeps its pixels.
         let (mut app, pixels) = document();
