@@ -844,7 +844,8 @@ fn the_list_says_what_each_model_is_used_for_and_can_be_narrowed_to_it() {
             ("removeBg", "Remove BG"),
             ("upscale", "Upscale"),
             ("server", "Engine"),
-            ("folders", "Model Folders")
+            ("folders", "Model Folders"),
+            ("support", "Support")
         ]
     );
     let models = app.session.prefs().integrations.ai.models.clone();
