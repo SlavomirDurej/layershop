@@ -1417,16 +1417,19 @@ fn load_prompt_puts_a_generated_layers_prompt_and_model_back_and_nothing_else() 
     assert_eq!(app.ui.ai_gen, other);
     // A fill (Change's model), a restyle and a creation (the other): the prompt and the model it
     // was made with; the tab, task and settings stay.
+    // Random stays on; the layer's seed waits as the one unticking it starts from (#42).
     for (layer, prompt, model, edit_model) in [(inpaint, "a pond", "z", "z2"), (img, "as a watercolour", "z", "z2"), (txt, "a green field", "z2", "z2")] {
         assert!(load_prompt(&mut app, layer));
-        assert_eq!(app.ui.ai_gen, AiGenUi { prompt: prompt.into(), model: model.into(), edit_model: edit_model.into(), ..other.clone() });
+        let last_seed = Some(layer_seed(&app, layer));
+        assert_eq!(app.ui.ai_gen, AiGenUi { prompt: prompt.into(), model: model.into(), edit_model: edit_model.into(), last_seed, ..other.clone() });
     }
     draw_panel(&mut app);
     assert_eq!((app.ui.ai_gen.mode, app.ui.ai_gen.model.as_str()), (Mode::Create, "z2"));
     // The command does the same, for the active layer when none is named.
     app.ui.ai_gen = other.clone();
     assert_eq!(menu(&mut app, LOAD_PROMPT, &json!({"layer": inpaint})), Some(Ok(json!({"loaded": true}))));
-    assert_eq!(app.ui.ai_gen, AiGenUi { prompt: "a pond".into(), edit_model: "z2".into(), ..other.clone() });
+    let last_seed = Some(layer_seed(&app, inpaint));
+    assert_eq!(app.ui.ai_gen, AiGenUi { prompt: "a pond".into(), edit_model: "z2".into(), last_seed, ..other.clone() });
     app.run("layer.select", json!({"layer": txt})).unwrap();
     assert_eq!(menu(&mut app, LOAD_PROMPT, &json!({})), Some(Ok(json!({"loaded": true}))));
     assert_eq!(app.ui.ai_gen.prompt, "a green field");
@@ -1438,6 +1441,30 @@ fn load_prompt_puts_a_generated_layers_prompt_and_model_back_and_nothing_else() 
     std::sync::Arc::make_mut(d.doc_mut()).layer_mut(photocraft_doc::LayerId(txt)).unwrap().generation.as_mut().unwrap().prompt = "  ".into();
     assert!(!load_prompt(&mut app, txt));
     assert_eq!(app.ui.ai_gen.prompt, "a green field");
+}
+
+/// The seed `layer` was generated with.
+fn layer_seed(app: &PhotocraftApp, layer: u64) -> u64 {
+    app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(layer)).unwrap().generation.as_ref().unwrap().seed
+}
+
+/// Load from layer and the seed (discussion #42): with Random off the layer's seed goes in the
+/// field; with Random on it stays random, and unticking Random then starts from the layer's seed.
+#[test]
+fn load_prompt_brings_the_layers_seed_back() {
+    let mut app = app();
+    let [_, txt, img, _] = generated_layers(&mut app);
+    let (txt_seed, img_seed) = (layer_seed(&app, txt), layer_seed(&app, img));
+    assert_ne!(txt_seed, img_seed, "each generation had a seed of its own");
+    // Random off: the field takes the layer's seed, and a generation renders with it.
+    app.ui.ai_gen = AiGenUi { model: "z2".into(), seed: Some(img_seed), ..Default::default() };
+    assert!(load_prompt(&mut app, txt));
+    assert_eq!(app.ui.ai_gen.seed, Some(txt_seed));
+    assert_eq!(generate(&mut app).unwrap()["seed"].as_u64(), Some(txt_seed));
+    // Random on: it stays on, and the layer's seed is the last one kept.
+    app.ui.ai_gen.seed = None;
+    assert!(load_prompt(&mut app, img));
+    assert_eq!((app.ui.ai_gen.seed, app.ui.ai_gen.last_seed), (None, Some(img_seed)));
 }
 
 mod clicks {
@@ -1510,10 +1537,11 @@ mod clicks {
         let before = h.state().ui.ai_gen.clone();
         assert_eq!((before.mode, before.model.as_str(), before.prompt.as_str()), (Mode::Create, "z", "something else"));
         // Load from layer puts its prompt in the box and chooses its model (Change's, for a
-        // fill): no other tab.
+        // fill), with its seed kept for Random: no other tab.
         let at = h.get_by_label(LOAD).rect().center();
         click(&mut h, at);
-        assert_eq!(h.state().ui.ai_gen, AiGenUi { prompt: "a pond".into(), edit_model: "z2".into(), ..before });
+        let last_seed = Some(layer_seed(h.state(), inpaint));
+        assert_eq!(h.state().ui.ai_gen, AiGenUi { prompt: "a pond".into(), edit_model: "z2".into(), last_seed, ..before });
         // A layer that was not generated has no prompt to load: the button is off.
         select(&mut h, background);
         assert_eq!(h.state().session.active().unwrap().active_layer, Some(photocraft_doc::LayerId(background)));

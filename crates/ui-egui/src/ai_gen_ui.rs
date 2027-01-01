@@ -1050,8 +1050,8 @@ fn layer_prompt(app: &PhotocraftApp, layer: u64) -> Option<&str> {
 
 /// Put the prompt `layer` was generated with into the prompt box, in place of what is there,
 /// and choose the model it was made with again (when it is still offered), with the LoRAs and
-/// the style preset it was made with. A layer laid out in regions brings them back with the Regions tab; the other
-/// settings stay. `false`,
+/// the style preset it was made with, and its seed ([`restore_seed`]). A layer laid out in regions brings them back
+/// with the Regions tab; the other settings stay. `false`,
 /// and nothing changes, for a layer that was not generated (or has no prompt) and while a
 /// generation runs (the panel shows that one).
 pub fn load_prompt(app: &mut PhotocraftApp, layer: u64) -> bool {
@@ -1090,7 +1090,23 @@ pub fn load_prompt(app: &mut PhotocraftApp, layer: u64) -> bool {
             *(if changing { &mut app.ui.ai_gen.edit_model } else { &mut app.ui.ai_gen.model }) = model;
         }
     }
+    let seed = app.session.active().and_then(|d| d.doc.layer(photocraft_doc::LayerId(layer))).and_then(|l| l.generation.as_ref()).map(|g| g.seed & SEED_MASK);
+    if let Some(seed) = seed {
+        restore_seed(app, seed);
+    }
     true
+}
+
+/// The seed a loaded layer was rendered with (discussion #42): it goes in the seed field when
+/// Random is off (or the model fixes its seed), else it waits as the seed unticking Random starts
+/// from, so an image first made with a random seed can still be made again.
+fn restore_seed(app: &mut PhotocraftApp, seed: u64) {
+    let fixed = current_model(app).is_some_and(|m| m.seed >= 0);
+    let ui = &mut app.ui.ai_gen;
+    ui.last_seed = Some(seed);
+    if ui.seed.is_some() || fixed {
+        ui.seed = Some(seed);
+    }
 }
 
 /// The area a generation would fill, in pixels, and whether a selection (or a mask being
@@ -1888,7 +1904,7 @@ fn model_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, models: &[Model], chose
         }
         enhance_pressed = enhance::button(app, ui, enhance_words, busy);
         let tip = if source_layer.is_some() {
-            "Load the prompt and model the selected layer was generated with (and its regions)"
+            "Load the prompt, model and seed the selected layer was generated with (and its regions)"
         } else {
             "Load from layer: select a layer made with AI Gen"
         };
